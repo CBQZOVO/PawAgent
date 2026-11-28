@@ -12,7 +12,7 @@ export const PRESET_GATEWAYS: GatewayPreset[] = [
   { label: 'Kimi Code（国内·会员）', url: 'https://api.kimi.com/coding/v1' },
   { label: '硅基流动 SiliconFlow', url: 'https://api.siliconflow.cn' },
   { label: '通义千问 DashScope', url: 'https://dashscope.aliyuncs.com/compatible-mode' },
-  { label: '腾讯云 TokenHub', url: 'https://tokenhub.tencentcloudmaas.com' },
+  { label: '腾讯云 TokenHub', url: 'https://tokenhub.tencentmaas.com/' },
   { label: '智谱 GLM', url: 'https://open.bigmodel.cn/api/paas/v4' },
   { label: 'MiniMax', url: 'https://api.minimax.cn' },
   { label: '海岳大模型', url: 'https://ingpt.inspures.com/llm/' },
