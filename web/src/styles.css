@@ -364,6 +364,11 @@ button { font-family: inherit; cursor: pointer; }
 }
 /* 工具输出里出现 mermaid 代码块时才切成 Markdown 排版，其余输出保持原来的纯文本观感 */
 .tool-output.tool-markdown { font-family: inherit; white-space: normal; font-size: 13.5px; }
+/* ANSI SGR 转义序列渲染出来的样式片段（颜色用内联 style，这里只管字形） */
+.ansi-bold { font-weight: 700; }
+.ansi-dim { opacity: .6; }
+.ansi-italic { font-style: italic; }
+.ansi-underline { text-decoration: underline; }
 .tool-output.tool-mermaid-output { max-height: none; overflow: visible; padding: 8px 12px 10px; background: transparent; border-top: 1px solid var(--line-light); }
 .tool-output.tool-mermaid-output h4 { margin: 2px 0 8px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
 .tool-output.tool-mermaid-output .mermaid-block { margin: 0; }

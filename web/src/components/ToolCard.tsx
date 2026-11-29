@@ -4,6 +4,7 @@ import { toolStepSummary, type ToolCallBlock, type ToolView } from '@paw/shared'
 import { parseSearchOutput } from '../lib/search-results';
 import { computeLineDiff, computeWriteDiff, type DiffLine } from '../lib/diff';
 import { containsMermaidBlock } from '../lib/markdown-mermaid';
+import { hasAnsi, parseAnsi } from '../lib/ansi';
 import Favicon from './Favicon';
 import Markdown from './Markdown';
 
@@ -391,7 +392,16 @@ function LoadingDots({ light }: { light?: boolean }) {
  * 只有输出里含完整 mermaid 代码块时才交给 Markdown 渲染。
  */
 function ToolOutputText({ text, className }: { text: string; className: string }) {
-  if (!containsMermaidBlock(text)) return <pre className={className}>{text}</pre>;
+  if (!containsMermaidBlock(text)) {
+    // shell 输出可能带 ANSI 颜色码（如编译错误的红 ERROR），渲染成带样式的 span，
+    // 否则浏览器会把 \x1b[1;31m 原样显示成乱码。
+    if (hasAnsi(text)) {
+      return <pre className={className}>{parseAnsi(text).map((seg, i) => (
+        <span key={i} className={seg.cls} style={{ color: seg.color, backgroundColor: seg.bg }}>{seg.text}</span>
+      ))}</pre>;
+    }
+    return <pre className={className}>{text}</pre>;
+  }
   return <div className={`${className} tool-markdown`}><Markdown>{text}</Markdown></div>;
 }
 

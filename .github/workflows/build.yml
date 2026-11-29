@@ -1,6 +1,7 @@
 # 双平台出包：macOS(arm64) .dmg + Windows(x64) Setup.exe 安装包，上传 Artifact；
 # 支持在 GitHub Actions 页面点击「Run workflow」直接输入版本号一键构建并自动发 Release，
-# 也支持推 v* tag 自动触发。无需手动修改仓库里的 package.json 版本号。
+# 也支持推 v* tag 自动触发。发布时自动把版本号写回 package.json、commit 并打 v* tag 推回仓库，
+# 可选填写 next_version 在发布后 bump 到下一开发版本（仿 npm version + git push 流程）。
 # 说明：
 # - macOS 走 build-app.sh（PAW_NO_INSTALL=1 跳过本机安装），用 hdiutil 打包带 Applications 快捷方式的 .dmg（ULMO/lzma 压缩）；
 # - Windows 走 build-app.ps1，用 Inno Setup（desktop/scripts/installer.iss）生成 Setup.exe 安装包；
@@ -12,6 +13,10 @@ on:
     inputs:
       version:
         description: '发布版本号（如 1.0.0-rc.2 或 1.0.0；留空则读取 package.json 版本）'
+        required: false
+        type: string
+      next_version:
+        description: '发布后 bump 到的下一开发版本（如 1.0.0-rc.10；留空则不 bump）'
         required: false
         type: string
       create_release:
@@ -159,13 +164,24 @@ jobs:
             --artifacts dist-artifacts \
             --out release-notes.md
 
-      - name: 创建并推送 Git Tag
+      - name: 写回版本号、Commit 并打 Tag
         if: github.event_name == 'workflow_dispatch'
+        env:
+          VER: ${{ needs.package.outputs.version }}
+          TAG: ${{ needs.package.outputs.tag }}
         run: |
-          TAG="${{ needs.package.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.VER;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+          git add package.json CHANGELOG.md
+          git commit -m "chore(release): $TAG" || echo "→ 无版本变更，跳过 commit"
           git tag -f -a "$TAG" -m "Release $TAG"
+          git push origin HEAD
           git push -f origin "refs/tags/$TAG"
 
       - name: 发布 GitHub Release
@@ -176,3 +192,29 @@ jobs:
           body_path: release-notes.md
           files: dist-artifacts/*
           prerelease: ${{ contains(needs.package.outputs.tag, '-') }}
+
+      - name: 发布后 bump 到下一开发版本
+        if: github.event_name == 'workflow_dispatch' && inputs.next_version != ''
+        env:
+          NEXT_VER: ${{ inputs.next_version }}
+        run: |
+          NEXT="$(printf '%s' "$NEXT_VER" | sed 's/^v//')"
+          if ! printf '%s' "$NEXT" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "::error::非法下一版本号：$NEXT"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          NEXT_VER="$NEXT" node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.NEXT_VER;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+          git add package.json
+          if git diff --cached --quiet; then
+            echo "→ 下一版本与当前一致，跳过 bump"
+          else
+            git commit -m "chore: bump version to $NEXT"
+            git push origin HEAD
+          fi
