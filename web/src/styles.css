@@ -223,7 +223,8 @@ button { font-family: inherit; cursor: pointer; }
 .popup-hint { padding: 6px 9px; font-size: 13px; color: var(--warning); }
 
 /* ---------- 侧栏登录状态 ---------- */
-.account-wrap { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+/* AccountStatus 在 .side-bottom 外面，得自己补左右缩进，跟搜索引擎按钮对齐 */
+.account-wrap { margin: 8px 10px 0; padding: 8px 0 12px; border-top: 1px solid var(--line); }
 .account-btn {
   width: 100%; height: 34px; border: 0; border-radius: 9px; background: transparent;
   display: flex; align-items: center; gap: 7px; padding: 0 8px; font: inherit; font-size: 13.5px;
@@ -345,6 +346,20 @@ button { font-family: inherit; cursor: pointer; }
   transition: border-color .15s, box-shadow .15s;
 }
 .tool-card:hover { border-color: #D6DFEC; }
+/* 展开态：给卡片头和输出区一点层次，别是一整块白底黑字 */
+.tool-card.open { border-color: #c9dcf2; box-shadow: 0 6px 18px rgb(15 23 42 / 7%); }
+.tool-card.open > .tool-head {
+  background: linear-gradient(90deg, var(--brand-soft), var(--soft));
+  border-bottom: 1px solid var(--line-light);
+}
+.tool-card.open > .tool-head-static { border-bottom: 1px solid var(--line-light); }
+.tool-card.open .tool-output:not(.code-lines):not(.tool-mermaid-output) {
+  background: linear-gradient(180deg, #f8fafc 0, #fff 36px);
+  border-top-color: var(--line);
+  box-shadow: inset 3px 0 0 var(--brand-soft);
+}
+.tool-card.open .tool-output.code-lines { background: #fbfcfe; }
+.tool-card.open .code-ln { border-right: 1px solid var(--line-light); padding-right: 9px; }
 .tool-head {
   width: 100%; border: 0; background: var(--soft); display: flex; align-items: center; gap: 8px;
   padding: 8px 12px; font-size: 13.5px; font-weight: 500; text-align: left;
@@ -384,6 +399,9 @@ button { font-family: inherit; cursor: pointer; }
 }
 .shell-card .shell-copy:hover, .shell-card .shell-toggle:hover { background: var(--brand-soft); color: var(--brand); }
 .shell-card .shell-body { border-top: 1px solid var(--line); background: #fff; }
+.shell-card.open .shell-head { background: linear-gradient(90deg, var(--brand-soft), var(--soft)); }
+.shell-card.open .shell-body { background: var(--soft); }
+.shell-card.open .shell-output { border-top: 1px solid var(--line); background: #fff; }
 .shell-card .shell-command-block {
   margin: 0; padding: 10px 13px; font-family: ui-monospace, Menlo, monospace;
   font-size: 12.5px; line-height: 1.55; color: var(--text-secondary);
@@ -610,7 +628,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 /* LaTeX 公式（KaTeX）：字号跟正文走；独立公式块超宽时横向滚动，不撑破气泡或预览区 */
 .answer .katex, .msg-handoff-body .katex, .md-preview .katex { font-size: 1.05em; }
-.answer .katex-display, .msg-handoff-body .katex-display, .md-preview .katex-display { margin: 12px 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.answer .katex-display, .msg-handoff-body .katex-display, .md-preview .katex-display { margin: 12px 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; text-align: center; }
 /* 表格：外框圆角卡片 + 淡灰表头 + 行 hover */
 .answer table {
   border-collapse: separate; border-spacing: 0; width: 100%; margin: 14px 0; font-size: 14px;
@@ -1336,9 +1354,9 @@ button { font-family: inherit; cursor: pointer; }
 /* ===== Agent 模式右侧文件预览面板（三栏：侧栏 | 对话 | 文件） ===== */
 .agent-file-panel { position: relative; flex: 0 0 380px; width: 380px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--gh-bg); }
 /* Tab 栏：CodeBuddy 同款——圆角胶囊、彩色文件徽章、hover 才露 × */
-.afp-tabs { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; overflow-x: auto; padding: 7px 8px; border-bottom: 1px solid var(--line); background: var(--gh-tabs-bg); scrollbar-width: none; }
+.afp-tabs { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; overflow-x: auto; min-height: 50px; padding: 7px 8px; border-bottom: 1px solid var(--line); background: var(--gh-tabs-bg); scrollbar-width: none; }
 .afp-tabs::-webkit-scrollbar { display: none; }
-.afp-tab { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; max-width: 190px; padding: 6px 9px; border-radius: 8px; font-size: 13px; color: var(--gh-tab-inactive-fg); cursor: pointer; transition: background .15s, color .15s; }
+.afp-tab { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; max-width: 190px; height: 34px; padding: 0 11px; border-radius: 8px; font-size: 13px; color: var(--gh-tab-inactive-fg); cursor: pointer; transition: background .15s, color .15s; }
 .afp-tab:hover { background: var(--gh-list-hover); color: var(--gh-tab-active-fg); }
 .afp-tab.active { background: var(--gh-tab-active-bg); color: var(--gh-tab-active-fg); box-shadow: 0 1px 3px rgb(0 0 0 / 8%); font-weight: 500; }
 .afp-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1347,7 +1365,7 @@ button { font-family: inherit; cursor: pointer; }
 .afp-tab-close:hover { background: var(--gh-list-active); color: var(--gh-fg); }
 .afp-newtab-tab { color: var(--text-secondary); }
 .afp-badge { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 18px; height: 18px; border-radius: 4px; color: #fff; font-size: 9px; font-weight: 700; letter-spacing: -.4px; line-height: 1; box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
-.afp-tab-add { flex: 0 0 auto; margin-left: 2px; border: 0; background: none; color: var(--text-secondary); font-size: 19px; font-weight: 300; cursor: pointer; padding: 2px 9px; border-radius: 8px; line-height: 1; }
+.afp-tab-add { flex: 0 0 auto; margin-left: 2px; border: 0; background: none; color: var(--text-secondary); font-size: 19px; font-weight: 300; cursor: pointer; height: 34px; padding: 0 11px; border-radius: 8px; line-height: 1; }
 .afp-tab-add:hover { background: var(--gh-list-hover); color: var(--brand); }
 /* 新标签页首页：本次会话文件列表 */
 .afp-home { flex: 1; min-height: 0; overflow: auto; padding: 26px 22px; }
@@ -1390,6 +1408,9 @@ button { font-family: inherit; cursor: pointer; }
 .afp-office-copy:hover, .afp-office-open:hover { background: var(--soft); color: var(--brand); }
 .afp-office-copy.copied { color: var(--success); border-color: var(--success); }
 .afp-md { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; }
+/* 文件预览面板本身就不宽，别再套 980px 居中列和大内边距，正文尽量占满 */
+.afp-md .md-preview { max-width: none; padding: 18px 16px 40px; }
+.afp-md .md-outline { width: 150px; }
 .afp-code { flex: 1; min-height: 0; display: flex; }
 .afp-code .ide-monaco { flex: 1; min-height: 0; }
 /* 只读预览：行号区淡一点，不喧宾夺主 */
@@ -1948,6 +1969,21 @@ body.paw-resizing-v, body.paw-resizing-v * { cursor: row-resize !important; user
 
 /* 正文：GitHub markdown body —— 16px/1.7，标题带下划线，行内 code 灰底 */
 .md-preview { max-width: 980px; margin: 0 auto; padding: 28px 34px 60px; color: var(--gh-fg); font-size: 16px; line-height: 1.7; word-wrap: break-word; }
+/* Markdown 导出 PDF：临时把渲染后的正文提成独立纸面，打印/printToPDF 只截这一块 */
+body.paw-pdf-exporting { margin: 0; background: #fff; }
+body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
+.paw-pdf-sheet { position: fixed; inset: 0; z-index: 2147483647; overflow: auto; padding: 32px 40px; background: #fff; }
+.paw-pdf-sheet .md-preview { max-width: none; margin: 0; padding: 0; color: #1f2328; }
+.paw-pdf-sheet .md-flex { display: block; }
+.paw-pdf-sheet .md-body { width: 100%; }
+.paw-pdf-sheet .md-outline { display: none !important; }
+@media print {
+  .paw-pdf-sheet { position: static; inset: auto; z-index: auto; overflow: visible; padding: 0; }
+  .paw-pdf-sheet .md-preview { font-size: 12pt; line-height: 1.6; }
+  .paw-pdf-sheet table { width: 100%; }
+  .paw-pdf-sheet pre, .paw-pdf-sheet blockquote { break-inside: avoid; }
+  .paw-pdf-sheet h1, .paw-pdf-sheet h2, .paw-pdf-sheet h3 { break-after: avoid; }
+}
 /* 大纲布局：正文 + 右侧 sticky 大纲，滚动时跟随 */
 .md-flex { display: flex; align-items: flex-start; gap: 14px; }
 .md-body { flex: 1; min-width: 0; }

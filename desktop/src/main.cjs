@@ -3,7 +3,7 @@
 // 2. BrowserWindow 加载 http://127.0.0.1:8787（server 托管 web/dist）
 // 3. preload 暴露原生能力（选文件夹等），后续本地工具都走这条 IPC 通道
 // 4. 窗口全关 / app 退出时杀掉 server 子进程，不留孤儿
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, Notification, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, Notification, Menu, session } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -186,6 +186,82 @@ ipcMain.handle('paw:pickFolder', async () => {
     properties: ['openDirectory', 'createDirectory'],
   });
   return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+});
+let pdfPrintSessionReady = false;
+function getPdfPrintPartition() {
+  const partition = 'paw-pdf-print';
+  if (!pdfPrintSessionReady) {
+    pdfPrintSessionReady = true;
+    const ses = session.fromPartition(partition);
+    // 临时 HTML 通过 file:// 加载，其 <base href="http://127.0.0.1:PORT/"> 请求本机 KaTeX 字体会触发 CORS；
+    // 仅为该打印专用 session 对本机环回地址放行 CORS，保持 webSecurity 与 sandbox 完整开启。
+    ses.webRequest.onHeadersReceived(
+      { urls: ['http://127.0.0.1:*/*', 'http://localhost:*/*'] },
+      (details, callback) => {
+        const headers = { ...(details.responseHeaders || {}) };
+        headers['Access-Control-Allow-Origin'] = ['*'];
+        callback({ responseHeaders: headers });
+      },
+    );
+  }
+  return partition;
+}
+
+// Markdown 导出 PDF：渲染进程把渲染好的正文和样式打包成独立 HTML，这里选路径并用后台隐藏窗口打印为 PDF。
+// 走 Electron 自带 printToPDF，不加第三方依赖；写临时文件加载，避免大文档触发 data: URL 长度限制。
+ipcMain.handle('paw:exportPdf', async (_e, payload) => {
+  if (!win || win.isDestroyed()) throw new Error('窗口不可用，无法导出 PDF');
+  const rawName = typeof payload?.name === 'string' && payload.name.trim() ? path.basename(payload.name.trim()) : 'document';
+  const baseName = rawName.replace(/\.(md|markdown|mdx)$/i, '') || 'document';
+  const html = typeof payload?.html === 'string' ? payload.html : '';
+  if (!html) throw new Error('导出内容为空，无法生成 PDF');
+  const r = await dialog.showSaveDialog(win, {
+    title: '导出 Markdown 为 PDF',
+    defaultPath: path.join(os.homedir(), 'Downloads', `${baseName}.pdf`),
+    filters: [{ name: 'PDF 文件', extensions: ['pdf'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  const tmpHtml = path.join(os.tmpdir(), `paw-pdf-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
+  await fs.promises.writeFile(tmpHtml, html, 'utf-8');
+  // 用后台隐藏窗口渲染，不碰主窗口 UI；printBackground=false 避免把页面底色/代码底色打进 PDF
+  const printWin = new BrowserWindow({
+    show: false,
+    width: 900,
+    height: 1200,
+    webPreferences: {
+      offscreen: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      partition: getPdfPrintPartition(),
+    },
+  });
+  try {
+    await printWin.loadFile(tmpHtml);
+    await Promise.race([
+      printWin.webContents.executeJavaScript(`
+        Promise.all([
+          document.fonts ? document.fonts.ready : Promise.resolve(),
+          ...Array.from(document.images).map((img) =>
+            img.complete ? Promise.resolve() : new Promise((res) => { img.onload = img.onerror = res; })
+          ),
+        ])
+      `).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const pdf = await printWin.webContents.printToPDF({
+      printBackground: false,
+      pageSize: 'A4',
+      margins: { marginType: 'default' },
+      displayHeaderFooter: false,
+    });
+    await fs.promises.writeFile(r.filePath, pdf);
+  } finally {
+    if (!printWin.isDestroyed()) printWin.destroy();
+    await fs.promises.unlink(tmpHtml).catch(() => {});
+  }
+  return r.filePath;
 });
 // 在 Finder / 文件管理器里显示指定路径（Tab 右键菜单用）
 ipcMain.handle('paw:reveal', async (_e, target) => {

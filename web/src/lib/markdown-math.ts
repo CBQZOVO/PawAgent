@@ -9,8 +9,9 @@
  *   1. 首尾没有空白（"$x $"、"100 到 " 这类不是）；
  *   2. \text{} 等文本命令之外含中文等 CJK 字符时，必须包含明确的 LaTeX 命令（如 \frac、\sum），
  *      否则视为普通文本误切（如「$100 到 $200」）；
- *   3. 内容含空格时，必须至少有一个数学符号（= ^ _ \ { } + - < > 括号等）。
- *      "E = mc^2"、"a + b" 是公式；"5 and" 不是。
+ *   3. 内容含空格时，必须至少有一个数学符号（= ^ _ \ { } + - < > 括号等），
+ *      或整个内容是逗号分隔的单字母变量列表（"p, q, r"、"A, B"）。
+ *      "E = mc^2"、"a + b"、"p, q, r" 是公式；"5 and"、"100, 200" 不是。
  * 独立公式块 $$...$$ 不做判定（分隔符明确，基本不会误伤）。
  */
 
@@ -23,21 +24,24 @@ const LATEX_CMD_RE = /\\[a-zA-Z]{2,}/;
 const MATH_SYMBOL_RE = /[\\^_{}=+\-<>()[\]|]|≤|≥|×|·|≠|≈|∈|∑|∫|√|∞|±|→/;
 // 金额区间（$100-$200、$5~$10、$100/$200）被 remark-math 切出的前段如 "100-" / "5~" / "100/"
 const DANGLING_PRICE_RE = /^\d[\d,.]*[-~–—/,，、]$/;
+const COMMA_VAR_LIST_RE = /^[A-Za-z](?:\s*,\s*[A-Za-z])+$/;
 
 export function looksLikeMath(src: string): boolean {
   if (!src || src !== src.trim()) return false;
   if (DANGLING_PRICE_RE.test(src)) return false;
   if (CJK_RE.test(src.replace(TEXT_CMD_RE, '')) && !LATEX_CMD_RE.test(src)) return false;
-  if (/\s/.test(src) && !MATH_SYMBOL_RE.test(src)) return false;
+  if (/\s/.test(src) && !MATH_SYMBOL_RE.test(src) && !COMMA_VAR_LIST_RE.test(src)) return false;
   return true;
 }
 
 /**
- * 把 LLM 常输出的 \(...\) 和 \[...\] 转为 remark-math 认识的 $...$ / $$...$$。
+ * 把 LLM 常输出的 \(...\) 和 \[...\] 转为 remark-math 认识的 $...$ / $$...$$；
+ * 另外把同一行的 $$公式$$ 拆成块级写法——remark-math 只认 $$ 独占一行，
+ * 同行的 $$...$$ 会被当成行内公式，居中样式自然不生效。
  * 跳过围栏代码块（``` / ~~~）和行内代码（`...`），不破坏代码里的转义字符。
  */
 export function normalizeLatexDelimiters(md: string): string {
-  if (!md.includes('\\(') && !md.includes('\\[')) return md;
+  if (!md.includes('\\(') && !md.includes('\\[') && !md.includes('$$')) return md;
   const codeRe = /(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)|(`+)[^\n`]*?\3/g;
   const convert = (seg: string) => seg
     .replace(/\\\[([\s\S]+?)\\\]/g, (raw, body: string) => {
@@ -46,7 +50,12 @@ export function normalizeLatexDelimiters(md: string): string {
       if (!trimmed.includes('\n') && !MATH_SYMBOL_RE.test(trimmed)) return raw;
       return `\n$$\n${trimmed}\n$$\n`;
     })
-    .replace(/\\\(([^\n]+?)\\\)/g, (_m, body: string) => `$${body}$`);
+    .replace(/\\\(([^\n]+?)\\\)/g, (_m, body: string) => `$${body}$`)
+    .replace(/\$\$([^\n$]+?)\$\$/g, (raw, body: string) => {
+      const trimmed = body.trim();
+      if (!trimmed || !looksLikeMath(trimmed)) return raw;
+      return `\n$$\n${trimmed}\n$$\n`;
+    });
 
   let out = '';
   let last = 0;

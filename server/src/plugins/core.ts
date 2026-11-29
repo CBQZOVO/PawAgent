@@ -21,8 +21,12 @@ export const corePlugin: PawPlugin<ServerToolExecCtx> = {
     },
     ...SKILL_TOOL_SCHEMAS.map((schema) => ({
       schema,
-      meta: { mutating: schema.name === 'create_skill' },
-      execute: (args: Record<string, unknown>) => executeSkillTool(schema.name, args),
+      meta: {
+        readOnly: schema.name === 'load_skill',
+        mutating: schema.name === 'create_skill',
+      },
+      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
+        executeSkillTool(schema.name, args, ctx.workspace),
     })),
     {
       schema: ASK_USER_SCHEMA,

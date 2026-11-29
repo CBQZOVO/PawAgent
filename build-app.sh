@@ -159,7 +159,9 @@ fi
 
 log "安装到 $DEST ..."
 rm -rf "$DEST"
-cp -R "$APP" "$DEST"
+# cp -R 复制这种带大量 pnpm 软链/深层 node_modules 的 .app 时偶发 fchmod 失败
+# （目标文件权限残留 600），ditto 是 macOS 复制 app bundle 的官方工具，稳定得多。
+ditto "$APP" "$DEST"
 xattr -cr "$DEST"
 
 echo "✓ 完成：$DEST"

@@ -1805,7 +1805,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           {mode !== 'ide' && (
             <Tips label={filePanelOpen ? '关闭文件预览' : '打开文件预览'}>
               <button className={'topbar-icon' + (filePanelOpen ? ' active' : '')} aria-label="文件预览"
-                onClick={() => { setFilePanelOpen((v) => !v); setBrowserOpen(false); }}>
+                onClick={() => {
+                  if (!filePanelOpen) setPreviewRequest(null);
+                  setFilePanelOpen((v) => !v);
+                  setBrowserOpen(false);
+                }}>
                 <Eye size={15} />
               </button>
             </Tips>
@@ -2003,7 +2007,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             <div className="col-resizer agent-panel-resizer" title="拖动调整预览宽度（双击还原各占一半）" {...panelResizeHalf} />
             <AgentFilePanel files={previewFiles} root={active?.workspace || ideRoot || ''}
               editorTheme={localStorage.getItem('paw-editor-theme') === 'dark' ? 'dark' : 'light'}
-              previewRequest={previewRequest} width={panelW} />
+              previewRequest={previewRequest} width={panelW}
+              onClosePanel={() => { setFilePanelOpen(false); setPreviewRequest(null); }} />
           </>
         )}
         </div>

@@ -1,0 +1,67 @@
+import { useState } from 'react';
+import { Bot, Check, ChevronDown, ExternalLink } from 'lucide-react';
+import { toolStepSummary } from '@paw/shared';
+import type { CardProps, ToolCardMeta } from './types';
+import { LoadingDots, ToolOutputText } from './shared';
+
+export const cardMeta: ToolCardMeta = {
+  name: 'subagent',
+  order: 10,
+  matches: (tool) => tool.name === 'subagent' && !!tool.subagent,
+};
+
+const STATUS_TEXT: Record<string, string> = {
+  running: '运行中', completed: '完成', error: '失败', aborted: '被停止', timeout: '超时', limit: '轮次上限',
+};
+
+/** 子代理卡片：运行中实时步骤，完成后收成摘要 */
+export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps) {
+  const [open, setOpen] = useState(false);
+  const subagent = tool.subagent;
+  if (!subagent) return null;
+  const running = subagent.status === 'running' && !stopped;
+  const visible = open || running;
+  const dotClass = subagent.status === 'completed' ? ' ok' : running ? ' running' : ' fail';
+  const dot = subagent.status === 'completed' ? <Check size={11} /> : running ? <LoadingDots light /> : '!';
+
+  return (
+    <div className={'tool-card subagent-card' + (visible ? ' open' : '')}>
+      <button className="tool-head" onClick={() => setOpen((v) => !v)}>
+        <span className={'tool-dot' + dotClass}>{dot}</span>
+        <Bot size={13} className="search-globe" />
+        <span className="tool-title">{subagent.name}</span>
+        <span className="tool-name">{subagent.agentName}</span>
+        {!running && subagent.seconds !== undefined && (
+          <span className="subagent-meta">
+            {STATUS_TEXT[subagent.status]} · {subagent.seconds.toFixed(0)}s
+            {subagent.tokens ? ` · ${(subagent.tokens.prompt + subagent.tokens.completion).toLocaleString()} tok` : ''}
+          </span>
+        )}
+        <ChevronDown size={12} className={visible ? 'rot' : ''} />
+      </button>
+      {visible && (
+        <div className="subagent-body">
+          {subagent.steps.map((st, i) => (
+            st.kind === 'tool' ? (
+              <div key={i} className="subagent-step tool">
+                <span className={'subagent-step-dot' + (st.ok === false ? ' fail' : st.ok ? ' ok' : '')} />
+                <code>{st.tool}</code>
+                <span>{toolStepSummary(st.tool || '', {}, st.text !== st.tool ? st.text : undefined)}</span>
+              </div>
+            ) : st.kind === 'error' ? (
+              <div key={i} className="subagent-step error">{st.text}</div>
+            ) : null
+          ))}
+          {running && <div className="subagent-running"><LoadingDots /> 子代理正在工作…</div>}
+          {stopped && subagent.status === 'running' && <div className="subagent-running stopped-hint">已停止</div>}
+          {!running && tool.output && <ToolOutputText text={tool.output} className="tool-output subagent-output" />}
+          {!running && onOpenSession && (
+            <button className="subagent-open-session" onClick={() => onOpenSession(subagent.id)}>
+              <ExternalLink size={11} /> 打开子会话（完整过程）
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

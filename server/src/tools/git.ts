@@ -1,7 +1,8 @@
 // Git 快捷工具：status / diff / log 只读，commit / branch / stash 做常规操作。
 // 对标 Qoder/dsh 的工程操作——Agent 改代码前后高频看状态/差异/落提交，
 // 专用工具比 run_command 拼 git 命令更稳（固定参数、限制输出、参数转义）。
-// 注意：不做 push（对外动作先问用户），也不做 reset --hard 这类破坏性操作。
+// push 通过 git_push 工具提供（不支持 force），revert 通过 git_revert 提供；两者都强制弹授权卡片。
+// 不做 reset --hard 这类改写历史的破坏性操作。
 import { exec } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -94,13 +95,52 @@ export const GIT_TOOL_SCHEMAS: ToolSchema[] = [
       },
     },
   },
+  {
+    name: 'git_push',
+    description: 'Push local commits to a remote (default: origin and current branch). No force push. Always requires interactive approval. Call git_status first so you know what will be published.',
+    parameters: {
+      type: 'object',
+      properties: {
+        remote: { type: 'string', description: 'Remote name (default: origin). Remote URLs are not accepted.' },
+        branch: { type: 'string', description: 'Branch to push (default: current branch)' },
+        set_upstream: { type: 'boolean', description: 'Add -u so the local branch tracks the remote branch' },
+        path: { type: 'string', description: 'Optional repo path (absolute). Defaults to workspace root' },
+        summary: { type: 'string', description: '用简体中文简述目的，20字以内' },
+      },
+    },
+  },
+  {
+    name: 'git_revert',
+    description: 'Revert a commit by creating a new inverse commit. Never rewrites history and never uses reset --hard. Only accepts HEAD, HEAD~N or a 7-40 char hex commit. Always requires interactive approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        commit: { type: 'string', description: 'Commit to revert: HEAD (default), HEAD~1, or full/short hex hash' },
+        path: { type: 'string', description: 'Optional repo path (absolute). Defaults to workspace root' },
+        summary: { type: 'string', description: '用简体中文简述目的，20字以内' },
+      },
+    },
+  },
 ];
 
-export const GIT_TOOL_NAMES = new Set(['git_status', 'git_diff', 'git_log', 'git_commit', 'git_branch', 'git_stash']);
+export const GIT_TOOL_NAMES = new Set(['git_status', 'git_diff', 'git_log', 'git_commit', 'git_branch', 'git_stash', 'git_push', 'git_revert']);
 
 /** 只允许安全的 git 子命令参数：拒绝 shell 元字符，file 参数单独转义 */
 function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** git push 只接受常规 remote/branch 名：挡掉选项注入和 refspec 花招，不接受 URL */
+function isSafeGitRef(s: string): boolean {
+  return !!s
+    && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(s)
+    && !s.includes('..') && !s.includes('@{') && !s.includes('//')
+    && !s.endsWith('.lock') && !s.endsWith('/') && !s.endsWith('.');
+}
+
+/** git revert 只接受 HEAD / HEAD~N / 7~40 位 hex commit，避免任意 refspec 和选项注入 */
+function isSafeRevertTarget(s: string): boolean {
+  return s === 'HEAD' || /^HEAD~[1-9]\d*$/.test(s) || /^[0-9a-fA-F]{7,40}$/.test(s);
 }
 
 async function findChildGitRepos(dir: string): Promise<string[]> {
@@ -151,9 +191,12 @@ function resolveGitTarget(
   return { cwd: baseCwd, file: rawFile, files: rawFiles };
 }
 
-async function runGit(cmd: string, cwd: string, signal?: AbortSignal): Promise<string> {
+async function runGit(cmd: string, cwd: string, signal?: AbortSignal, timeout = 15000): Promise<string> {
   try {
-    const { stdout, stderr } = await execAsync(cmd, { cwd, env: buildShellEnv(), timeout: 15000, maxBuffer: 4e6, signal });
+    // push 等远端操作不能卡在交互式登录提示上：失败就带着 git 的错误文案返回
+    const { stdout, stderr } = await execAsync(cmd, {
+      cwd, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout, maxBuffer: 4e6, signal,
+    });
     const out = (stdout + (stderr ? '\n' + stderr : '')).trim();
     return out.length > MAX_OUT ? out.slice(0, MAX_OUT) + '\n…[输出过长已截断]' : out || '（无输出）';
   } catch (e) {
@@ -224,6 +267,21 @@ export async function executeGitTool(name: string, args: Record<string, unknown>
     if (action === 'pop') return runGit('git stash pop', cwd, signal);
     if (action === 'drop') return runGit('git stash drop', cwd, signal);
     throw new Error(`未知 stash 操作: ${action}`);
+  }
+  if (name === 'git_push') {
+    const remote = typeof args.remote === 'string' && args.remote.trim() ? args.remote.trim() : 'origin';
+    const branch = typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : '';
+    if (!isSafeGitRef(remote)) throw new Error('remote 名称非法（只接受普通远端名，不接受 URL 或特殊字符）');
+    if (branch && !isSafeGitRef(branch)) throw new Error('branch 名称非法');
+    const upstream = args.set_upstream === true ? ' -u' : '';
+    return runGit(`git push${upstream} ${shellQuote(remote)}${branch ? ` ${shellQuote(branch)}` : ''}`, cwd, signal, 60000);
+  }
+  if (name === 'git_revert') {
+    const target = typeof args.commit === 'string' && args.commit.trim() ? args.commit.trim() : 'HEAD';
+    if (!isSafeRevertTarget(target)) {
+      throw new Error('commit 参数非法（只接受 HEAD、HEAD~N 或 7~40 位十六进制 hash）');
+    }
+    return runGit(`git revert --no-edit ${target}`, cwd, signal);
   }
   throw new Error(`Unknown git tool: ${name}`);
 }

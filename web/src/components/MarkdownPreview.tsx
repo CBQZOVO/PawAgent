@@ -23,9 +23,9 @@ function collectHeadings(root: HTMLElement | null): { level: number; text: strin
 }
 
 /** 大纲侧栏：sticky 跟随滚动容器，点击跳转到对应标题；标题少于 3 个时不显示 */
-function Outline({ content, bodyRef }: { content: string; bodyRef: React.RefObject<HTMLDivElement | null> }) {
+function Outline({ content, bodyRef, defaultOpen = true }: { content: string; bodyRef: React.RefObject<HTMLDivElement | null>; defaultOpen?: boolean }) {
   const [items, setItems] = useState<{ level: number; text: string }[]>([]);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
   // 依赖 content：文件切换后同一实例复用，必须随内容重新收集
   useEffect(() => {
     setItems(collectHeadings(bodyRef.current));
@@ -65,10 +65,12 @@ function Outline({ content, bodyRef }: { content: string; bodyRef: React.RefObje
  * 紧跟 rehype-sanitize 按 GitHub 白名单过滤（见 lib/markdown-schema），
  * 最后由 rehype-katex 渲染经白名单放行的 math-inline / math-display 节点。
  */
-export default function MarkdownPreview({ content, root, filePath }: {
+export default function MarkdownPreview({ content, root, filePath, defaultOutlineOpen = true }: {
   content: string;
   root: string;
   filePath: string;
+  /** 窄面板里默认收起大纲，把宽度让给正文；IDE 分栏等宽处仍默认展开 */
+  defaultOutlineOpen?: boolean;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const components = useMemo<Components>(() => ({
@@ -96,7 +98,7 @@ export default function MarkdownPreview({ content, root, filePath }: {
             {normalizeLatexDelimiters(content)}
           </ReactMarkdown>
         </div>
-        <Outline content={content} bodyRef={bodyRef} />
+        <Outline content={content} bodyRef={bodyRef} defaultOpen={defaultOutlineOpen} />
       </div>
     </div>
   );

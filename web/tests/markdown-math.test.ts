@@ -42,6 +42,14 @@ test('独立公式块 $$...$$ 渲染成 katex-display', () => {
   assert.match(html, /class="katex-display"/);
 });
 
+test('同一行的 $$公式$$ 也归一化成块级公式，非公式或空白不误切', () => {
+  const html = render('推理结构是\n\n$$(p \\wedge q) \\rightarrow r$$\n\n完。');
+  assert.match(html, /class="katex-display"/, '单行 $$...$$ 必须走块级渲染才能居中');
+  assert.match(html, /class="katex-display">\s*<span class="katex">/, '块级公式内含 KaTeX 节点');
+  const money = render('价格 $$100 到 $$200 元');
+  assert.ok(!money.includes('katex-display'), '金额里的双 $ 不应误切成块级公式');
+});
+
 test('金额里的 $ 不被误伤（原文一字不差）', () => {
   const html = render('预算 $100 到 $200 之间，单价 $5');
   assert.ok(!html.includes('katex'), '金额不是公式');
@@ -62,6 +70,16 @@ test('简单变量 $x$、$n$ 仍然渲染成公式', () => {
 test('带空格但含数学符号的仍是公式', () => {
   const html = render('$E = mc^2$ 与 $a + b$ 与 $p < 0.05$');
   assert.equal((html.match(/class="katex"/g) || []).length, 3);
+});
+
+test('逗号分隔的单字母变量列表渲染成公式，金额列表仍不误伤', () => {
+  const html = render('命题看成 $p, q, r$，自由变量是 $x, z$');
+  assert.equal((html.match(/class="katex"/g) || []).length, 2, '$p, q, r$ 与 $x, z$ 都应渲染');
+  assert.ok(looksLikeMath('A, B'), '大写单字母列表也算公式');
+  assert.ok(!looksLikeMath('100, 200'), '数字列表按金额等普通文本处理');
+  const money = render('预算 $100, 200$ 元');
+  assert.ok(!money.includes('katex'), '金额列表不渲染');
+  assert.ok(money.includes('$100, 200$'), '金额原文保留');
 });
 
 test('公式里的中文：\\text{} 与含明确 LaTeX 命令（如 \\frac{中文}{中文}）均可渲染，裸中文仍拦截', () => {

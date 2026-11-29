@@ -7,6 +7,7 @@ import { inlineMediaSrc } from '../lib/attachments';
 import { extractMessageDeliverables } from '../lib/deliverables';
 import { extOf, fileBadgeStyle, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import ConfirmDialog from './ConfirmDialog';
+import ContextMenu, { type CtxItem } from './ContextMenu';
 import MarkdownPreview from './MarkdownPreview';
 import CodeEditor from './CodeEditor';
 
@@ -46,6 +47,69 @@ function isOfficeExt(ext: string): boolean {
 }
 function formatMb(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 收集当前页面样式，供后台隐藏窗口渲染 PDF 用；跨源样式表读不到就跳过 */
+function collectDocumentStyles(): string {
+  return Array.from(document.styleSheets).map((sheet) => {
+    try { return Array.from(sheet.cssRules).map((rule) => rule.cssText).join('\n'); }
+    catch { return ''; }
+  }).join('\n');
+}
+
+/** 把已渲染的正文打包成独立 HTML，字体走本站 /assets，公式/表格样式跟预览一致 */
+function buildPdfHtml(source: Element): string {
+  const printStyles = `
+    html, body { margin: 0; background: #fff !important; color: #1f2328 !important; }
+    .md-preview { max-width: none !important; margin: 0 !important; padding: 0 !important; color: #1f2328 !important; font-size: 12pt; line-height: 1.6; }
+    .md-flex { display: block !important; }
+    .md-body { width: 100% !important; }
+    .md-outline { display: none !important; }
+    .md-preview table { width: 100%; }
+    .md-preview pre, .md-preview blockquote { break-inside: avoid; }
+    .md-preview h1, .md-preview h2, .md-preview h3 { break-after: avoid; }
+  `;
+  return `<!doctype html><html><head><meta charset="utf-8"><base href="${location.origin}/">`
+    + `<style>${collectDocumentStyles()}\n${printStyles}</style></head>`
+    + `<body><article class="md-preview">${source.outerHTML}</article></body></html>`;
+}
+
+let pdfExporting = false;
+/** 导出当前 Markdown 预览为 PDF：桌面端后台窗口渲染，浏览器端走系统打印为 PDF */
+async function exportMarkdownPdf(name: string) {
+  if (pdfExporting) return;
+  const source = document.querySelector('.afp-md .md-body');
+  if (!source) return;
+  const desktop = (window as unknown as {
+    pawDesktop?: { isDesktop?: boolean; exportPdf?: (p: { name: string; html: string }) => Promise<string | null> };
+  }).pawDesktop;
+  if (desktop?.isDesktop && desktop.exportPdf) {
+    pdfExporting = true;
+    try {
+      await desktop.exportPdf({ name, html: buildPdfHtml(source) });
+    } catch (e) {
+      console.error('[exportPdf] failed:', e);
+      window.alert(`导出 PDF 失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      pdfExporting = false;
+    }
+    return;
+  }
+  // 浏览器里没有 printToPDF，只能临时把正文提成打印纸面并调系统打印
+  const sheet = document.createElement('div');
+  sheet.className = 'paw-pdf-sheet';
+  const article = document.createElement('article');
+  article.className = 'md-preview';
+  article.appendChild(source.cloneNode(true));
+  sheet.appendChild(article);
+  document.body.appendChild(sheet);
+  document.body.classList.add('paw-pdf-exporting');
+  try {
+    window.print();
+  } finally {
+    document.body.classList.remove('paw-pdf-exporting');
+    sheet.remove();
+  }
 }
 
 /** Office/PDF 只读预览：引擎未安装时先问用户是否下载，确认后装到 ~/.paw/office/ 再预览 */
@@ -293,7 +357,7 @@ export function collectPreviewFiles(messages: ViewMessage[]): PreviewFile[] {
   return [...map.values()];
 }
 
-export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, previewRequest, width }: {
+export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, previewRequest, width, onClosePanel }: {
   files: PreviewFile[];
   root: string;
   editorTheme: 'light' | 'dark';
@@ -302,6 +366,8 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
   previewRequest?: { id: number; attachment?: Attachment; path?: string } | null;
   /** 面板宽度（由 App 的可拖拽分隔线控制） */
   width?: number;
+  /** 最后一个标签关闭时收起整个面板 */
+  onClosePanel?: () => void;
 }) {
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   /** 从文件夹预览里点开的子文件/子目录（不在消息列表 files 里，单独登记供 tab 与预览查找） */
@@ -310,6 +376,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
   const [activeKey, setActiveKey] = useState<string | null>('__newtab__');
   const [loadTick, setLoadTick] = useState(0);
   const [diskCache, setDiskCache] = useState<Record<string, FsFile>>({});
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; key: string } | null>(null);
   // 点卡片指定的附件优先于同名工具文件：看的就是消息里挂的那一份
   const allFiles = useMemo<PreviewFile[]>(() => {
     const base = previewRequest?.attachment
@@ -362,14 +429,31 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
     setExtraFiles((prev) => prev.some((f) => f.key === p) ? prev : [...prev, entry]);
     openFile(entry);
   };
-  const closeFile = (key: string) => {
-    setOpenKeys((prev) => {
-      const next = prev.filter((k) => k !== key);
-      if (activeKey === key) setActiveKey(next[next.length - 1] ?? '__newtab__');
-      return next;
-    });
-    setExtraFiles((prev) => prev.filter((f) => f.key !== key));
+  const closeTabs = (keys: string[]) => {
+    const kill = new Set(keys);
+    if (!kill.size) return;
+    const next = openKeys.filter((k) => !kill.has(k));
+    setOpenKeys(next);
+    setExtraFiles((prev) => prev.filter((f) => !kill.has(f.key)));
+    if (activeKey && kill.has(activeKey)) setActiveKey(next[next.length - 1] ?? '__newtab__');
+    // 最后一个文件标签关掉后，整个预览面板就没内容了，交回宿主收起；再点预览回到文件列表
+    if (!next.length) {
+      setActiveKey('__newtab__');
+      onClosePanel?.();
+    }
   };
+  const closeFile = (key: string) => closeTabs([key]);
+
+  const tabMenuItems: CtxItem[] = tabMenu ? (() => {
+    const idx = openKeys.indexOf(tabMenu.key);
+    return [
+      { label: '关闭', icon: <X size={14} />, onClick: () => closeTabs([tabMenu.key]) },
+      { label: '关闭全部', icon: <X size={14} />, onClick: () => closeTabs([...openKeys]) },
+      { label: '关闭右边', icon: <ChevronRight size={14} />,
+        disabled: idx < 0 || idx === openKeys.length - 1,
+        onClick: () => closeTabs(openKeys.slice(idx + 1)) },
+    ];
+  })() : [];
 
   const active = allFiles.find((f) => f.key === activeKey) ?? null;
 
@@ -387,7 +471,12 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
           const base = f.name.split(/[\\/]/).pop() || f.name;
           const isDir = f.isDir || f.inline?.mime === 'inode/directory';
           return (
-            <div key={k} className={'afp-tab' + (k === activeKey ? ' active' : '')} onClick={() => setActiveKey(k)} title={f.path || f.name}>
+            <div key={k} className={'afp-tab' + (k === activeKey ? ' active' : '')} onClick={() => setActiveKey(k)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setActiveKey(k);
+                setTabMenu({ x: e.clientX, y: e.clientY, key: k });
+              }} title={f.path || f.name}>
               {isDir ? <Folder size={13} /> : <FileBadge name={f.name} />}
               <span className="afp-tab-name">{base}</span>
               <button className="afp-tab-close" onClick={(e) => { e.stopPropagation(); closeFile(k); }} title="关闭"><X size={12} /></button>
@@ -433,6 +522,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
             onOpenPath={openPath} />
         </div>
       )}
+      {tabMenu && <ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenuItems} onClose={() => setTabMenu(null)} />}
     </aside>
   );
 }
@@ -495,6 +585,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   const toolbar = (
     <div className="afp-preview-bar">
       <span className="afp-preview-name">{file.name}</span>
+      {isMd && <button onClick={() => void exportMarkdownPdf(file.name)} title="导出 PDF"><Download size={12} /><span>PDF</span></button>}
       {file.source === 'tool' && <button onClick={onReload} title="重新读取磁盘"><RefreshCw size={12} className={loading ? 'spin' : ''} /></button>}
     </div>
   );
@@ -504,7 +595,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   if (isFolder) return <>{toolbar}<FolderPreview file={file} onOpenPath={onOpenPath} /></>;
   // PDF 与其它 Office 文件统一走腾讯文档引擎；没有本机路径时明确提示不存在。
   if (isOffice) return <>{toolbar}<OfficePreview file={file} /></>;
-  if (isMd) return <>{toolbar}<div className="afp-md"><MarkdownPreview content={content} root={root} filePath={file.path || file.name} /></div></>;
+  if (isMd) return <>{toolbar}<div className="afp-md"><MarkdownPreview content={content} root={root} filePath={file.path || file.name} defaultOutlineOpen={false} /></div></>;
 
   // 文本文件一律走 Monaco 只读预览：语法高亮 + 行号 + 选区，跟 VSCode 同款观感。
   // path 用文件名（内联附件没有真实路径），CodeEditor 的 readOnly 模式会加 preview: 前缀避免跟 IDE model 串。

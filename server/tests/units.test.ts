@@ -267,6 +267,16 @@ await atest('内置 code-review 使用主模型，权限仅限读取代码和差
   assert.deepEqual([...reviewer.tools].sort(), ['git_diff', 'git_status', 'read_file', 'search_content']);
 });
 
+await atest('内置 skill-evaluator 只读，用于 Darwin Skill 独立评分', async () => {
+  const evaluator = (await loadSubagents(null)).find((d) => d.name === 'skill-evaluator');
+  assert.ok(evaluator, '应有内置 skill-evaluator');
+  assert.equal(evaluator.model, undefined);
+  assert.deepEqual([...evaluator.tools].sort(), ['git_diff', 'read_file', 'search_content']);
+  assert.ok(!evaluator.tools.includes('write_file'));
+  assert.ok(!evaluator.tools.includes('run_command'));
+  assert.ok(!evaluator.tools.includes('subagent'));
+});
+
 await atest('白名单硬校验：子代理点名 run_command 被拒绝', async () => {
   const r = await executeTool('run_command', { cmd: 'echo hi' }, 'tc1', { allowedTools: ['read_file'] });
   assert.equal(r.isError, true);
@@ -616,6 +626,84 @@ await atest('git_status/git_log：在 git 仓库里能跑', async () => {
   } finally {
     await rm(tmpRepo, { recursive: true, force: true });
   }
+});
+
+await atest('git_push：能推送到本地 bare 远端，且拒绝非法 remote', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdir: mkdirFs, writeFile: writeFs } = await import('node:fs/promises');
+  const tmpRepo = await mkdtemp(path.join(tmpdir(), 'paw-git-push-'));
+  try {
+    const bare = path.join(tmpRepo, 'remote.git');
+    const work = path.join(tmpRepo, 'work');
+    await mkdirFs(work, { recursive: true });
+    execFileSync('git', ['init', '--bare', bare], { stdio: 'ignore' });
+    execFileSync('git', ['init'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Paw Test'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: work, stdio: 'ignore' });
+    await writeFs(path.join(work, 'README.md'), 'push test\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['remote', 'add', 'origin', bare], { cwd: work, stdio: 'ignore' });
+    const branch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: work, encoding: 'utf8' }).trim();
+    const pushed = await executeTool('git_push', { remote: 'origin', branch }, 'gp1', { workspace: work });
+    assert.equal(pushed.isError, false, pushed.content);
+    const remoteLog = execFileSync('git', ['--git-dir', bare, 'log', '-1', '--format=%s'], { encoding: 'utf8' }).trim();
+    assert.equal(remoteLog, 'init');
+    const bad = await executeTool('git_push', { remote: 'origin; rm -rf /' }, 'gp2', { workspace: work });
+    assert.equal(bad.isError, true);
+    assert.match(bad.content, /remote 名称非法/);
+  } finally {
+    await rm(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+await atest('git_revert：只新增反向提交，且拒绝非法 commit', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdir: mkdirFs, writeFile: writeFs } = await import('node:fs/promises');
+  const tmpRepo = await mkdtemp(path.join(tmpdir(), 'paw-git-revert-'));
+  try {
+    execFileSync('git', ['init'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Paw Test'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    await writeFs(path.join(tmpRepo, 'README.md'), 'v1\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
+    await writeFs(path.join(tmpRepo, 'README.md'), 'v2\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'change'], { cwd: tmpRepo, stdio: 'ignore' });
+    const reverted = await executeTool('git_revert', {}, 'gr1', { workspace: tmpRepo });
+    assert.equal(reverted.isError, false, reverted.content);
+    const log = execFileSync('git', ['log', '-1', '--format=%s'], { cwd: tmpRepo, encoding: 'utf8' }).trim();
+    assert.match(log, /^Revert /);
+    const body = await fsRead(path.join(tmpRepo, 'README.md'), 'utf8');
+    assert.equal(body, 'v1\n');
+    const bad = await executeTool('git_revert', { commit: 'HEAD; rm -rf /' }, 'gr2', { workspace: tmpRepo });
+    assert.equal(bad.isError, true);
+    assert.match(bad.content, /commit 参数非法/);
+  } finally {
+    await rm(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+await atest('git_push/git_revert 无视会话白名单配置，强制逐次授权，但尊重显式拒绝', async () => {
+  const { evaluateToolPermissionVerdict, sanitizeGlobalAllow } = await import('../src/agent/permission.js');
+  const contexts = [
+    { mode: 'default' as const, allow: [], deny: [] },
+    { mode: 'strict' as const, allow: ['git_push', 'git_revert'], deny: [] },
+    { mode: 'plan' as const, allow: ['git_push', 'git_revert'], deny: [] },
+  ];
+  for (const permission of contexts) {
+    for (const name of ['git_push', 'git_revert']) {
+      const verdict = evaluateToolPermissionVerdict(name, {}, permission);
+      assert.equal(verdict.effect, 'ask', `${name} in ${permission.mode} must ask`);
+      assert.equal(verdict.matchedRuleId, 'forced-interactive-approval');
+    }
+  }
+  for (const name of ['git_push', 'git_revert']) {
+    const denied = evaluateToolPermissionVerdict(name, {}, { mode: 'default', allow: [], deny: [name] });
+    assert.equal(denied.effect, 'deny', `${name} in deny list must be denied`);
+  }
+  assert.deepEqual(sanitizeGlobalAllow(['read_file', 'git_push', 'git_revert', 'run_command']), ['read_file']);
 });
 
 // ---------- 子代理二期：fork / 结构化校验 / 并行 ----------

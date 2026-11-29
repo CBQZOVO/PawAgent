@@ -40,8 +40,12 @@ export const APPROVAL_TIMEOUT_MS = 300_000;
 
 /** 全局许可只存工具名，且只作为新会话 allow 的默认值；不追溯已有会话 */
 const GLOBAL_PERMISSIONS_FILE = dataFile('permissions.json', LEGACY_DIRS);
-/** 这两个工具无法静态判定副作用，服务端强过滤，不能只靠前端隐藏按钮 */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api']);
+/** 高风险 Git 操作：无视会话白名单配置，始终弹确认卡逐次授权（显式拒绝仍生效） */
+const FORCE_ASK_TOOLS = new Set(['git_push', 'git_revert']);
+/** 这些工具无法静态判定副作用或属于高风险操作，服务端强过滤，不能进入全局白名单 */
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
+/** 这些工具不能通过 allow_session 常驻放行，确认卡上只给单次允许/拒绝 */
+const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', ...FORCE_ASK_TOOLS]);
 
 export function sanitizeGlobalAllow(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -99,6 +103,20 @@ export function evaluateToolPermissionVerdict(
   args: Record<string, unknown>,
   permission: SessionPermission,
 ): PolicyVerdict {
+  if (FORCE_ASK_TOOLS.has(name)) {
+    if (permission.deny.includes(name)) {
+      return {
+        effect: 'deny',
+        matchedRuleId: 'explicit-deny',
+        reason: EXPLICIT_DENY_REASON,
+      };
+    }
+    return {
+      effect: 'ask',
+      matchedRuleId: 'forced-interactive-approval',
+      reason: '高风险 Git 操作必须逐次授权；会话权限配置不生效',
+    };
+  }
   const isReadOnlyShell = name === 'run_command'
     && typeof args.cmd === 'string'
     && isSafeReadOnlyShellCommand(args.cmd);
@@ -131,6 +149,21 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     return {
       title: `执行终端命令${flag}`,
       detail: cmd || '(空命令)',
+    };
+  }
+  if (name === 'git_push') {
+    const remote = typeof args.remote === 'string' && args.remote.trim() ? args.remote.trim() : 'origin';
+    const branch = typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : '当前分支';
+    return {
+      title: '推送提交到远端',
+      detail: `git push ${remote} ${branch}${args.set_upstream === true ? ' -u' : ''}`,
+    };
+  }
+  if (name === 'git_revert') {
+    const target = typeof args.commit === 'string' && args.commit.trim() ? args.commit.trim() : 'HEAD';
+    return {
+      title: '回滚一次提交',
+      detail: `git revert --no-edit ${target}（只新增反向提交，不改写历史）`,
     };
   }
   if (name === 'write_file' || name === 'edit_file' || name === 'delete_file') {
@@ -200,9 +233,9 @@ export function resolveApproval(
   if (!entry || entry.settled || entry.sessionId !== sessionId) {
     return { ok: false };
   }
-  // 双重护栏：run_command 即使前端误传 allow_session 也强制降级为 allow_once
+  // 双重护栏：run_command / git_push / git_revert 即使前端误传 allow_session 也降级为 allow_once
   const effectiveDecision: PermissionDecision =
-    entry.tool === 'run_command' && decision === 'allow_session' ? 'allow_once' : decision;
+    NO_SESSION_ALLOW_TOOLS.has(entry.tool) && decision === 'allow_session' ? 'allow_once' : decision;
   entry.settled = true;
   clearTimeout(entry.timer);
   pendingApprovals.delete(id);
@@ -261,7 +294,7 @@ export function createSessionAuthorizer(opts: {
     const sid = opts.sessionId || ctx.sessionId || 'ephemeral';
     const approvalId = `${sid}:${opts.turnId || 'turn'}:${toolCallId}:${randomUUID().slice(0, 6)}`;
     const { title, detail } = formatApprovalPrompt(name, args);
-    const options: PermissionDecision[] = name === 'run_command'
+    const options: PermissionDecision[] = NO_SESSION_ALLOW_TOOLS.has(name)
       ? ['allow_once', 'deny', 'deny_session']
       : ['allow_once', 'deny', 'allow_session', 'deny_session'];
 

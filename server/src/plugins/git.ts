@@ -3,7 +3,7 @@ import { GIT_TOOL_SCHEMAS, executeGitTool } from '../tools/git.js';
 import type { ServerToolExecCtx } from './types.js';
 
 const READ_ONLY_GIT = new Set(['git_status', 'git_diff', 'git_log']);
-const MUTATING_GIT = new Set(['git_commit', 'git_branch', 'git_stash']);
+const MUTATING_GIT = new Set(['git_commit', 'git_branch', 'git_stash', 'git_push', 'git_revert']);
 const PRUNABLE_GIT = new Set(['git_diff', 'git_log']);
 
 export const gitPlugin: PawPlugin<ServerToolExecCtx> = {

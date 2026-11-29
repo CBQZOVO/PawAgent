@@ -2,7 +2,7 @@
 // 以及当前工作区 <workspace>/.agents/skills/*/SKILL.md 和 <workspace>/.paw/skills/*/SKILL.md，
 // 同名后者覆盖前者（项目级优先于全局）。
 // 解析 frontmatter 的 name/description，把清单注入 user-context。
-// 模型要用某个 skill 时，用内置 read_file 工具读它的 SKILL.md 全文照做。
+// 模型匹配到 skill 时调用 load_skill 工具读它的 SKILL.md 全文照做（CodeBuddy 同款按需加载）。
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
@@ -137,11 +137,11 @@ export async function loadSkillsBlock(workspace?: string | null): Promise<string
   if (blockCache && blockCache.fingerprint === fingerprint) return blockCache.block;
 
   const lines = skills.map((s) =>
-    `- **${s.name}**: ${s.description || '（无描述）'} [读 ${s.file} 获取完整指令]`
+    `- **${s.name}**: ${s.description || '（无描述）'} [id: ${s.dir}]`
   );
   const block = [
     '<available_skills>',
-    'The following skills are available. When a task matches a skill, use read_file to load its SKILL.md and follow it.',
+    'The following skills are available. When a task matches a skill description, call load_skill with its id BEFORE doing any work, then follow the loaded instructions strictly. Do not just read the file path; use the tool.',
     ...lines,
     '</available_skills>',
   ].join('\n');

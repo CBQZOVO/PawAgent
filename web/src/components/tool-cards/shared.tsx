@@ -1,0 +1,119 @@
+import { Brain, Check, FileDiff, FilePlus2, FileText, GitBranch, GitCommit, Globe2, History, Terminal, Trash2 } from 'lucide-react';
+import type { ToolView } from '@paw/shared';
+import type { DiffLine } from '../../lib/diff';
+import { containsMermaidBlock } from '../../lib/markdown-mermaid';
+import { hasAnsi, parseAnsi } from '../../lib/ansi';
+import Markdown from '../Markdown';
+
+/** 状态点：done / running / interrupted 三种状态共用一套圆点 */
+export function ToolStatusDot({ ok, done, running, interrupted }: {
+  ok?: boolean;
+  done: boolean;
+  running: boolean;
+  interrupted?: boolean;
+}) {
+  const failed = ok === false || interrupted;
+  const cls = failed ? ' fail' : done ? ' ok' : '';
+  const inner = done ? (ok ? <Check size={11} /> : '!') : running ? <LoadingDots light /> : '!';
+  return <span className={'tool-dot' + cls}>{inner}</span>;
+}
+
+export function LoadingDots({ light }: { light?: boolean }) {
+  return <span className={'loading-dots' + (light ? ' loading-dots-light' : '')} aria-label="执行中"><i /><i /><i /></span>;
+}
+
+/**
+ * 工具输出默认按纯文本展示（日志里的 #、** 不该被当 Markdown）。
+ * 只有输出里含完整 mermaid 代码块时才交给 Markdown 渲染。
+ */
+export function ToolOutputText({ text, className }: { text: string; className: string }) {
+  if (!containsMermaidBlock(text)) {
+    // shell 输出可能带 ANSI 颜色码，渲染成带样式的 span，否则会看到 \x1b[1;31m 乱码
+    if (hasAnsi(text)) {
+      return <pre className={className}>{parseAnsi(text).map((seg, i) => (
+        <span key={i} className={seg.cls} style={{ color: seg.color, backgroundColor: seg.bg }}>{seg.text}</span>
+      ))}</pre>;
+    }
+    return <pre className={className}>{text}</pre>;
+  }
+  return <div className={`${className} tool-markdown`}><Markdown>{text}</Markdown></div>;
+}
+
+/** read_file 的输出是「行号\t代码」，拆成两列避免 tab 把行号撑远 */
+export function NumberedOutput({ text }: { text: string }) {
+  return (
+    <pre className="tool-output code-lines">
+      {text.split('\n').map((line, i) => {
+        const m = /^(\d+)\t([\s\S]*)$/.exec(line);
+        return (
+          <div className="code-line" key={i}>
+            <span className="code-ln">{m ? m[1] : ''}</span>
+            <span className="code-text">{m ? m[2] : line}</span>
+          </div>
+        );
+      })}
+    </pre>
+  );
+}
+
+export function resultHost(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+/** 按用户所说「bash/Shell 执行」：命令在卡片头、结果在卡片体 */
+export const SHELL_TOOLS = new Set(['run_command', 'bash', 'shell', 'execute_command', 'run_shell']);
+
+export function shellCommand(tool: ToolView): string {
+  for (const key of ['cmd', 'command', 'script']) {
+    const v = tool.args?.[key];
+    if (typeof v === 'string' && v.trim()) return v;
+  }
+  return '';
+}
+
+/** 卡片头只显示一行摘要：优先用模型给的 purpose，否则从命令首行提取 */
+export function shellPreview(tool: ToolView): string {
+  const summary = tool.summary?.trim().replace(/\s+/g, ' ');
+  if (summary && summary !== tool.name) return summary;
+  const firstLine = shellCommand(tool).split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+  return firstLine ? `执行命令：${firstLine}` : tool.name;
+}
+
+/** 工具名 → 图标（一眼分清读/写/跑/查） */
+export const TOOL_ICONS: Record<string, typeof FileText> = {
+  read_file: FileText,
+  write_file: FilePlus2,
+  edit_file: FileDiff,
+  delete_file: Trash2,
+  run_command: Terminal,
+  get_terminal_output: Terminal,
+  kill_job: Terminal,
+  list_jobs: Terminal,
+  web_fetch: Globe2,
+  memory_save: Brain,
+  memory_search: Brain,
+  memory_delete: Brain,
+  git_status: GitBranch,
+  git_diff: GitBranch,
+  git_log: GitBranch,
+  git_commit: GitCommit,
+  git_branch: GitBranch,
+  git_stash: GitBranch,
+  git_push: GitCommit,
+  git_revert: GitCommit,
+  list_dir: FileText,
+  search_file: FileText,
+  search_content: FileText,
+  search_parent_session: History,
+};
+
+/** diff 行数太多时截断，避免一张卡片撑爆聊天区 */
+export function showDiffLines(lines: DiffLine[]): DiffLine[] {
+  const MAX_LINES = 30;
+  if (lines.length <= MAX_LINES) return lines;
+  return [
+    ...lines.slice(0, 15),
+    { type: 'same', text: `… 省略 ${lines.length - MAX_LINES} 行 …` },
+    ...lines.slice(-15),
+  ];
+}

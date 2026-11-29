@@ -19,6 +19,7 @@ const wsB = path.join(root, 'ws-b');
 
 process.env.PAW_SKILLS_DIR = globalDir;
 const { loadSkills, loadSkillContent, loadSkillsBlock } = await import('../src/skills.js');
+const { executeSkillTool } = await import('../src/tools/skills.js');
 
 const writeSkill = async (base: string, id: string, name: string, desc: string, body: string) => {
   const dir = path.join(base, id);
@@ -72,8 +73,17 @@ try {
     const blockA = await loadSkillsBlock(wsA);
     assert.ok(blockA.includes('openspec-propose'));
     assert.ok(blockA.includes('shared-paw'));
+    assert.ok(blockA.includes('call load_skill'), '清单要明确让模型调用 load_skill，不能只说 read_file');
     const blockB = await loadSkillsBlock(wsB);
     assert.ok(!blockB.includes('openspec-propose'));
+  });
+
+  await test('load_skill 工具按工作区优先级返回完整正文', async () => {
+    const loaded = await executeSkillTool('load_skill', { name: 'shared-skill' }, wsA);
+    assert.match(loaded, /<skill name="shared-skill">/);
+    assert.ok(loaded.includes('body-paw'), '项目级 .paw/skills 覆盖全局版本');
+    const missing = await executeSkillTool('load_skill', { name: 'nope' }, wsA).catch((e: Error) => e.message);
+    assert.match(missing, /找不到技能 nope/);
   });
 
   await test('修改非最新 SKILL.md 时缓存指纹也能即时感知并刷新描述', async () => {
