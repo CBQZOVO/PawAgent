@@ -4,6 +4,32 @@
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **build**: 当前开发版本切换为 `1.0.0-snapshots` (`7274eb8`)
+
+## [1.0.0-rc.11] - 2026-11-29
+
+### Added
+- **desktop/web**: 支持 Markdown 预览导出 PDF，后台独立渲染、不打印 CSS 背景，导出时不再把预览面板顶成全屏 (`969f672`)
+- **web**: 文件预览标签页支持右键关闭 / 关闭全部 / 关闭右边，关闭最后一个标签自动收起面板 (`969f672`)
+- **server**: 新增 `load_skill` 按需加载技能，按 CodeBuddy 式元数据匹配加载完整 `SKILL.md` (`969f672`)
+- **server**: 新增 `git_push` / `git_revert` 高风险工具，强制逐次授权且会话 allow 不能绕过 (`969f672`)
+- **server**: 新增只读 `skill-evaluator` 子代理，用于 Darwin Skill 的独立评分 (`969f672`)
+- **server**: 新增远程文档解析兜底 (`0f36a84`)
+
+### Changed
+- **web**: ToolCard 拆为自动注册的 `tool-cards` 模块并优化展开态样式 (`969f672`)
+- **web**: 归一化单行 `33382...33382` 块级公式并识别单字母变量列表 (`969f672`)
+- **web**: 桌面菜单精简 (`0f36a84`)
+- **build**: `build-app.sh` 使用 `ditto` 复制 `.app` bundle，提升打包稳定性 (`969f672`)
+
+## [1.0.0-rc.10] - 2026-11-29
+
+### Changed
+- **ci**: 发布时自动写回版本号并支持发布后 bump (`5a55b57`)
+
 ## [1.0.0-rc.9] - 2026-11-28
 
 ### Added
