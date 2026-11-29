@@ -1,5 +1,7 @@
 // 工具统一入口：所有内置与扩展工具均通过 pawPlugins（PluginRegistry）声明式接入，
 // 此处只负责白名单强校验、subagent 深度守卫以及外部 MCP 工具转发。
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { ToolSchema, ToolResult } from '@paw/shared';
 import { mcpToolSchemas, executeMcpTool } from '../mcp.js';
 import { loadSubagents } from '../agent/agents.js';
@@ -8,6 +10,7 @@ import { configurePluginsGateway, pawPlugins } from '../plugins/index.js';
 import { WEB_SEARCH_SCHEMA } from '../plugins/web.js';
 import { READ_FILE_SCHEMA } from '../plugins/workspace-fs.js';
 import { RUN_COMMAND_SCHEMA } from '../plugins/shell.js';
+import { resolveToolPath } from '../workspace.js';
 
 export function configureTools(cfg: { baseUrl: string; apiKey: string }): void {
   configurePluginsGateway(cfg);
@@ -19,6 +22,107 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   READ_FILE_SCHEMA,
   RUN_COMMAND_SCHEMA,
 ];
+
+// 本地 document-ocr 插件缺失时的远程兜底：插件注册了同名工具就完全交给插件，
+// 这里只补缺失的几个，避免与插件抢占工具名。
+const DEFAULT_REMOTE_DOCUMENT_URL = 'https://ocr.inspurai.cc';
+const REMOTE_DOCUMENT_TIMEOUT_MS = 30_000;
+const REMOTE_DOCUMENT_MAX_BYTES = 60 * 1024;
+const REMOTE_DOCUMENT_PATHS: Record<string, string> = {
+  document_parse: 'parse',
+  document_text: 'text',
+  document_outline: 'outline',
+};
+const REMOTE_DOCUMENT_SCHEMAS: ToolSchema[] = [
+  {
+    name: 'document_parse',
+    description: '解析本地文档并返回结构化 JSON。本地 document-ocr 插件缺失时走远程解析服务（文件会上传到该服务）。支持 pdf/pptx/ppt/doc/docx/xls/xlsx/csv/txt/md/html；图片用 read_image。',
+    parameters: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: '待解析文件路径列表（绝对路径或相对工作区）' },
+        summary: { type: 'string', description: '用简体中文简述本次调用的目的，20字以内' },
+      },
+      required: ['files'],
+    },
+  },
+  {
+    name: 'document_text',
+    description: '读取本地文档原文并返回纯文本。本地 document-ocr 插件缺失时走远程解析服务（文件会上传到该服务）。支持格式同 document_parse；图片用 read_image。',
+    parameters: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: '待解析文件路径列表（绝对路径或相对工作区）' },
+        summary: { type: 'string', description: '用简体中文简述本次调用的目的，20字以内' },
+      },
+      required: ['files'],
+    },
+  },
+  {
+    name: 'document_outline',
+    description: '按页或段落解析本地文档结构。本地 document-ocr 插件缺失时走远程解析服务（文件会上传到该服务）。支持格式同 document_parse。',
+    parameters: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: '待解析文件路径列表（绝对路径或相对工作区）' },
+        summary: { type: 'string', description: '用简体中文简述本次调用的目的，20字以内' },
+      },
+      required: ['files'],
+    },
+  },
+];
+
+function remoteDocumentBaseUrl(): string {
+  const configured = process.env.PAW_DOCUMENT_REMOTE_URL;
+  if (configured === 'off' || configured === 'none' || configured === '') return '';
+  return (configured || DEFAULT_REMOTE_DOCUMENT_URL).replace(/\/+$/, '');
+}
+
+function remoteDocumentSchemas(): ToolSchema[] {
+  if (!remoteDocumentBaseUrl()) return [];
+  return REMOTE_DOCUMENT_SCHEMAS.filter((schema) => !pawPlugins.hasTool(schema.name));
+}
+
+async function executeRemoteDocument(
+  name: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  ctx: ToolContext,
+): Promise<ToolResult | null> {
+  const endpoint = REMOTE_DOCUMENT_PATHS[name];
+  const baseUrl = remoteDocumentBaseUrl();
+  if (!endpoint || !baseUrl || pawPlugins.hasTool(name)) return null;
+  const rawFiles = Array.isArray(args.files)
+    ? args.files.map(String)
+    : typeof args.files === 'string' ? [args.files] : [];
+  if (!rawFiles.length) {
+    return { tool_call_id: toolCallId, content: 'files 不能为空，请传入至少一个文件路径', isError: true };
+  }
+  try {
+    const form = new FormData();
+    for (const raw of rawFiles) {
+      const abs = await resolveToolPath(raw, ctx.workspace);
+      const data = await readFile(abs);
+      form.append('files', new Blob([new Uint8Array(data)]), path.basename(abs));
+    }
+    if (name === 'document_parse') form.append('output', 'json');
+    const timeout = AbortSignal.timeout(REMOTE_DOCUMENT_TIMEOUT_MS);
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+    const resp = await fetch(`${baseUrl}/${endpoint}`, { method: 'POST', body: form, signal });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}：${(await resp.text()).slice(0, 200)}`);
+    const payload = await resp.json() as { ok?: boolean; text?: string; data?: unknown; error?: string; detail?: string };
+    if (payload.ok === false) throw new Error(payload.error || payload.detail || '远程文档服务返回失败');
+    let content = typeof payload.text === 'string' ? payload.text : JSON.stringify(payload.data ?? payload, null, 2);
+    const bytes = Buffer.from(content, 'utf8');
+    if (bytes.length > REMOTE_DOCUMENT_MAX_BYTES) {
+      content = `${bytes.subarray(0, REMOTE_DOCUMENT_MAX_BYTES).toString('utf8')}\n…[结果过大已截断，上限 60KB]`;
+    }
+    return { tool_call_id: toolCallId, content: content || '(空文档)' };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { tool_call_id: toolCallId, content: `远程文档解析失败（${name}）：${message}`, isError: true };
+  }
+}
 
 export async function getAllToolSchemas(
   workspace?: string | null,
@@ -47,6 +151,7 @@ export async function getAllToolSchemas(
       workspace,
       parentSessionId: opts?.hasParentSession ? '__present__' : undefined,
     }),
+    ...remoteDocumentSchemas(),
     ...subagentSchema,
     ...mcpToolSchemas(),
   ];
@@ -112,6 +217,8 @@ export async function executeTool(
     });
     if (res) return res;
   }
+  const remoteResult = await executeRemoteDocument(name, args, toolCallId, ctx);
+  if (remoteResult) return remoteResult;
   if (name.includes('__')) {
     const r = await executeMcpTool(name, args, ctx.signal);
     if (r) return { ...r, tool_call_id: toolCallId };

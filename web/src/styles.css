@@ -2134,6 +2134,7 @@ body.paw-resizing-v, body.paw-resizing-v * { cursor: row-resize !important; user
 .conn-empty h3 { margin: 6px 0 0; font-size: 17px; font-weight: 600; }
 .conn-empty p { margin: 0 0 8px; font-size: 14px; line-height: 1.85; color: var(--text-secondary); }
 .conn-empty code { background: var(--line-light); padding: 1px 5px; border-radius: 4px; font-family: var(--font-mono); font-size: 12.5px; }
+.conn-empty .conn-new { margin-left: 0; }
 
 /* 卡片：底部给三个操作图标留一条，hover 变深 */
 .conn-card { position: relative; padding-bottom: 40px; cursor: pointer; }

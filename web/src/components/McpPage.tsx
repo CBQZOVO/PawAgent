@@ -568,7 +568,7 @@ export default function McpPage() {
                   autoFocus
                   rows={12}
                   value={importText}
-                  placeholder={`{\n  "mcpServers": {\n    "crm-harness": {\n      "type": "http",\n      "url": "http://127.0.0.1:3000/mcp",\n      "headers": { "Authorization": "Bearer ..." }\n    },\n    "dms": {\n      "command": "/opt/anaconda3/bin/python",\n      "args": ["/path/to/mcp_server.py"],\n      "env": {}\n    }\n  }\n}`}
+                  placeholder={`{\n  "mcpServers": {\n    "service-a": {\n      "type": "http",\n      "url": "http://127.0.0.1:3000/mcp",\n      "headers": { "Authorization": "Bearer ..." }\n    },\n    "service-b": {\n      "command": "/opt/anaconda3/bin/python",\n      "args": ["/path/to/mcp_server.py"],\n      "env": {}\n    }\n  }\n}`}
                   onChange={(e) => { setImportText(e.target.value); setImportErr(''); }}
                 />
               </label>
@@ -659,7 +659,7 @@ export default function McpPage() {
                 <input
                   autoFocus
                   value={draft.name}
-                  placeholder="例如 crm-harness、filesystem（仅字母/数字/下划线/短横线）"
+                  placeholder="例如 service-a、filesystem（仅字母/数字/下划线/短横线）"
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
               </label>

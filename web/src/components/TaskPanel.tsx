@@ -143,7 +143,7 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
 
   const repeatLabel = (t: ScheduledTask) => {
     switch (t.repeat) {
-      case 'weekly': case 'biweekly': return `${t.repeat === 'biweekly' ? '每双周' : '每周'} ${(t.weekdays || []).map((d) => WEEKDAYS[d]).join('')}`;
+      case 'weekly': case 'biweekly': return `${t.repeat === 'biweekly' ? '每双周' : '每周'} ${(t.weekdays || []).map((d) => WEEKDAYS[d]).join(' ')}`;
       case 'monthly': return `每月 ${t.dayOfMonth}日`;
       case 'yearly': return `每年 ${t.month}月${t.dayOfYear}日`;
       case 'interval': return `每 ${t.intervalMinutes} 分钟`;

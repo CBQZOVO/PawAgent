@@ -477,19 +477,19 @@ export default function ConnectionsPage() {
                 <div className="conn-row">
                   <label className="conn-field">
                     <span>编码 <em>Agent 用它指定连接</em></span>
-                    <input value={draft.code} disabled={editingExisting} placeholder="crm"
+                    <input value={draft.code} disabled={editingExisting} placeholder="系统编码"
                       onChange={(e) => setDraft({ ...draft, code: e.target.value })} />
                   </label>
                   <label className="conn-field">
                     <span>名称</span>
-                    <input value={draft.name} placeholder="CRM 测试环境"
+                    <input value={draft.name} placeholder="系统名称"
                       onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
                   </label>
                 </div>
 
                 <label className="conn-field">
                   <span>地址 <em>接口路径不能跳出这个域名</em></span>
-                  <input value={draft.baseUrl} placeholder="https://crm.internal.example.com"
+                  <input value={draft.baseUrl} placeholder="https://example.com"
                     onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })} />
                 </label>
 
@@ -531,7 +531,7 @@ export default function ConnectionsPage() {
                   </label>
                   <label className="conn-field">
                     <span>说明 <em>Agent 靠这句话判断什么时候用它</em></span>
-                    <input value={draft.description || ''} placeholder="查询客户、订单、合同"
+                    <input value={draft.description || ''} placeholder="说明这个系统的用途"
                       onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
                   </label>
                 </div>

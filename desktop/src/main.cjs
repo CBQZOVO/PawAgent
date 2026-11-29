@@ -3,7 +3,7 @@
 // 2. BrowserWindow 加载 http://127.0.0.1:8787（server 托管 web/dist）
 // 3. preload 暴露原生能力（选文件夹等），后续本地工具都走这条 IPC 通道
 // 4. 窗口全关 / app 退出时杀掉 server 子进程，不留孤儿
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, Notification, Menu } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -213,6 +213,7 @@ ipcMain.handle('paw:notify', (_e, payload) => {
 });
 
 app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
   if (process.platform === 'win32') app.setAppUserModelId('com.paw.desktop');
   if (process.platform === 'darwin') app.dock.setIcon(APP_ICON);
   await createWindow();
