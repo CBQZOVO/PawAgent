@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Code2, Columns2, Copy, Eye, File, FileCode2, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, SquareTerminal, X } from 'lucide-react';
-import { getFsFile, getFsTree, type FsEntry, type FsFile } from '../api/client';
+import { ChevronDown, ChevronRight, Code2, Columns2, Copy, Eye, File, FileCode2, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
+import { deleteFsFile, getFsFile, getFsTree, type FsEntry, type FsFile } from '../api/client';
 import { extOf, fileHue } from '../lib/highlight';
 import { isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
@@ -45,6 +45,8 @@ interface TreeNodeProps {
   depth: number;
   activePath: string | null;
   changedPaths: Set<string>;
+  /** 文件树整体刷新计数：变化时已展开目录重新拉一次，清掉外部命令行改动造成的旧缓存 */
+  reloadTick: number;
   onOpen: (path: string) => void;
   /** 右键：把条目抛给面板统一弹菜单（文件/文件夹都能引用到对话） */
   onContext: (e: React.MouseEvent, entry: FsEntry) => void;
@@ -55,12 +57,13 @@ interface TreeNodeProps {
  * memo 很关键：终端每帧输出、拖分割线、滚动都会让 IdePanel 重渲染，
  * 不 memo 的话几百个树节点跟着全部重建（含 icon 组件），点文件时明显卡顿。
  */
-const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, changedPaths, onOpen, onContext }: TreeNodeProps) {
+const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, changedPaths, reloadTick, onOpen, onContext }: TreeNodeProps) {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FsEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [total, setTotal] = useState(0);
+  const lastReload = useRef(reloadTick);
   // 大目录搜索：6300+ 子目录的扁平模块目录按字母截断后，后面的永远点不到
   const [query, setQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
@@ -81,6 +84,15 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, showSearch]);
+
+  // 刷新按钮 / 删除文件后：已展开目录重新读盘；收起的目录只清缓存，下次展开再拉。
+  useEffect(() => {
+    if (lastReload.current === reloadTick) return;
+    lastReload.current = reloadTick;
+    if (!entry.dir) return;
+    if (open) void load(query);
+    else setChildren(null);
+  }, [reloadTick, open, entry.dir, load, query]);
 
   // 目录一律不自动展开：打开工作区就把几千个目录全铺开，既慢又没有意义。
   // 用户点哪个展哪个，状态与内容永远一致（不要只改 open 不拉 children）。
@@ -135,7 +147,8 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
           {loading && <div className="tree-loading" style={{ paddingLeft: 22 + depth * 14 }}>加载中…</div>}
           {children?.map((c) => (
             <TreeNode key={c.path} entry={c} root={root} depth={depth + 1}
-              activePath={activePath} changedPaths={changedPaths} onOpen={onOpen} onContext={onContext} />
+              activePath={activePath} changedPaths={changedPaths} reloadTick={reloadTick}
+              onOpen={onOpen} onContext={onContext} />
           ))}
           {children && children.length === 0 && !loading && (
             <div className="tree-loading" style={{ paddingLeft: 22 + depth * 14 }}>{query ? '无匹配' : '（空）'}</div>
@@ -175,6 +188,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
 }) {
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [treeErr, setTreeErr] = useState('');
+  /** 递增触发所有已展开目录重新读盘（刷新按钮 / 删除文件后） */
+  const [treeReloadTick, setTreeReloadTick] = useState(0);
   const [tabs, setTabs] = useState<IdeTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [file, setFile] = useState<FsFile | null>(null);
@@ -213,6 +228,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     const r = await getFsTree(root, '.');
     if (r.error) { setTreeErr(r.error); setTree([]); }
     else { setTreeErr(''); setTree(r.entries || []); }
+    setTreeReloadTick((v) => v + 1);
   }, [root]);
 
   useEffect(() => { void loadTree(); setTabs([]); setActivePath(null); setFile(null); }, [loadTree]);
@@ -279,19 +295,49 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     void addEntryRef({ name: activePath.split(/[\\/]/).pop() || activePath, path: activePath, dir: false });
   }, [activePath, file, addCodeRef, addEntryRef]);
 
+  /** 右键删除文件：走服务端废纸篓，删完刷新树并关掉对应 tab */
+  const deleteEntry = useCallback(async (entry: FsEntry) => {
+    if (entry.dir) return;
+    if (!window.confirm(`删除 ${entry.name}？文件会移入废纸篓，可恢复。`)) return;
+    const r = await deleteFsFile(root, entry.path);
+    if ('error' in r) { window.alert(`删除失败：${r.error}`); return; }
+    const remaining = tabs.filter((t) => t.path !== entry.path);
+    setTabs(remaining);
+    setDirtyPaths((prev) => {
+      const next = new Set(prev);
+      next.delete(entry.path);
+      return next;
+    });
+    if (activePath === entry.path) {
+      const fallback = remaining[remaining.length - 1]?.path ?? null;
+      setActivePath(fallback);
+      if (fallback) void getFsFile(root, fallback).then(setFile);
+      else setFile(null);
+    }
+    await loadTree();
+  }, [root, tabs, activePath, loadTree]);
+
   const onTreeContext = useCallback((e: React.MouseEvent, entry: FsEntry) => {
     e.preventDefault();
     e.stopPropagation();
     setCtx({
       x: e.clientX, y: e.clientY,
-      items: [{
-        label: '添加到 Paw 对话',
-        icon: <Plus size={13} />,
-        hint: entry.name,
-        onClick: () => void addEntryRef(entry),
-      }],
+      items: [
+        {
+          label: '添加到 Paw 对话',
+          icon: <Plus size={13} />,
+          hint: entry.name,
+          onClick: () => void addEntryRef(entry),
+        },
+        ...(!entry.dir ? [{
+          label: '删除文件',
+          icon: <Trash2 size={13} />,
+          hint: '移入废纸篓',
+          onClick: () => void deleteEntry(entry),
+        }] : []),
+      ],
     });
-  }, [addEntryRef]);
+  }, [addEntryRef, deleteEntry]);
 
   /** 代码区右键：有选中就给片段，没选中就给整个文件 */
   // Agent 改了正在看的文件 → 自动重载内容
@@ -445,7 +491,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
           {treeErr && <div className="tree-loading">{treeErr}</div>}
           {tree.map((e) => (
             <TreeNode key={e.path} entry={e} root={root} depth={0}
-              activePath={activePath} changedPaths={changedPaths} onOpen={openFile} onContext={onTreeContext} />
+              activePath={activePath} changedPaths={changedPaths} reloadTick={treeReloadTick}
+              onOpen={openFile} onContext={onTreeContext} />
           ))}
           {!treeErr && tree.length === 0 && <div className="tree-loading">（空目录）</div>}
         </div>

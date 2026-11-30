@@ -60,7 +60,7 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, writeWorkspaceFile } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, writeWorkspaceFile, deleteWorkspaceFile } from './fs-api.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
 import { describeImage } from './vision.js';
@@ -250,6 +250,13 @@ app.put('/api/fs/file', async (c) => {
   const { root, path: file, content } = await c.req.json() as { root?: string; path?: string; content?: string };
   if (!root || !file || typeof content !== 'string') return c.json({ error: '缺少 root/path/content' }, 400);
   const r = await writeWorkspaceFile(root, file, content);
+  return 'error' in r ? c.json(r, 400) : c.json(r);
+});
+// IDE 文件树右键删除：同样限制在工作区内，删掉的文件移入 ~/.paw-trash 可恢复
+app.delete('/api/fs/file', async (c) => {
+  const { root, path: file } = await c.req.json() as { root?: string; path?: string };
+  if (!root || !file) return c.json({ error: '缺少 root/path' }, 400);
+  const r = await deleteWorkspaceFile(root, file);
   return 'error' in r ? c.json(r, 400) : c.json(r);
 });
 // Markdown 预览里的图片：返回真实字节 + 正确 MIME（路径同样限制在工作区内）

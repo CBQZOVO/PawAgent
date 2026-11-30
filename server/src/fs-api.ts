@@ -2,6 +2,7 @@
 // 安全边界：所有路径必须落在指定工作区内（resolve 后前缀校验），防目录穿越。
 import { readdir, readFile, writeFile, stat, open } from 'node:fs/promises';
 import path from 'node:path';
+import { executeEditTool } from './tools/edit.js';
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt',
   'coverage', '__pycache__', '.venv', 'venv', 'target', '.idea', '.gradle', 'out', '.paw-trash']);
@@ -135,6 +136,16 @@ export async function writeWorkspaceFile(root: string, file: string, content: st
     const st = await stat(abs);
     return { ok: true, size: st.size };
   } catch (e) { return { error: `保存失败：${(e as Error).message}` }; }
+}
+
+/** IDE 文件树右键删除：限制在工作区内，复用 delete_file 的废纸篓逻辑（可恢复） */
+export async function deleteWorkspaceFile(root: string, file: string): Promise<{ ok: true; message: string } | { error: string }> {
+  const abs = insideRoot(root, file);
+  if (!abs) return { error: '路径越界' };
+  try {
+    const message = await executeEditTool('delete_file', { path: abs }, root);
+    return { ok: true, message };
+  } catch (e) { return { error: (e as Error).message }; }
 }
 
 /**

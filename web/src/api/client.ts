@@ -562,13 +562,19 @@ export interface FsEntry { name: string; path: string; dir: boolean; size?: numb
 export async function getFsTree(root: string, sub = '.', q?: string): Promise<{ entries: FsEntry[]; truncated?: boolean; total?: number; error?: string }> {
   try {
     const qs = q ? `&q=${encodeURIComponent(q)}` : '';
-    return await (await fetch(`/api/fs/tree?root=${encodeURIComponent(root)}&path=${encodeURIComponent(sub)}${qs}`)).json();
+    return await (await fetch(
+      `/api/fs/tree?root=${encodeURIComponent(root)}&path=${encodeURIComponent(sub)}${qs}`,
+      { cache: 'no-store' },
+    )).json();
   } catch { return { entries: [], error: '网络错误' }; }
 }
 export interface FsFile { path: string; content: string; lines: number; truncated: boolean; binary?: boolean; size: number; notice?: string; error?: string }
 export async function getFsFile(root: string, file: string): Promise<FsFile> {
   try {
-    return await (await fetch(`/api/fs/file?root=${encodeURIComponent(root)}&path=${encodeURIComponent(file)}`)).json();
+    return await (await fetch(
+      `/api/fs/file?root=${encodeURIComponent(root)}&path=${encodeURIComponent(file)}`,
+      { cache: 'no-store' },
+    )).json();
   } catch { return { path: file, content: '', lines: 0, truncated: false, size: 0, error: '网络错误' }; }
 }
 /** IDE 编辑器手动保存（Cmd+S）：服务端限制在工作区内，只写文本文件 */
@@ -578,6 +584,18 @@ export async function saveWorkspaceFile(root: string, file: string, content: str
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ root, path: file, content }),
+    });
+    return await r.json();
+  } catch { return { error: '网络错误' }; }
+}
+
+/** IDE 文件树右键删除：服务端限制在工作区内，文件移入 ~/.paw-trash 可恢复 */
+export async function deleteFsFile(root: string, file: string): Promise<{ ok: true; message: string } | { error: string }> {
+  try {
+    const r = await fetch('/api/fs/file', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, path: file }),
     });
     return await r.json();
   } catch { return { error: '网络错误' }; }

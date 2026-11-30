@@ -1,10 +1,10 @@
 // IDE 文件服务测试：大目录搜索、大文件部分预览、路径越界防护。
 // 用临时目录造真实场景（不依赖用户工作区），运行：pnpm --filter @paw/server test
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, deleteWorkspaceFile } from '../src/fs-api.js';
 
 let pass = 0;
 let total = 0;
@@ -148,6 +148,23 @@ try {
     assert.ok(!('error' in ok));
     if ('error' in ok) return;
     assert.equal(ok.mime, 'image/png');
+  });
+
+  await test('删除文件：移入废纸篓并拒绝工作区外路径', async () => {
+    await writeFile(path.join(root, 'delete-me.txt'), 'bye\n');
+    const prevHome = process.env.HOME;
+    process.env.HOME = path.join(root, 'fake-home');
+    try {
+      const ok = await deleteWorkspaceFile(root, './delete-me.txt');
+      assert.ok(!('error' in ok), JSON.stringify(ok));
+      await assert.rejects(() => stat(path.join(root, 'delete-me.txt')));
+      const bad = await deleteWorkspaceFile(root, '../../../etc/passwd');
+      assert.ok('error' in bad);
+      assert.equal(bad.error, '路径越界');
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
   });
 
   console.log(`\n${pass}/${total} 通过`);

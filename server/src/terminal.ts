@@ -4,6 +4,8 @@
 // 每条二进制消息首字节是通道号，其余是负载。前后端只需实现一次编解码。
 //
 // 与 Heimdall 的关键差别：这是本机 IDE 给自己用的终端，**不做任何命令限制**。
+// 用 login + interactive shell（zsh/bash -l -i），否则 GUI 启动的 Paw 只继承系统默认 PATH，
+// 用户在 .zprofile/.zlogin 里加的 /usr/local/bin、nvm、SDK 路径全都看不到。
 // 不收窄 PATH、不用 restricted shell、不清洗环境变量——用户的 zsh/bash 配置、
 // alias、nvm/pyenv、SSH agent 全部原样可用，管道重定向 sudo 一律放行。
 import type { Server } from 'node:http';
@@ -14,6 +16,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as pty from 'node-pty';
+import { buildShellEnv } from './tools/background.js';
 
 export const CH_STDIN = 0;
 export const CH_STDOUT = 1;
@@ -53,12 +56,17 @@ export function defaultShell(): string {
   return '/bin/sh';
 }
 
-/** node-pty 启动参数：macOS/Linux 传 -i 读用户配置；Windows 仅 PowerShell 传 -NoLogo，cmd.exe 不传参 */
+/**
+ * node-pty 启动参数：macOS/Linux 必须 -l -i。
+ * GUI App 的 process.env.PATH 通常只有 /usr/bin:/bin:/usr/sbin:/sbin，
+ * 非 login shell 不会读 ~/.zprofile / ~/.zlogin，用户自己装的命令（如 /usr/local/bin/skill）就找不到。
+ * Windows 仅 PowerShell 传 -NoLogo，cmd.exe 不传参。
+ */
 function shellArgs(shell: string): string[] {
   if (process.platform === 'win32') {
     return /powershell|pwsh/i.test(shell) ? ['-NoLogo'] : [];
   }
-  return ['-i'];
+  return ['-l', '-i'];
 }
 
 /** 会话数上限：本机 IDE 开十几个终端很正常，给个宽松上限防手滑开爆 */
@@ -106,8 +114,8 @@ export function attachTerminal(server: Server): void {
       term = pty.spawn(shell, shellArgs(shell), {
         name: 'xterm-256color',
         cols, rows, cwd,
-        // 完整继承环境：用户自己的 PATH / alias / nvm / ssh-agent 都要在
-        env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: process.env.LANG || 'en_US.UTF-8' } as Record<string, string>,
+        // 完整继承环境 + buildShellEnv 的基础目录兜底；login shell 再叠加用户 profile 里的 PATH/alias/nvm/ssh-agent
+        env: { ...buildShellEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: process.env.LANG || 'en_US.UTF-8' } as Record<string, string>,
       });
     } catch (e) {
       ws.send(frame(CH_ERROR, encoder.encode(JSON.stringify({ message: `启动 shell 失败：${(e as Error).message}` }))));
