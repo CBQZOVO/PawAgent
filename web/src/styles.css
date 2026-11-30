@@ -353,7 +353,7 @@ button { font-family: inherit; cursor: pointer; }
   border-bottom: 1px solid var(--line-light);
 }
 .tool-card.open > .tool-head-static { border-bottom: 1px solid var(--line-light); }
-.tool-card.open .tool-output:not(.code-lines):not(.tool-mermaid-output) {
+.tool-card.open .tool-output:not(.code-lines):not(.tool-mermaid-output):not(.git-diff-output) {
   background: linear-gradient(180deg, #f8fafc 0, #fff 36px);
   border-top-color: var(--line);
   box-shadow: inset 3px 0 0 var(--brand-soft);
@@ -458,6 +458,19 @@ button { font-family: inherit; cursor: pointer; }
 .diff-mark { flex: 0 0 16px; user-select: none; opacity: .75; }
 .diff-text { flex: 1; min-width: 0; }
 .diff-empty { padding: 8px 12px; color: var(--text-placeholder); font-size: 13px; }
+/* git_diff：unified diff 按行着色；文件头、@@ 行弱化显示，别跟正文增删行抢视觉 */
+.git-diff-output {
+  padding: 6px 0; background: #fff; border-top: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px; line-height: 1.65;
+}
+.git-diff-output .diff-line { white-space: pre-wrap; word-break: break-word; }
+.git-diff-output .diff-meta { color: var(--text-placeholder); }
+.git-diff-output .diff-file { color: var(--brand); background: var(--soft); font-weight: 600; }
+.git-diff-output .diff-old-file { color: #cf222e; background: #fff6f5; }
+.git-diff-output .diff-new-file { color: #1a7f37; background: #f4fff7; }
+.git-diff-output .diff-hunk { color: #8250df; background: #f6f2ff; }
+.git-diff-output .diff-mark { opacity: 1; }
 /* 搜索结果卡片：淡蓝壳 + 白底列表；标题深色、站点灰色，别做成一整面蓝链接 */
 .search-tool {
   margin-bottom: 10px; background: var(--brand-soft); border-radius: 10px;

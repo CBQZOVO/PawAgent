@@ -1,6 +1,6 @@
 import { Brain, Check, FileDiff, FilePlus2, FileText, GitBranch, GitCommit, Globe2, History, Terminal, Trash2 } from 'lucide-react';
 import type { ToolView } from '@paw/shared';
-import type { DiffLine } from '../../lib/diff';
+import { parseUnifiedDiff, type DiffLine } from '../../lib/diff';
 import { containsMermaidBlock } from '../../lib/markdown-mermaid';
 import { hasAnsi, parseAnsi } from '../../lib/ansi';
 import Markdown from '../Markdown';
@@ -53,6 +53,28 @@ export function NumberedOutput({ text }: { text: string }) {
         );
       })}
     </pre>
+  );
+}
+
+/** git_diff 输出是 unified diff：按行着色，文件头和 @@ 单独用弱化样式 */
+export function GitDiffOutput({ text }: { text: string }) {
+  const diff = parseUnifiedDiff(text);
+  if (!diff.isDiff) return <ToolOutputText text={text} className="tool-output git-diff-output" />;
+  return (
+    <div className="tool-output git-diff-output">
+      {diff.lines.map((line, i) => (
+        <div key={i} className={'diff-line diff-' + line.type}>
+          {line.type === 'add' || line.type === 'del' || line.type === 'same' ? (
+            <>
+              <span className="diff-mark">{line.type === 'add' ? '+' : line.type === 'del' ? '−' : ' '}</span>
+              <span className="diff-text">{line.text || ' '}</span>
+            </>
+          ) : (
+            <span className="diff-text">{line.text}</span>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }
 

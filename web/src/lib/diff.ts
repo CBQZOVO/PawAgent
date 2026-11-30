@@ -34,3 +34,61 @@ export function computeWriteDiff(content: string): LineDiff {
   const lines = content.replace(/\n$/, '').split('\n').map((text) => ({ type: 'add' as const, text }));
   return { added: lines.length, removed: 0, lines };
 }
+
+export type UnifiedDiffLineType =
+  | 'file' | 'old-file' | 'new-file' | 'hunk' | 'meta'
+  | 'add' | 'del' | 'same';
+
+export interface UnifiedDiffLine {
+  type: UnifiedDiffLineType;
+  /** add/del/same 已去掉首列标记，其余保留原文本 */
+  text: string;
+}
+
+export interface UnifiedDiff {
+  lines: UnifiedDiffLine[];
+  added: number;
+  removed: number;
+  isDiff: boolean;
+}
+
+/** 解析 git diff 的 unified diff 输出：只分类展示，不改动原始内容。 */
+export function parseUnifiedDiff(output: string): UnifiedDiff {
+  let inHunk = false;
+  let added = 0;
+  let removed = 0;
+
+  const lines = output.replace(/\r?\n$/, '').split(/\r?\n/).map((line): UnifiedDiffLine => {
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      return { type: 'file', text: line };
+    }
+    // ---/+++ 在 hunk 外是文件名头；在 hunk 内就是正常的增删行
+    if (!inHunk && line.startsWith('--- ')) return { type: 'old-file', text: line };
+    if (!inHunk && line.startsWith('+++ ')) return { type: 'new-file', text: line };
+    if (/^@@/.test(line)) {
+      inHunk = true;
+      return { type: 'hunk', text: line };
+    }
+    if (line.startsWith('index ') || line.startsWith('\\ No newline at end of file')) {
+      return { type: 'meta', text: line };
+    }
+    if (inHunk && line.startsWith('+')) {
+      added++;
+      return { type: 'add', text: line.slice(1) };
+    }
+    if (inHunk && line.startsWith('-')) {
+      removed++;
+      return { type: 'del', text: line.slice(1) };
+    }
+    if (inHunk && line.startsWith(' ')) return { type: 'same', text: line.slice(1) };
+    return { type: 'meta', text: line };
+  });
+
+  return {
+    lines,
+    added,
+    removed,
+    isDiff: lines.some((l) => l.type === 'file' || l.type === 'hunk'),
+  };
+}

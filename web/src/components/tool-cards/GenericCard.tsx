@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import type { CardProps, ToolCardMeta } from './types';
-import { NumberedOutput, TOOL_ICONS, ToolOutputText, ToolStatusDot } from './shared';
+import { GitDiffOutput, NumberedOutput, TOOL_ICONS, ToolOutputText, ToolStatusDot } from './shared';
 
 export const cardMeta: ToolCardMeta = { name: 'generic', order: 1000, matches: () => true };
 
@@ -34,7 +34,9 @@ export default function GenericCard({ tool, busy, stopped }: CardProps) {
       )}
       {open && tool.output && (tool.name === 'read_file'
         ? <NumberedOutput text={tool.output} />
-        : <ToolOutputText text={tool.output} className={'tool-output' + (tool.name === 'render_mermaid' ? ' tool-mermaid-output' : '')} />)}
+        : tool.name === 'git_diff'
+          ? <GitDiffOutput text={tool.output} />
+          : <ToolOutputText text={tool.output} className={'tool-output' + (tool.name === 'render_mermaid' ? ' tool-mermaid-output' : '')} />)}
     </div>
   );
 }
