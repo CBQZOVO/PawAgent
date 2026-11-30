@@ -11,6 +11,11 @@ import ContextMenu, { type CtxItem } from './ContextMenu';
 import MarkdownPreview from './MarkdownPreview';
 import CodeEditor from './CodeEditor';
 
+/** 调桌面原生「在 Finder / 文件管理器中显示」 */
+function revealInFinder(path: string) {
+  (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop?.reveal?.(path);
+}
+
 /**
  * Agent 模式右侧文件预览面板：把本次会话里出现过的文件汇总成列表，
  * 点开在右侧 tab 预览。覆盖三种来源：
@@ -280,6 +285,7 @@ function FolderPreview({ file, onOpenPath }: { file: PreviewFile; onOpenPath: (p
   const path = file.path || '';
   const [entries, setEntries] = useState<FsEntry[] | null>(null);
   const [error, setError] = useState('');
+  const [ctx, setCtx] = useState<{ x: number; y: number; path: string } | null>(null);
 
   // 与 FilePreview 同一套绝对路径拆法：父目录当 root、文件夹名当子路径，必在 root 内
   const isAbs = path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(path);
@@ -307,17 +313,28 @@ function FolderPreview({ file, onOpenPath }: { file: PreviewFile; onOpenPath: (p
   </div>;
   if (!entries) return <div className="afp-office-fallback"><div className="afp-office-msg">正在读取目录…</div></div>;
   if (!entries.length) return <div className="afp-office-fallback"><div className="afp-office-msg">空文件夹</div></div>;
+  const ctxItems: CtxItem[] = ctx ? [{
+    label: '在 Finder 中显示',
+    icon: <ExternalLink size={14} />,
+    hint: ctx.path,
+    onClick: () => revealInFinder(ctx.path),
+  }] : [];
   return (
-    <div className="afp-dir-list">
-      {entries.map((e) => (
-        <button key={e.path} className="afp-dir-row" onClick={() => onOpenPath(e.path, e.dir)} title={e.path}>
-          {e.dir ? <Folder size={14} /> : <FileBadge name={e.name} size={13} />}
-          <span className="name">{e.name}</span>
-          <span className="kind">{e.dir ? '文件夹' : '文件'}</span>
-          <ChevronRight size={12} className="arrow" />
-        </button>
-      ))}
-    </div>
+    <>
+      <div className="afp-dir-list">
+        {entries.map((e) => (
+          <button key={e.path} className="afp-dir-row" onClick={() => onOpenPath(e.path, e.dir)}
+            onContextMenu={(ev) => { ev.preventDefault(); setCtx({ x: ev.clientX, y: ev.clientY, path: e.path }); }}
+            title={e.path}>
+            {e.dir ? <Folder size={14} /> : <FileBadge name={e.name} size={13} />}
+            <span className="name">{e.name}</span>
+            <span className="kind">{e.dir ? '文件夹' : '文件'}</span>
+            <ChevronRight size={12} className="arrow" />
+          </button>
+        ))}
+      </div>
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctxItems} onClose={() => setCtx(null)} />}
+    </>
   );
 }
 
@@ -446,12 +463,17 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
 
   const tabMenuItems: CtxItem[] = tabMenu ? (() => {
     const idx = openKeys.indexOf(tabMenu.key);
+    const target = allFiles.find((f) => f.key === tabMenu.key);
     return [
       { label: '关闭', icon: <X size={14} />, onClick: () => closeTabs([tabMenu.key]) },
       { label: '关闭全部', icon: <X size={14} />, onClick: () => closeTabs([...openKeys]) },
       { label: '关闭右边', icon: <ChevronRight size={14} />,
         disabled: idx < 0 || idx === openKeys.length - 1,
         onClick: () => closeTabs(openKeys.slice(idx + 1)) },
+      { separator: true, label: '', onClick: () => {} },
+      { label: '在 Finder 中显示', icon: <ExternalLink size={14} />,
+        disabled: !target?.path, hint: target?.path || '无本地路径',
+        onClick: () => { if (target?.path) revealInFinder(target.path); } },
     ];
   })() : [];
 

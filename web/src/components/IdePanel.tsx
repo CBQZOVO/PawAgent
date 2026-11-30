@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Code2, Columns2, Copy, Eye, File, FileCode2, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
 import { deleteFsFile, getFsFile, getFsTree, type FsEntry, type FsFile } from '../api/client';
 import { extOf, fileHue } from '../lib/highlight';
 import { isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
@@ -21,6 +21,11 @@ const TERM_DEFAULT_H = 260;
 const isMarkdown = (ext: string) => ext === 'md' || ext === 'markdown' || ext === 'mdx';
 /** 图片/PDF 交给浏览器原生预览（跟后端 RAW_MIME 保持一致） */
 const isRawPreview = isRawPreviewable;
+
+/** 调桌面原生「在 Finder / 文件管理器中显示」 */
+function revealInFinder(path: string) {
+  (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop?.reveal?.(path);
+}
 
 /** 单个引用最多带这么多字符（和上传附件的 20 万上限保持一致） */
 const REF_MAX_CHARS = 200_000;
@@ -323,6 +328,12 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     setCtx({
       x: e.clientX, y: e.clientY,
       items: [
+        {
+          label: '在 Finder 中显示',
+          icon: <ExternalLink size={13} />,
+          hint: entry.path,
+          onClick: () => revealInFinder(entry.path),
+        },
         {
           label: '添加到 Paw 对话',
           icon: <Plus size={13} />,
