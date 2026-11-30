@@ -107,6 +107,36 @@ function resolveWindowBounds() {
   return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
 }
 
+/** 菜单被移除后，Electron 默认 accelerator 也会失效；在主窗口上补回缩放与 DevTools。 */
+function setupWindowShortcuts(target) {
+  target.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = input.meta || input.control;
+    const key = input.key;
+    const zoom = () => target.webContents.getZoomLevel();
+
+    if (mod && (key === '+' || key === '=')) {
+      event.preventDefault();
+      target.webContents.setZoomLevel(Math.min(6, zoom() + 1));
+      return;
+    }
+    if (mod && (key === '-' || key === '_')) {
+      event.preventDefault();
+      target.webContents.setZoomLevel(Math.max(-6, zoom() - 1));
+      return;
+    }
+    if (mod && key === '0') {
+      event.preventDefault();
+      target.webContents.setZoomLevel(0);
+      return;
+    }
+    if (key === 'F12') {
+      event.preventDefault();
+      target.webContents.toggleDevTools();
+    }
+  });
+}
+
 async function createWindow() {
   await startServer();
   win = new BrowserWindow({
@@ -132,6 +162,7 @@ async function createWindow() {
     },
   });
   win.loadURL(SERVER_URL);
+  setupWindowShortcuts(win);
 
   // 拖文件到窗口空白处时，Electron 默认把页面导航到 file:// ——
   // 用户看到的就是「拖进来一个文件，界面突然变成文件内容/白屏」。
