@@ -512,7 +512,8 @@ await atest('memory：workspace 维度隔离（项目记忆互不可见）', asy
   // 项目 A 自己能搜到
   const inA = await executeTool('memory_search', { query: '项目A专属' }, 'w3', { workspace: '/tmp/paw-test-projA' });
   assert.match(inA.content, /项目A专属内容xyz/);
-  await executeTool('memory_delete', { id: idA }, 'w4', {});
+  const deleted = await executeTool('memory_delete', { id: idA }, 'w4', { workspace: '/tmp/paw-test-projA' });
+  assert.match(deleted.content, /已删除/);
 });
 
 await atest('memory：来源由服务端 ctx 注入，同名不同内容不静默新建', async () => {
