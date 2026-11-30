@@ -407,6 +407,8 @@ export interface WidgetBlock {
 
 export type ContentBlock =
   | { type: 'text'; text: string }
+  /** 思考片段：按事件发生顺序夹在正文/工具之间，连续 reasoning 增量合并成一块 */
+  | { type: 'reasoning'; text: string }
   // answer 有值 = 用户已经答过（卡片转为只读，防止重复提交；刷新后也能还原）
   | { type: 'ask'; questions: AskQuestion[]; answer?: string }
   | WidgetBlock
@@ -427,7 +429,7 @@ export interface ViewMessage {
   role: 'user' | 'assistant';
   /** 按实际发生顺序排的块：text 与 tool-call 交错。user 消息通常只有一块 text。 */
   content: ContentBlock[];
-  /** 思考过程：对齐 CodeBuddy 在 UI 层把 thinking 拍平成消息字段的做法（不占块顺序） */
+  /** 老数据里的思考过程（不占块顺序）；新消息改用 content 里的 reasoning 块，此处仅兼容历史会话 */
   reasoning?: string;
   todos?: TodoItem[];    // 本轮最新任务清单（todo_write 全量覆盖，卡片渲染）
   ts: number;

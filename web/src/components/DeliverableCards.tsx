@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, FolderOpen } from 'lucide-react';
 import type { ViewMessage } from '@paw/shared';
 import { statFiles, type FileStatInfo } from '../api/client';
+import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 import { extractMessageDeliverables, formatFileSize } from '../lib/deliverables';
 import { extOf } from '../lib/file-preview';
 import FileBadge from './FileBadge';
@@ -55,7 +56,6 @@ export default function DeliverableCards({
 
   if (!items.length) return null;
 
-  const reveal = (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop?.reveal;
   const shown = items.slice(0, 6);
 
   return (
@@ -84,15 +84,15 @@ export default function DeliverableCards({
                 <div className="deliverable-name">{item.name}</div>
                 <div className="deliverable-meta">{sizeText || ext || '文件'}</div>
               </div>
-              {reveal && (
+              {canReveal() && (
                 <button
                   type="button"
                   className="deliverable-reveal"
-                  title="在访达中显示"
-                  aria-label="在访达中显示"
+                  title={revealItemLabel()}
+                  aria-label={revealItemLabel()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    reveal(item.absPath);
+                    revealPath(item.absPath);
                   }}
                 >
                   <FolderOpen size={14} />

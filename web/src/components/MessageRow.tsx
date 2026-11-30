@@ -46,6 +46,22 @@ function foldLabel(group: ToolCallBlock[]): string {
   }
 }
 
+/** 单块思考：每段独立折叠，不会因为后面的工具/正文又被并回顶部那一块 */
+function ReasoningBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (!text.trim()) return null;
+  return (
+    <div className="reason-block">
+      <button className="reason-head" onClick={() => setOpen((v) => !v)}>
+        <Brain size={13} />
+        <span>{open ? '收起思考' : '深度思考'}</span>
+        <ChevronDown size={12} className={open ? 'rot' : ''} />
+      </button>
+      {open && <div className="reason-body">{text}</div>}
+    </div>
+  );
+}
+
 function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onPreviewAttachment, onPreviewFile, onOpenFilePanel, onRewind, onRevert, onFork, onAnswerAsk, widgetHost, permissionAsks, onDecidePermission, onAllowGlobal, onOpenTrace, planApproval, onApprovePlan }: {  m: ViewMessage;
   fallbackModel?: string;
   streaming?: boolean;
@@ -79,7 +95,6 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   planApproval?: boolean;
   onApprovePlan?: () => void;
 }) {
-  const [showReasoning, setShowReasoning] = useState(false);
   const [showHandoff, setShowHandoff] = useState(false);
   const [copied, setCopied] = useState(false);
   // 已展开的探查组：key 用组里第一个工具的 id（比下标稳，流式时 items 会重算）
@@ -233,10 +248,14 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
     b.type === 'widget'
     || (b.type === 'tool-call' && b.name === 'render_mermaid' && b.ok !== false && !!b.output)
     || (b.type === 'tool-call' && b.name === 'generate_image' && b.ok !== false && !!b.output);
-  const head = headRaw.filter((b) => !isDeliverableBlock(b));
-  const turnFold = m.role === 'assistant' && !streaming && head.length > 0;
-  /** 折叠区之外、按顺序正常渲染的块（成果块从折叠区摘出，回到原顺序） */
-  const bodyBlocks = turnFold ? blocks.filter((b, i) => i >= lastTextIdx || isDeliverableBlock(b)) : blocks;
+  const head = headRaw.filter((b) => !isDeliverableBlock(b) && b.type !== 'reasoning');
+  // 有交错思考块的新消息不折过程：折叠会把中间的正文藏起来，用户就看不到「正文→思考→正文」的顺序。
+  const turnFold = m.role === 'assistant' && !streaming && head.length > 0
+    && !blocks.some((b) => b.type === 'reasoning');
+  /** 折叠区之外、按顺序正常渲染的块（思考片段和成果块都留在原位，不被折进过程里） */
+  const bodyBlocks = turnFold
+    ? blocks.filter((b, i) => i >= lastTextIdx || isDeliverableBlock(b) || b.type === 'reasoning')
+    : blocks;
   /** 折叠条上的步数：工具调用数（提问卡不算「步」） */
   const headSteps = head.filter((b) => b.type === 'tool-call').length;
 
@@ -280,16 +299,8 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   }
   return (
     <div className="row assistant-row" data-message-id={m.id}>
-      {m.reasoning && (
-        <div className="reason-block">
-          <button className="reason-head" onClick={() => setShowReasoning((v) => !v)}>
-            <Brain size={13} />
-            <span>{showReasoning ? '收起思考' : '深度思考'}</span>
-            <ChevronDown size={12} className={showReasoning ? 'rot' : ''} />
-          </button>
-          {showReasoning && <div className="reason-body">{m.reasoning}</div>}
-        </div>
-      )}
+      {/* 新消息用 content 里的 reasoning 块按顺序穿插渲染；只有存量消息才回退到 m.reasoning */}
+      {!blocks.some((b) => b.type === 'reasoning') && <ReasoningBlock text={m.reasoning || ''} />}
       {turnFold && (
         <div className="turn-fold">
           <button className="turn-fold-head" onClick={() => setTurnOpen((v) => !v)}>
@@ -360,6 +371,9 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
         }
         if (it.block.type === 'widget') {
           return widgetHost ? <WidgetCard key={it.block.id} block={it.block} host={widgetHost} messageId={m.id} /> : null;
+        }
+        if (it.block.type === 'reasoning') {
+          return <ReasoningBlock key={`rsn-${i}`} text={it.block.text} />;
         }
         const src = extractSources(it.block.text);
         return (

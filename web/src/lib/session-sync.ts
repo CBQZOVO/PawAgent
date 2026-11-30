@@ -113,7 +113,16 @@ export function applyEventsToMessage(hit: ViewMessage, events: AgentEvent[]): Vi
       continue;
     }
     switch (ev.type) {
-      case 'reasoning': m.reasoning = (m.reasoning || '') + ev.delta; break;
+      case 'reasoning': {
+        // 连续思考增量合并；一旦中间夹了正文/工具，就另起一块，保留真实先后顺序
+        const lastB = m.content[m.content.length - 1];
+        if (lastB?.type === 'reasoning') {
+          m.content[m.content.length - 1] = { type: 'reasoning', text: lastB.text + ev.delta };
+        } else {
+          m.content.push({ type: 'reasoning', text: ev.delta });
+        }
+        break;
+      }
       case 'text': {
         const lastB = m.content[m.content.length - 1];
         if (lastB?.type === 'text') m.content[m.content.length - 1] = { type: 'text', text: lastB.text + ev.delta };

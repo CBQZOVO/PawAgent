@@ -4,17 +4,13 @@ import { Check, ChevronRight, Copy, Download, ExternalLink, FileText, FileX, Fol
 import { messageTools, type Attachment, type ViewMessage } from '@paw/shared';
 import { downloadOfficeEngine, getFsFile, getFsTree, getOfficeDownloadProgress, getOfficePreview, OfficeError, type FsEntry, type FsFile, type OfficeDownloadProgress } from '../api/client';
 import { inlineMediaSrc } from '../lib/attachments';
+import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 import { extractMessageDeliverables } from '../lib/deliverables';
 import { extOf, fileBadgeStyle, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import ConfirmDialog from './ConfirmDialog';
 import ContextMenu, { type CtxItem } from './ContextMenu';
 import MarkdownPreview from './MarkdownPreview';
 import CodeEditor from './CodeEditor';
-
-/** 调桌面原生「在 Finder / 文件管理器中显示」 */
-function revealInFinder(path: string) {
-  (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop?.reveal?.(path);
-}
 
 /**
  * Agent 模式右侧文件预览面板：把本次会话里出现过的文件汇总成列表，
@@ -215,7 +211,6 @@ function OfficePreview({ file }: { file: PreviewFile }) {
     else fallback();
   };
 
-  const reveal = (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop?.reveal;
   const prompt = askDownload ? createPortal(
     <ConfirmDialog
       title="下载 Office 预览引擎？"
@@ -264,7 +259,7 @@ function OfficePreview({ file }: { file: PreviewFile }) {
       <div className="afp-office-msg">无法启动 Office 预览服务</div>
       <div className="afp-office-path">{error}</div>
       {showDownload && <button className="afp-office-open" onClick={() => setAskDownload(true)}><Download size={12} /> 下载引擎</button>}
-      {reveal && <button className="afp-office-open" onClick={() => reveal(path)}><ExternalLink size={12} /> 在访达中显示</button>}
+      {canReveal() && <button className="afp-office-open" onClick={() => revealPath(path)}><ExternalLink size={12} /> {revealItemLabel()}</button>}
       <button className={'afp-office-copy' + (copyHint ? ' copied' : '')} onClick={copyPath}>
         {copyHint === '已复制' ? <Check size={12} /> : <Copy size={12} />} {copyHint || '复制路径'}
       </button>
@@ -314,10 +309,10 @@ function FolderPreview({ file, onOpenPath }: { file: PreviewFile; onOpenPath: (p
   if (!entries) return <div className="afp-office-fallback"><div className="afp-office-msg">正在读取目录…</div></div>;
   if (!entries.length) return <div className="afp-office-fallback"><div className="afp-office-msg">空文件夹</div></div>;
   const ctxItems: CtxItem[] = ctx ? [{
-    label: '在 Finder 中显示',
+    label: revealItemLabel(),
     icon: <ExternalLink size={14} />,
     hint: ctx.path,
-    onClick: () => revealInFinder(ctx.path),
+    onClick: () => revealPath(ctx.path),
   }] : [];
   return (
     <>
@@ -471,9 +466,9 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
         disabled: idx < 0 || idx === openKeys.length - 1,
         onClick: () => closeTabs(openKeys.slice(idx + 1)) },
       { separator: true, label: '', onClick: () => {} },
-      { label: '在 Finder 中显示', icon: <ExternalLink size={14} />,
+      { label: revealItemLabel(), icon: <ExternalLink size={14} />,
         disabled: !target?.path, hint: target?.path || '无本地路径',
-        onClick: () => { if (target?.path) revealInFinder(target.path); } },
+        onClick: () => { if (target?.path) revealPath(target.path); } },
     ];
   })() : [];
 

@@ -191,6 +191,8 @@ export interface ToolCallBlock {
 
 export type ContentBlock =
   | { type: 'text'; text: string }
+  /** 思考片段：按事件顺序夹在正文/工具之间 */
+  | { type: 'reasoning'; text: string }
   | ToolCallBlock
   | { type: 'ask'; questions: AskQuestion[] }
   | {

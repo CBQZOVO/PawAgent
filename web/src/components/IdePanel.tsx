@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
 import { deleteFsFile, getFsFile, getFsTree, type FsEntry, type FsFile } from '../api/client';
+import { revealItemLabel, revealPath } from '../lib/desktop';
 import { extOf, fileHue } from '../lib/highlight';
 import { isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
@@ -21,11 +22,6 @@ const TERM_DEFAULT_H = 260;
 const isMarkdown = (ext: string) => ext === 'md' || ext === 'markdown' || ext === 'mdx';
 /** 图片/PDF 交给浏览器原生预览（跟后端 RAW_MIME 保持一致） */
 const isRawPreview = isRawPreviewable;
-
-/** 调桌面原生「在 Finder / 文件管理器中显示」 */
-function revealInFinder(path: string) {
-  (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop?.reveal?.(path);
-}
 
 /** 单个引用最多带这么多字符（和上传附件的 20 万上限保持一致） */
 const REF_MAX_CHARS = 200_000;
@@ -329,10 +325,10 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
       x: e.clientX, y: e.clientY,
       items: [
         {
-          label: '在 Finder 中显示',
+          label: revealItemLabel(),
           icon: <ExternalLink size={13} />,
           hint: entry.path,
-          onClick: () => revealInFinder(entry.path),
+          onClick: () => revealPath(entry.path),
         },
         {
           label: '添加到 Paw 对话',
@@ -389,12 +385,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     activateTab(null);
   };
   const copyText = (text: string) => { void navigator.clipboard.writeText(text).catch(() => {}); };
-  const reveal = (path: string) => {
-    const desktop = (window as unknown as { pawDesktop?: { reveal?: (p: string) => void } }).pawDesktop;
-    desktop?.reveal?.(path);
-  };
 
-  /** 标签页右键菜单：添加到 Paw 对话 / 关闭 / 复制路径 / Finder 中显示 */
+  /** 标签页右键菜单：添加到 Paw 对话 / 关闭 / 复制路径 / 在文件管理器中显示 */
   const onTabContext = (e: React.MouseEvent, tab: IdeTab) => {
     e.preventDefault();
     e.stopPropagation();
@@ -413,7 +405,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         { label: '复制路径', icon: <Copy size={13} />, hint: '⌥⌘C', onClick: () => copyText(tab.path) },
         { label: '复制相对路径', icon: <Copy size={13} />, hint: '⌥⇧⌘C', onClick: () => copyText(relOf(tab.path)) },
         { separator: true, label: '', onClick: () => {} },
-        { label: '在 Finder 中显示', hint: '⌥⌘R', onClick: () => reveal(tab.path) },
+        { label: revealItemLabel(), hint: '⌥⌘R', onClick: () => revealPath(tab.path) },
       ],
     });
   };

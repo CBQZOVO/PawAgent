@@ -75,17 +75,32 @@ test('applyEventsToMessage：并行子代理乱序到达 subagent_start 时按 t
     { type: 'subagent_done', id: 'sub-1', status: 'completed', summary: '后端结论', seconds: 3, rounds: 2 },
   ]);
 
-  assert.equal(updated.reasoning, '先拆两个探查');
-  assert.equal(updated.content[0]?.type, 'text');
-  if (updated.content[0]?.type === 'text') assert.equal(updated.content[0].text, '开始并行探查：');
-  const card1 = updated.content[1] as Extract<ContentBlock, { type: 'tool-call' }>;
-  const card2 = updated.content[2] as Extract<ContentBlock, { type: 'tool-call' }>;
+  assert.equal(updated.content[0]?.type, 'reasoning');
+  if (updated.content[0]?.type === 'reasoning') assert.equal(updated.content[0].text, '先拆两个探查');
+  assert.equal(updated.content[1]?.type, 'text');
+  if (updated.content[1]?.type === 'text') assert.equal(updated.content[1].text, '开始并行探查：');
+  const card1 = updated.content[2] as Extract<ContentBlock, { type: 'tool-call' }>;
+  const card2 = updated.content[3] as Extract<ContentBlock, { type: 'tool-call' }>;
   assert.equal(card1.subagent?.id, 'sub-1', 'call-1 应绑定 sub-1');
   assert.equal(card2.subagent?.id, 'sub-2', 'call-2 应绑定 sub-2');
   assert.equal(card1.output, '后端结论');
   assert.equal(card2.output, '前端结论');
   assert.equal(card1.subagent?.steps[0]?.ok, true, 'in-1 应保持成功');
   assert.equal(card1.subagent?.steps[1]?.ok, false, 'in-2 应精确标记失败');
+});
+
+test('applyEventsToMessage：思考与正文按事件顺序交错，连续思考合并', () => {
+  const init: ViewMessage = { id: 'm1', role: 'assistant', content: [], ts: 1 };
+  const updated = applyEventsToMessage(init, [
+    { type: 'text', delta: '先说结论。' },
+    { type: 'reasoning', delta: '再想想边界' },
+    { type: 'reasoning', delta: '条件。' },
+    { type: 'text', delta: '补一段正文。' },
+    { type: 'reasoning', delta: '最后检查一下。' },
+  ]);
+  assert.deepEqual(updated.content.map((b) => b.type), ['text', 'reasoning', 'text', 'reasoning']);
+  if (updated.content[1].type === 'reasoning') assert.equal(updated.content[1].text, '再想想边界条件。');
+  assert.equal(messageText(updated), '先说结论。\n\n补一段正文。', '思考不能混进正文/模型历史');
 });
 
 test('widget 事件落成消息块，widget_update 按 id 增量更新且不污染正文', () => {
