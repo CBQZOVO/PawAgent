@@ -46,6 +46,8 @@ copy(path.join(root, 'desktop/assets'), path.join(stage, 'desktop/assets'));
 mkdirSync(path.join(stage, 'server'), { recursive: true });
 copy(path.join(root, 'server/dist'), path.join(stage, 'server/dist'));
 copy(path.join(root, 'server/agents'), path.join(stage, 'server/agents'));
+// CFR 反编译器随包分发：java_decompile 源码级反编译要用（src/tools 与 dist/tools 都按 ../../vendor 找）
+copy(path.join(root, 'server/vendor'), path.join(stage, 'server/vendor'));
 copy(path.join(deploy, 'node_modules'), path.join(stage, 'server/node_modules'));
 
 // pnpm 把传递依赖（esbuild/zod…）藏在 .pnpm/node_modules，Node 标准解析找不到；

@@ -76,6 +76,8 @@ shutil.copytree(pathlib.Path(root) / 'server' / 'dist', sd / 'dist')
 # 只带「代码要读的资源」。data/、persona/ 和 workspace-config.json / search-config.json 是**用户数据**，
 # 放 ~/.paw（见 server/src/paths.ts）——以前跟着包走，每次重装就把会话和工作区清空了。
 shutil.copytree(pathlib.Path(root) / 'server' / 'agents', sd / 'agents')
+# CFR 反编译器随包分发：java_decompile 源码级反编译要用（src/tools 与 dist/tools 都按 ../../vendor 找）
+shutil.copytree(pathlib.Path(root) / 'server' / 'vendor', sd / 'vendor')
 shutil.copytree(pathlib.Path(deploy) / 'node_modules', sd / 'node_modules')
 # node-pty 在 macOS 上靠 spawn-helper 起 shell，必须带执行位；pnpm deploy 复制时会丢掉，
 # 丢了之后终端报 posix_spawnp failed。只给当前架构的 helper 补，别动 win32/x64 的。

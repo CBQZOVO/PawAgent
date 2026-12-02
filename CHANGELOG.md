@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### Added
+- **server**: 新增只读 `java_decompile` 工具：内置 CFR 做源码级反编译（`.class` 与 jar 内指定类），`mode=bytecode` 可切 JDK javap；支持列 jar 条目与输出分页
+- **server**: `code-explorer` 子代理补上写文件能力（`write_file` / `edit_file` / `delete_file`），并接入 `java_decompile`
+
 ### Changed
 - **build**: 当前开发版本切换为 `1.0.0-snapshots` (`7274eb8`)
 

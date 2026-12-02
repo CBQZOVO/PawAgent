@@ -3,6 +3,7 @@ import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import { FS_TOOL_SCHEMAS, executeFsTool } from '../tools/fs.js';
 import { EDIT_TOOL_SCHEMAS, executeEditTool } from '../tools/edit.js';
 import { ANALYZE_CODE_IMPACT_SCHEMA, executeAnalyzeCodeImpact } from '../tools/dep-graph.js';
+import { JAVA_DECOMPILE_SCHEMA, executeJavaDecompile } from '../tools/java-decompile.js';
 import { resolveToolPath } from '../workspace.js';
 import { recordFileChange } from '../snapshots.js';
 import type { ServerToolExecCtx } from './types.js';
@@ -62,6 +63,12 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
       meta: { readOnly: true, prunable: true },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeAnalyzeCodeImpact(args, ctx.workspace, ctx.signal),
+    },
+    {
+      schema: JAVA_DECOMPILE_SCHEMA,
+      meta: { readOnly: true, prunable: true },
+      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
+        executeJavaDecompile(args, ctx.workspace, ctx.signal),
     },
     ...EDIT_TOOL_SCHEMAS.map((schema) => ({
       schema,

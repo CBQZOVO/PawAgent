@@ -94,8 +94,8 @@ flowchart TD
 ```markdown
 ---
 name: code-explorer
-description: 只读代码库探查专员
-tools: list_dir, search_file, search_content, read_file, web_search
+description: 代码库探查专员（可读写，支持 jar/class 源码级反编译）
+tools: list_dir, search_file, search_content, read_file, analyze_code_impact, java_decompile, web_search, write_file, edit_file, delete_file
 model: inherit
 ---
 （子代理的 system prompt 正文）
@@ -104,6 +104,7 @@ model: inherit
 - **双模式上下文**：默认 `spawn` 独立上下文；可选 `fork: true` 携带截断后的父对话。
 - **硬安全边界**：schema 与执行入口双层校验工具白名单；永久剔除 `subagent` 并限制 `depth < 1` 防递归；强制 `unattended: true` 拒绝 `ask_user`。
 - **结构化输出与落库**：支持 `output_schema` JSON Schema 校验；执行过程实时透传到父对话卡片，并以 `source: 'subagent'` 持久化到 SQLite 供随时点开复查。
+- **jar/class 阅读**：`java_decompile` 默认用随包内置的 CFR（`server/vendor/cfr-0.152.jar`）反编译出 Java 源码；`mode=bytecode` 时改用本机 JDK 的 javap。子进程走 `execFile` 不经 shell，JDK 从 PATH / `JAVA_HOME` / 标准安装目录解析。
 
 ---
 
