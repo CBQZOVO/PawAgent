@@ -1,6 +1,8 @@
 // web_fetch：抓网页转纯文本。对标 Qoder WebFetch / CodeBuddy web_fetch。
 // 零依赖：fetch + 正则剥 HTML（script/style/注释/标签），实体解码，截断防爆炸。
 import type { ToolSchema } from '@paw/shared';
+import { lookup } from 'node:dns/promises';
+import net from 'node:net';
 
 const MAX_BYTES = 3 * 1024 * 1024;   // 下载上限 3MB
 const MAX_CHARS = 24000;             // 给模型的文本上限（约 8k token）
@@ -62,19 +64,54 @@ export function htmlToText(html: string): { title: string; text: string } {
   return { title, text: s };
 }
 
-export async function webFetch(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+
+/** SSRF 防护：拒绝环回 / 私网 / 链路本地地址（含域名解析结果） */
+function isPrivateIp(ip: string): boolean {
+  const v = ip.toLowerCase();
+  if (v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80')) return true;
+  if (net.isIPv4(v)) {
+    const n = v.split('.').map(Number);
+    return n[0] === 10 || n[0] === 127 || (n[0] === 169 && n[1] === 254)
+      || (n[0] === 172 && n[1] >= 16 && n[1] <= 31) || (n[0] === 192 && n[1] === 168)
+      || (n[0] === 100 && n[1] >= 64 && n[1] <= 127) || n[0] === 0;
+  }
+  return false;
+}
+async function assertPublicUrl(raw: string): Promise<URL> {
+  const u = new URL(raw);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('url 必须是 http/https 开头');
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost')) throw new Error('不允许抓取本机地址');
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) throw new Error('不允许抓取私网 / 环回地址');
+  } else {
+    const addrs = await lookup(host, { all: true }).catch(() => []);
+    if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error('不允许抓取解析到私网的地址');
+  }
+  return u;
+}
+
+export async function webFetch(args: Record<string, unknown>, signal?: AbortSignal, redirectsLeft = 5): Promise<string> {
+  if (redirectsLeft <= 0) throw new Error('重定向次数过多，已停止抓取');
   const url = String(args.url || '');
-  if (!/^https?:\/\//i.test(url)) throw new Error('url 必须是 http/https 开头');
+  await assertPublicUrl(url);
   // 30s 超时：慢站点不该拖住整个工具轮次（web_search 也有 20s 超时，同一标准）
   const resp = await fetch(url, {
     signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(30_000)]),
-    redirect: 'follow',
+    redirect: 'manual',
     headers: {
       'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
       Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     },
   });
+  if (resp.status >= 300 && resp.status < 400) {
+    const loc = resp.headers.get('location');
+    if (!loc) throw new Error(`HTTP ${resp.status} 重定向缺少 Location`);
+    const next = new URL(loc, url).toString();
+    await assertPublicUrl(next);
+    return webFetch({ ...args, url: next }, signal, redirectsLeft - 1);
+  }
   if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
   const ctype = resp.headers.get('content-type') || '';
   // 限量下载

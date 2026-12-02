@@ -18,7 +18,7 @@ import type { PermissionAskItem } from './components/PermissionCard';
 import TracePanel from './components/TracePanel';
 import Sidebar, { type SessionFinishStatus } from './components/Sidebar';
 import TaskPanel from './components/TaskPanel';
-import ToolsPage from './components/ToolsPage';
+import ToolsPage, { type ToolsTab } from './components/ToolsPage';
 import TasksPage from './components/TasksPage';
 import MemoryPage from './components/MemoryPage';
 import PluginPageView from './components/PluginPageView';
@@ -123,6 +123,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const permissionAsksRef = useRef(permissionAsks);
   permissionAsksRef.current = permissionAsks;
   const pendingPermCountRef = useRef<Map<string, number>>(new Map());
+  // 本地裁决与服务端 permission_resolved 会各来一次，计数只减一次
+  const locallyDecidedRef = useRef(new Set<string>());
   const [traceView, setTraceView] = useState<{ trace: TurnTrace | null; loading: boolean } | null>(null);
   // 按会话隔离的输入草稿与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
   const draftsRef = useRef<Map<string, string>>(new Map());
@@ -131,10 +133,19 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   inputRef.current = input;
   const modelRef = useRef(model);
   modelRef.current = model;
+  // 稳定引用：内联箭头会让 Sidebar 的 navItems useMemo 在每帧流式输出时失效
+  const handleSidebarPage = useCallback((p: 'chat' | 'tools', tab?: ToolsTab) => {
+    if (p === 'tools' && tab) setToolsTab(tab);
+    setPage(p);
+  }, []);
   /** 切换会话：统一走这里，别直接调 setActiveIdRaw（否则草稿/模型选择会丢或串台） */
   const switchSession = (id: string) => {
     const cur = currentSession.current;
     if (cur !== id) {
+      // 输入框的附件/技能/连接都是“待发送”状态，不能跟着切到另一个会话
+      clearFiles();
+      setSelectedSkills([]);
+      setSelectedConnection(null);
       if (cur) {
         draftsRef.current.set(cur, inputRef.current);
         if (modelRef.current) sessionModelsRef.current.set(cur, modelRef.current);
@@ -331,7 +342,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // （Web 端没这属性所以正常）。用 MutationObserver 一处监听所有 .modal-backdrop。
   useEffect(() => {
     const sync = () => {
-      document.body.classList.toggle('paw-modal-open', !!document.querySelector('.modal-backdrop'));
+      document.body.classList.toggle('paw-modal-open', !!document.querySelector('.modal-backdrop, .trace-backdrop'));
     };
     const obs = new MutationObserver(sync);
     obs.observe(document.body, { childList: true, subtree: true });
@@ -406,6 +417,23 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     }).pawDesktop;
     return bridge?.onOpenUrl?.((url) => openBrowserUrl(url, `link:${url}`));
   }, [openBrowserUrl]);
+
+  // 菜单被移除后补回 Cmd/Ctrl+W：IDE 页面让 IdePanel 关标签，其他页面关窗口
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.code !== 'KeyW') return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, [contenteditable="true"], .xterm, .monaco-editor')) return;
+      if (document.querySelector('.ide-panel, .modal-backdrop')) return;
+      const bridge = (window as unknown as { pawDesktop?: { closeWindow?: () => Promise<void> } }).pawDesktop;
+      if (!bridge?.closeWindow) return;
+      e.preventDefault();
+      void bridge.closeWindow();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // 空会话的显式工作区：顶部新会话=null；工作区 + =该工作区；null=未指定（沿用当前工作区）
   const nextWorkspaceRef = useRef<{ value: string | null } | null>(null);
   const focusRef = useRef<ComposerFocus | null>(null);
@@ -521,6 +549,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setPage('chat');
     clearFiles();
     setSelectedSkills([]);
+    setSelectedConnection(null);
     setError('');
     setTimeout(() => focusRef.current?.focus(), 50);
   };
@@ -789,7 +818,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         if (ev.type === 'permission_resolved') {
           flushEvents();
           const sidForCount = targetId;
-          if (sidForCount) {
+          const alreadyCounted = locallyDecidedRef.current.delete(ev.id);
+          if (sidForCount && !alreadyCounted) {
             const count = pendingPermCountRef.current.get(sidForCount) || 0;
             if (count <= 1) pendingPermCountRef.current.delete(sidForCount);
             else pendingPermCountRef.current.set(sidForCount, count - 1);
@@ -836,10 +866,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           continue;
         }
         if (ev.type === 'open_browser') {
-          openBrowserUrl(ev.url, ev.key, ev.partition, ev.title);
+          // 后台会话完成时不抢当前会话的右侧面板
+          if (activeIdRef.current === targetId) openBrowserUrl(ev.url, ev.key, ev.partition, ev.title);
           continue;
         }
-        if (ev.type === 'widget' && ev.autoOpen) {
+        if (ev.type === 'widget' && ev.autoOpen && activeIdRef.current === targetId) {
           setWidgetPanel({ block: widgetBlockFromEvent(ev), messageId: assistantMsg.id });
           setWidgetFull(false);
           setBrowserOpen(false);
@@ -917,11 +948,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       flushEvents();
       clearInterval(watchdog);
       pendingPermCountRef.current.delete(targetId!);
+      // 轮次结束后清除该消息的审批卡记录（历史消息不需要常驻内存）
       setPermissionAsks((prev) => {
-        const cur = prev.get(assistantMsg.id);
-        if (!cur?.some((a) => a.status === 'pending')) return prev;
+        if (!prev.has(assistantMsg.id)) return prev;
         const next = new Map(prev);
-        next.set(assistantMsg.id, cur.map((a) => a.status === 'pending' ? { ...a, status: 'cancelled' } : a));
+        next.delete(assistantMsg.id);
         return next;
       });
       if (sawError && !sawDone && !sawAsk && !ctrl.signal.aborted && !document.hasFocus()) {
@@ -1066,8 +1097,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
    * ask_user 卡片提交：把答复写回 ask 块（转只读，刷新后保持），再作为下一条用户消息发出。
    * 必须写回 answer —— 否则卡片一直可编辑、并能重复提交，同一问答会被发两遍。
    */
-  const answerAsk = async (sid: string, text: string) => {
-    if (runningIds.has(sid)) return;
+  const answerAsk = async (sid: string, text: string): Promise<boolean> => {
+    if (runningIds.has(sid)) return false;
     setSessions((prev) => prev.map((s) => {
       if (s.id !== sid) return s;
       let marked = false;
@@ -1088,13 +1119,15 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       return marked ? { ...s, messages, updatedAt: Date.now() } : s;
     }));
     await dispatch(text, model, [], [], sid);
+    return true;
   };
 
   // 消息分页：只渲染从 msgStart 开始的部分。
   // 长会话（那个跑崩的有 167 个工具卡片）全量渲染时，每帧流式更新都要 diff 整棵树，
   // 是白屏（Blink 堆 Fatal）的主要压力来源。
   const msgTotal = active?.messages.length ?? 0;
-  const contextTurn = active ? [...active.messages].reverse().find((m) => m.role === 'user') : undefined;
+  // 直接反向查找，避免每帧为几千条消息分配并反转一个新数组
+  const contextTurn = active ? active.messages.findLast((m) => m.role === 'user') : undefined;
   const contextLive = activeId ? contextReadings.get(activeId) : undefined;
   const autoStart = Math.max(0, msgTotal - MSG_PAGE);
   const msgStart = loadedFrom === null ? autoStart : Math.min(loadedFrom, autoStart);
@@ -1243,6 +1276,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     btwAbortRef.current?.abort();
     const ctrl = new AbortController();
     btwAbortRef.current = ctrl;
+    // 旧请求被 abort 后其 catch 可能晚于新状态设置，绝不能碰新卡片的 streaming
+    const isCurrent = () => btwAbortRef.current === ctrl;
     setBtwState({ question: q, answer: '', streaming: true });
     try {
       const rawMessages = active?.messages ?? [];
@@ -1262,17 +1297,16 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       })) {
         if (ctrl.signal.aborted) break;
         if (ev.type === 'text') {
-          setBtwState((prev) => prev ? { ...prev, answer: prev.answer + ev.delta } : prev);
+          if (isCurrent()) setBtwState((prev) => prev ? { ...prev, answer: prev.answer + ev.delta } : prev);
         } else if (ev.type === 'error') {
-          setBtwState((prev) => prev ? { ...prev, error: ev.message, streaming: false } : prev);
+          if (isCurrent()) setBtwState((prev) => prev ? { ...prev, error: ev.message, streaming: false } : prev);
         }
       }
-      setBtwState((prev) => prev ? { ...prev, streaming: false } : prev);
+      if (isCurrent()) setBtwState((prev) => prev ? { ...prev, streaming: false } : prev);
     } catch (e) {
-      if (ctrl.signal.aborted) {
-        setBtwState((prev) => prev ? { ...prev, streaming: false } : prev);
-      } else {
-        setBtwState((prev) => prev ? { ...prev, error: (e as Error).message, streaming: false } : prev);
+      if (isCurrent()) {
+        if (ctrl.signal.aborted) setBtwState((prev) => prev ? { ...prev, streaming: false } : prev);
+        else setBtwState((prev) => prev ? { ...prev, error: (e as Error).message, streaming: false } : prev);
       }
     } finally {
       if (btwAbortRef.current === ctrl) btwAbortRef.current = null;
@@ -1376,6 +1410,20 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       if (hit) { target = hit; break; }
     }
     if (!target) return;
+    const res = await approvePermissionApi(target.sessionId, askId, decision);
+    if (!res.ok) {
+      // 服务端没确认就不能假装已裁决：回滚为 pending，并换 key 让卡片解锁可重试
+      setPermissionAsks((prev) => {
+        const cur = prev.get(target!.messageId);
+        if (!cur) return prev;
+        const next = new Map(prev);
+        next.set(target!.messageId, cur.map((a) => a.id === askId
+          ? { ...a, status: 'pending', decision: undefined, failedAt: Date.now() } : a));
+        return next;
+      });
+      setError('权限裁决提交失败，请重试');
+      return;
+    }
     const status = decision === 'allow_once' || decision === 'allow_session' ? 'allowed' : 'denied';
     setPermissionAsks((prev) => {
       const cur = prev.get(target!.messageId);
@@ -1384,10 +1432,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       next.set(target!.messageId, cur.map((a) => a.id === askId ? { ...a, status, decision } : a));
       return next;
     });
+    locallyDecidedRef.current.add(askId);
     const curCount = pendingPermCountRef.current.get(target.sessionId) || 0;
     if (curCount <= 1) pendingPermCountRef.current.delete(target.sessionId);
     else pendingPermCountRef.current.set(target.sessionId, curCount - 1);
-    await approvePermissionApi(target.sessionId, askId, decision).catch(() => {});
   };
 
   const handleOpenTrace = async (sid: string, turnId: string) => {
@@ -1432,7 +1480,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     const isSlashCmd = !attachments.length && (rawText === '/compact' || rawText === '/handoff' || rawText.startsWith('/handoff '));
     // 会话正在进行中：普通消息排入队列（斜杠命令不入队，避免当普通文本发给模型）
     if (isExisting && (runningIds.has(activeId) || dispatchingIdsRef.current.has(activeId))) {
-      if (isSlashCmd) return;
+      if (isSlashCmd) {
+        setError('当前会话运行中，暂不能执行 /compact 或 /handoff；请等本轮结束后再试。');
+        return;
+      }
       const item: QueuedMessage = {
         id: uid(),
         text,
@@ -1478,6 +1529,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     inputRef.current = ''; // dispatch 里马上会 switchSession，必须同步清，否则已发送内容被误存成旧会话草稿
     clearFiles();
     setSelectedSkills([]);
+    setSelectedConnection(null); // 连接只对这一条消息生效，不能悄悄注入后续消息
     debugLog(`SEND content="${text.slice(0, 120)}" atts=[${sentAttachments.map((a) => a.name).join(', ')}]`);
     void dispatch(text, model, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft);
   };
@@ -1511,6 +1563,17 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       attachments: item.attachments,
       skillIds: item.skillIds,
     }).catch(() => ({ ok: false, injected: false }));
+    if (!res.ok) {
+      // 网络/服务端失败不能当作“已结束”直接 dispatch，否则会和正在运行的轮次并发
+      inFlightSteersRef.current.delete(item.id);
+      setError('强行提醒发送失败，请重试');
+      setQueues((prev) => {
+        const next = new Map(prev);
+        next.set(sid, [item, ...(next.get(sid) || [])]);
+        return next;
+      });
+      return;
+    }
     if (res.injected) return;
     inFlightSteersRef.current.delete(item.id);
     // 服务端确认当前无运行中轮次：直接正常发送
@@ -1682,6 +1745,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           if (ctrl) { ctrl.abort(); abortMap.current.delete(id); }
           draftsRef.current.delete(id);
           sessionModelsRef.current.delete(id);
+          setPermissionAsks((prev) => {
+            const next = new Map(prev);
+            for (const [msgId, asks] of next) if (asks.some((a) => a.sessionId === id)) next.delete(msgId);
+            return next;
+          });
           clearSessionUnread(id);
           if (currentSession.current === id) {
             currentSession.current = '';
@@ -1699,10 +1767,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         onTasks={() => { setTasksTab('tasks'); setPage('tasks'); }}
         onMemory={() => setPage('memory')}
         onRemoveWorkspace={(root) => void removeWorkspaceFromList(root)}
-        page={page} onPage={(p, tab) => {
-          if (p === 'tools' && tab) setToolsTab(tab);
-          setPage(p);
-        }}
+        page={page} onPage={handleSidebarPage}
         collapsed={sideCollapsed} onToggleCollapse={toggleSide} ideMode={mode === 'ide'}
         toolsTab={toolsTab}
         pluginPages={pluginPages}
@@ -1718,7 +1783,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       />
       <main className="main">
         {page === 'plugin' && activePluginPage ? <PluginPageView page={activePluginPage} /> :
-         page === 'tools' ? <ToolsPage key={toolsTab} initialTab={toolsTab} globalAllow={globalAllow} onRemoveGlobal={(tool) => void handleRemoveGlobal(tool)} /> :
+         page === 'tools' ? <ToolsPage initialTab={toolsTab} globalAllow={globalAllow} onRemoveGlobal={(tool) => void handleRemoveGlobal(tool)} /> :
          page === 'tasks' ? <TasksPage key={tasksTab} initialTab={tasksTab} onRunInChat={runTaskInChat}
            onOpenSession={(r: TaskRunWithName) => {
              const s = sessions.find((x) => x.runId === r.id);
@@ -1869,7 +1934,13 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                         key={p.title}
                         type="button"
                         className="empty-prompt-card"
-                        onClick={() => { setInput(p.text); setTimeout(() => focusRef.current?.focus(), 20); }}
+                        onClick={() => {
+                          const cur = inputRef.current || '';
+                          const next = cur.trim() ? `${cur}\n${p.text}` : p.text;
+                          inputRef.current = next;
+                          setInput(next);
+                          setTimeout(() => focusRef.current?.focus(), 20);
+                        }}
                       >
                         <strong>{p.title}</strong>
                         <span>{p.desc}</span>
@@ -1911,7 +1982,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                     onRewind={runningIds.has(active.id) ? undefined : (text, atts) => rewindTo(active.id, m.id, text, atts)}
                     onRevert={() => setRevertAsk({ sid: active.id, msgId: m.id })}
                     onFork={!runningIds.has(active.id) && !active.parentId && active.source !== 'subagent' ? () => setForkAsk({ sid: active.id, msgId: m.id }) : undefined}
-                    onAnswerAsk={(text) => void answerAsk(active.id, text)}
+                    onAnswerAsk={(text) => answerAsk(active.id, text)}
                     permissionAsks={permissionAsks.get(m.id)}
                     onDecidePermission={(id, dec) => void handleDecidePermission(id, dec)}
                     onAllowGlobal={(ask) => setGlobalAllowAsk(ask)}
@@ -1937,7 +2008,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             </button>
           )}
         </div>
-        {error && <div className="error-bar">⚠️ {error}</div>}
+        {error && <div className="error-bar">
+          <span>⚠️ {error}</span>
+          <button type="button" aria-label="关闭错误提示" onClick={() => setError('')}><X size={13} /></button>
+        </div>}
         {compactingIds.has(activeId) || handoffBusyIds.has(activeId) || compactNotice?.sid === activeId ? (
           <div className="compact-notice" role="status">
             {handoffBusyIds.has(activeId) ? '正在提炼会话交接单…' : compactingIds.has(activeId) ? '正在压缩上下文…' : compactNotice?.text}

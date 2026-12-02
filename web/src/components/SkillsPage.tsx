@@ -6,16 +6,17 @@ interface SkillItem { id: string; name: string; description: string }
 /** 技能管理页：卡片列表 + 点开详情弹窗（技能文件就是介绍正文，不再分两个 tab） */
 export default function SkillsPage() {
   const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [loadError, setLoadError] = useState('');
   const [dir, setDir] = useState('');
   const [active, setActive] = useState<SkillItem | null>(null);
   const [content, setContent] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
 
   const load = () => {
-    setLoading(true);
+    setLoading(true); setLoadError('');
     fetch('/api/skills').then((r) => r.json()).then((d) => {
       setSkills(d.skills || []); setDir(d.dir || '');
-    }).catch(() => setSkills([])).finally(() => setLoading(false));
+    }).catch(() => { setLoadError('加载技能列表失败，请检查服务后重试'); setSkills([]); }).finally(() => setLoading(false));
   };
   useEffect(() => { load(); }, []);
 
@@ -43,6 +44,7 @@ export default function SkillsPage() {
         <span className="top-sub">{skills.length} 个技能</span>
       </header>
       <div className="manage-body">
+        {loadError && <div className="mcp-detail-error" style={{ marginBottom: 12 }}>{loadError} <button className="mcp-refresh" onClick={load}>重试</button></div>}
         <div className="manage-toolbar">
           <span className="manage-dir"><FolderOpen size={13} /> {dir}</span>
           <button onClick={load} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /> 刷新</button>
@@ -75,7 +77,6 @@ export default function SkillsPage() {
             <div className="skill-detail-hero">
               <span className="skill-detail-icon"><Sparkles size={18} /></span>
               <span className="skill-detail-name">{active.name}</span>
-              <span className="skill-detail-ver">v1.0.0</span>
             </div>
             <div className="skill-detail-desc">{active.description || '（无描述）'}</div>
             <div className="skill-detail-body">

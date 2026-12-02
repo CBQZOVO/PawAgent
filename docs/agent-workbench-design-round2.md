@@ -122,7 +122,7 @@
 
 ### 3.3 测试
 
-`server/tests/units.test.ts` 增补：plan 模式下写类工具、有副作用的命令、提交、记忆写入、技能创建全部 deny 且返回计划模式专属文案；`read_file` / `search_content` / `git_diff` / `web_fetch` / GET 类 `call_api` / `ask_user` / `todo_write` / `subagent` / `readOnlyHint: true` 的 MCP 工具 allow；此前 `allow` 列表含 `write_file` 时仍 deny；切回 `default` 后原有判定恢复；plan 模式下子代理无法写入。
+`server/tests/units.test.ts` 增补：plan 模式下写类工具、有副作用的命令、提交、记忆写入、技能创建全部 deny 且返回计划模式专属文案；`read_file` / `search_content` / `git_diff` / GET 类 `call_api` / `ask_user` / `todo_write` / `subagent` / `readOnlyHint: true` 的 MCP 工具 allow（`web_fetch` 因可访问任意外网地址、存在 SSRF 面，已从只读白名单移除，plan 模式下需用户显式授权）；此前 `allow` 列表含 `write_file` 时仍 deny；切回 `default` 后原有判定恢复；plan 模式下子代理无法写入。
 
 ---
 

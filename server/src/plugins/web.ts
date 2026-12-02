@@ -55,7 +55,7 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: WEB_FETCH_SCHEMA,
-      meta: { readOnly: true, prunable: true },
+      meta: { readOnly: false, prunable: true },
       execute: (args, _id, ctx) => webFetch(args, ctx.signal),
     },
     {

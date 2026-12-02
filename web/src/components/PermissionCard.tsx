@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ShieldAlert, ShieldCheck, ShieldOff } from 'lucide-react';
 import type { PermissionDecision } from '@paw/shared';
 
@@ -12,6 +13,8 @@ export interface PermissionAskItem {
   options: PermissionDecision[];
   status: 'pending' | 'allowed' | 'denied' | 'cancelled' | 'timeout';
   decision?: PermissionDecision;
+  /** 服务端裁决失败后用于强制重挂载、解锁按钮 */
+  failedAt?: number;
 }
 
 const DECISION_LABELS: Record<PermissionDecision, { label: string; cls: string }> = {
@@ -38,7 +41,10 @@ export default function PermissionCard({
   onDecide: (id: string, decision: PermissionDecision) => void;
   onAllowGlobal?: (ask: PermissionAskItem) => void;
 }) {
-  const pending = ask.status === 'pending';
+  // 卡片本地锁：服务端裁决返回前禁掉所有按钮，避免快速双击重复提交同一审批
+  const [sent, setSent] = useState(false);
+  const pending = ask.status === 'pending' && !sent;
+  const decide = (decision: PermissionDecision) => { setSent(true); onDecide(ask.id, decision); };
   return (
     <div className={`perm-card ${ask.status}`} role="region" aria-label={`权限确认：${ask.title}`}>
       <div className="perm-head">
@@ -61,7 +67,7 @@ export default function PermissionCard({
               key={opt}
               type="button"
               className={DECISION_LABELS[opt].cls}
-              onClick={() => onDecide(ask.id, opt)}
+              onClick={() => decide(opt)}
             >
               {DECISION_LABELS[opt].label}
             </button>
@@ -70,7 +76,7 @@ export default function PermissionCard({
             <button
               type="button"
               className="perm-btn global"
-              onClick={() => onAllowGlobal(ask)}
+              onClick={() => onAllowGlobal?.(ask)}
             >
               所有新会话允许
             </button>

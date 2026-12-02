@@ -129,9 +129,13 @@ function OfficePreview({ file }: { file: PreviewFile }) {
   const downloadingRef = useRef(false);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    mountedRef.current = false;
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  useEffect(() => {
+    // StrictMode 会 mount → cleanup → mount；重挂时必须把标记恢复，否则下载回调永远被当成卸载后丢弃
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   // 下载期间轮询服务端字节统计；不复用 /api/office/status（它会探测/启动引擎）。

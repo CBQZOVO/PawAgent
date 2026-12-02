@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type AgentEvent, type Session, type SessionPermission, type SessionSummary } from '@paw/shared';
 import { delSession, getSession, getSessions, putSessions } from '../api/client';
 import { loadSessions, saveSessions } from '../lib/store';
@@ -27,7 +27,9 @@ function readActive(): string {
 }
 
 export function useSessions() {
-  const [sessions, setSessions] = useState<Session[]>(() => loadSessions());
+  // localStorage 只在挂载时解析一次，state 与基线快照共享同一份结果
+  const initialSessions = useMemo(() => loadSessions(), []);
+  const [sessions, setSessions] = useState<Session[]>(initialSessions);
   const [activeId, setActiveIdState] = useState<string>(readActive);
   const setActiveId = useCallback((id: string) => {
     setActiveIdState(id);
@@ -41,7 +43,8 @@ export function useSessions() {
   const createdRef = useRef(new Set<string>());   // 本次页面新建的会话 id
   const pushableRef = useRef(new Set<string>());  // 内容完整、允许推送的会话 id
   const dirtyRef = useRef(new Set<string>());     // 内容有变化、待推送的会话 id
-  const snapshotRef = useRef(new Map(loadSessions().map((s) => [s.id, s]))); // 上次已知版本
+  const snapshotRef = useRef<Map<string, Session>>(null as unknown as Map<string, Session>);
+  if (!snapshotRef.current) snapshotRef.current = new Map(initialSessions.map((s) => [s.id, s])); // 上次已知版本
   const loadedRef = useRef(new Set<string>());    // 消息正文已加载的会话 id
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cacheTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -108,13 +111,17 @@ export function useSessions() {
     return () => { if (saveTimer.current) clearTimeout(saveTimer.current); };
   }, [sessions, ready]);
 
-  // 本地缓存：节流写入（流式期间不每个 token 同步写 localStorage），pagehide 兜底
+  // 本地缓存：改成 debounce —— 流式期间每帧都会更新 sessions，
+  // 旧的节流实现每 1.2s 仍会同步序列化整段历史；现在只在停止变化 1.2s 后写一次。
   useEffect(() => {
-    if (cacheTimer.current) return;
+    if (cacheTimer.current) clearTimeout(cacheTimer.current);
     cacheTimer.current = setTimeout(() => {
       cacheTimer.current = null;
       saveSessions(sessionsRef.current);
     }, 1200);
+    return () => {
+      if (cacheTimer.current) { clearTimeout(cacheTimer.current); cacheTimer.current = null; }
+    };
   }, [sessions]);
   useEffect(() => {
     const flush = () => {
@@ -189,6 +196,7 @@ export function useSessions() {
     snapshotRef.current.delete(id);
     pushableRef.current.delete(id);
     loadedRef.current.delete(id);
+    createdRef.current.delete(id);
     setSessions((prev) => prev.filter((s) => s.id !== id));
     // 删掉的正好是当前会话 → 回到新对话（并清掉刷新恢复用的记录）
     setActiveIdState((prev) => {

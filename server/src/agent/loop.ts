@@ -42,9 +42,23 @@ const ISOLATED_META_READONLY_TOOLS = new Set([
  * 例如 macOS 上 /tmp 其实是 /private/tmp 的软链接，如果不解开，
  * `write_file('/tmp/a.ts')` 和 `read_file('/private/tmp/a.ts')` 会被当成两个不同文件而并发冲突。
  */
+/** 同一路径在一轮里会被多个工具重复解析，realpathSync 是同步阻塞调用，做有界缓存 */
+const canonicalCache = new Map<string, string>();
+function realpathCached(p: string): string {
+  const hit = canonicalCache.get(p);
+  if (hit) return hit;
+  const real = realpathSync(p);
+  if (canonicalCache.size >= 2000) {
+    const first = canonicalCache.keys().next().value;
+    if (first !== undefined) canonicalCache.delete(first);
+  }
+  canonicalCache.set(p, real);
+  return real;
+}
+
 function resolveCanonicalPath(absPath: string): string {
   try {
-    return realpathSync(absPath);
+    return realpathCached(absPath);
   } catch {
     // 如果目标文件还没创建（如新建文件），就一层层往上找最近已存在的父目录解开软链，再把尾段拼回去
     const tail: string[] = [];
@@ -54,8 +68,14 @@ function resolveCanonicalPath(absPath: string): string {
       if (parent === cur) return absPath;
       tail.unshift(path.basename(cur));
       try {
-        const realParent = realpathSync(parent);
-        return path.join(realParent, ...tail);
+        const realParent = realpathCached(parent);
+        const resolved = path.join(realParent, ...tail);
+        if (canonicalCache.size >= 2000) {
+          const first = canonicalCache.keys().next().value;
+          if (first !== undefined) canonicalCache.delete(first);
+        }
+        canonicalCache.set(absPath, resolved);
+        return resolved;
       } catch {
         cur = parent;
       }

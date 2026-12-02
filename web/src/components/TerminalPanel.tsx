@@ -259,22 +259,30 @@ export default function TerminalPanel({ cwd, onClose, height, onResize, createTo
   const statusLabel = { connecting: '连接中', open: '已连接', closed: '已断开' }[active?.status ?? 'closed'];
 
   // 顶部横条拖动改高度
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
   const onGripDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const startY = e.clientY;
     const startH = height;
     let last = startH;
+    dragCleanupRef.current?.();
     document.body.classList.add('paw-resizing-v');
     const move = (ev: MouseEvent) => {
       last = Math.round(Math.min(window.innerHeight - 220, Math.max(140, startH + (startY - ev.clientY))));
       onResize(last);
     };
     const up = () => {
+      dragCleanupRef.current?.();
+      localStorage.setItem('paw-term-height', String(last));
+    };
+    dragCleanupRef.current = () => {
       document.body.classList.remove('paw-resizing-v');
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
-      localStorage.setItem('paw-term-height', String(last));
+      dragCleanupRef.current = null;
     };
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
@@ -286,10 +294,14 @@ export default function TerminalPanel({ cwd, onClose, height, onResize, createTo
       <div className="term-bar">
         <div className="term-tabs">
           {list.map((s) => (
-            <div key={s.id} className={'term-tab' + (s.id === activeId ? ' active' : '')} onClick={() => setActiveId(s.id)}>
+            <div key={s.id} className={'term-tab' + (s.id === activeId ? ' active' : '')}
+              role="tab" tabIndex={0} aria-selected={s.id === activeId}
+              onClick={() => setActiveId(s.id)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveId(s.id); } }}>
               <span>{s.title}</span>
-              <span className="term-tab-close" role="button" aria-label="关闭终端"
-                onClick={(e) => { e.stopPropagation(); destroySession(s.id); bump(); }}><X size={11} /></span>
+              <span className="term-tab-close" role="button" tabIndex={0} aria-label="关闭终端"
+                onClick={(e) => { e.stopPropagation(); destroySession(s.id); bump(); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); destroySession(s.id); bump(); } }}><X size={11} /></span>
             </div>
           ))}
           <Tips label="新建终端">

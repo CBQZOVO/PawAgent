@@ -60,7 +60,7 @@ async function loadBodyFromFile(
   workspace: string | null | undefined,
   headers: Record<string, string> | undefined,
 ): Promise<{ body: string | Buffer; inferredContentType?: string }> {
-  const abs = await resolveToolPath(rawPath, workspace);
+  const abs = await resolveToolPath(rawPath, workspace, { allowOutside: true });
   if (isSecretsFile(abs)) throw new Error('不允许通过 body_file 发送凭据文件');
   const st = await stat(abs).catch(() => null);
   if (!st || !st.isFile()) throw new Error(`body_file 不存在或不是文件：${rawPath}`);

@@ -6,7 +6,7 @@
 //
 // db、工作区配置、搜索配置都放这里；包内只留代码。
 // 首次启动会把旧位置（包内 server/data、server/*.json）的文件搬过来，搬完就不再读旧位置。
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,13 @@ mkdirSync(DATA_DIR, { recursive: true });
  */
 export function dataFile(name: string, legacyDirs: string[] = []): string {
   const target = path.join(DATA_DIR, name);
-  if (!existsSync(target)) {
+  // 只有 paw.db 需要按大小判空：permissions.json / search-key.txt 这类配置天然小于 64 字节，
+  // 一刀切会把用户真实配置改名丢弃。
+  const invalid = name === 'paw.db' && existsSync(target) && statSync(target).size < 64;
+  if (invalid) {
+    try { renameSync(target, `${target}.invalid-${Date.now()}`); } catch { /* 备份失败就不覆盖 */ }
+  }
+  if (!existsSync(target) || invalid) {
     for (const dir of legacyDirs) {
       const src = path.join(dir, name);
       try {

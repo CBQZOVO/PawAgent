@@ -227,6 +227,7 @@ function KvEditor({
 /** MCP 管理页：卡片式 server 列表 + 筛选 + 新增/编辑/删除/热重连 + 工具列表 */
 export default function McpPage() {
   const [status, setStatus] = useState<McpStatus | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
   const [active, setActive] = useState<string | null>(null);
@@ -252,13 +253,13 @@ export default function McpPage() {
   });
 
   const load = (reload = false) => {
-    setLoading(true);
+    setLoading(true); setLoadError('');
     const req = reload
       ? fetch('/api/mcp/reload', { method: 'POST' })
       : fetch('/api/mcp');
     req.then((r) => r.json())
       .then((d: McpStatus) => applyStatus(d))
-      .catch(() => setStatus({ servers: [], views: [], tools: [] }))
+      .catch(() => { setLoadError('加载 MCP 状态失败，请检查服务后重试'); setStatus({ servers: [], views: [], tools: [] }); })
       .finally(() => setLoading(false));
   };
   useEffect(() => { load(false); }, []);
@@ -372,15 +373,17 @@ export default function McpPage() {
   const confirmDelete = async () => {
     const target = deletingName;
     if (!target) return;
-    setDeletingName(null);
+    setFormErr('');
     try {
       const r = await fetch(`/api/mcp/${encodeURIComponent(target)}`, { method: 'DELETE' });
-      const d = await r.json() as McpStatus & { ok?: boolean };
-      if (r.ok && d.ok) {
-        applyStatus(d);
-        if (active === target) setActive(null);
-      }
-    } catch { /* ignore */ }
+      const d = await r.json() as McpStatus & { ok?: boolean; error?: string };
+      if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      applyStatus(d);
+      if (active === target) setActive(null);
+      setDeletingName(null);
+    } catch (e) {
+      setFormErr(`删除失败：${(e as Error).message}`);
+    }
   };
 
   const reconnect = async (name: string) => {
@@ -419,6 +422,7 @@ export default function McpPage() {
         <span className="top-sub">{views.length} 个服务（{connected} 已连接）· {status?.tools.length || 0} 个工具</span>
       </header>
       <div className="manage-body">
+        {loadError && <div className="mcp-detail-error" style={{ marginBottom: 12 }}>{loadError} <button className="mcp-refresh" onClick={() => load(true)}>重试</button></div>}
         <div className="mcp-toolbar">
           <div className="mcp-tabs">
             {(['all', 'mcp', 'http', 'sse', 'stdio'] as Filter[]).map((f) => (
@@ -781,7 +785,7 @@ export default function McpPage() {
       {deletingName && (
         <ConfirmDialog
           title={`删除 MCP 服务「${deletingName}」`}
-          body="删除后将立即断开该服务并从列表中移除（外部 ~/.workbuddy/mcp.json 原文件不会被修改）。"
+          body="删除后将立即断开该服务并从列表中移除（外部 ~/.paw/mcp.json 原文件不会被修改）。"
           confirmText="确认删除"
           onCancel={() => setDeletingName(null)}
           onConfirm={() => void confirmDelete()}

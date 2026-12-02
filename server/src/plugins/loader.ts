@@ -277,8 +277,8 @@ async function readPkgMeta(pluginDir: string): Promise<{ pkgName?: string; pkgVe
   }
 }
 
-async function resolvePluginEntry(pluginDir: string): Promise<ResolvedEntry | null> {
-  const meta = await readPkgMeta(pluginDir);
+async function resolvePluginEntry(pluginDir: string, knownMeta?: Awaited<ReturnType<typeof readPkgMeta>>): Promise<ResolvedEntry | null> {
+  const meta = knownMeta ?? await readPkgMeta(pluginDir);
   if (meta.relEntry) {
     const candidate = path.resolve(pluginDir, meta.relEntry);
     if (existsSync(candidate)) {
@@ -342,7 +342,7 @@ export async function loadExternalPluginsFromDir(
     }
 
     try {
-      const resolved = await resolvePluginEntry(dir);
+      const resolved = await resolvePluginEntry(dir, meta);
       if (!resolved) {
         report.failed.push({
           dir: dirent.name,

@@ -52,6 +52,7 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
   useEffect(() => {
     setDraft(content);
     dirtyRef.current = false;
+    externalDirtyRef.current = false;
     onDirtyChange?.(false);
     setNotice('');
     // 切到这个文件就让编辑器拿焦点：打开文件即可打字/光标定位（VSCode 行为）
@@ -59,9 +60,12 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
-  // 外部重载（Agent 改了文件）：以新内容为准
+  // 外部重载（Agent 改了文件）：干净时以新内容为准；有未保存改动时标记冲突，禁止覆盖写
+  const externalDirtyRef = useRef(false);
   useEffect(() => {
-    if (!dirtyRef.current) { setDraft(content); }
+    if (!dirtyRef.current) { setDraft(content); externalDirtyRef.current = false; return; }
+    externalDirtyRef.current = true;
+    setNotice('文件已被外部修改，保存会覆盖外部改动；请先复制你的改动，再重新打开文件');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content]);
 
@@ -75,13 +79,21 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
   const save = useCallback(async () => {
     const ed = editorRef.current;
     if (!ed || saving) return;
+    if (externalDirtyRef.current) {
+      setNotice('文件已被外部修改，请先复制你的改动并重新打开文件，再保存');
+      return;
+    }
     if (noSave) { onValueChange?.(ed.getValue()); return; }
     const text = ed.getValue();
     setSaving(true);
     setNotice('');
     try {
       const r = await saveWorkspaceFile(root, path, text);
-      if ('error' in r) { setNotice(`保存失败：${r.error}`); return; }
+      if ('error' in r) {
+        setNotice(`保存失败：${r.error}`);
+        setTimeout(() => setNotice(''), 4000);
+        return;
+      }
       dirtyRef.current = false;
       onDirtyChange?.(false);
       onSaved?.(r.size);
@@ -89,12 +101,18 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
       setTimeout(() => setNotice(''), 1500);
     } finally { setSaving(false); }
   }, [root, path, saving, onDirtyChange, onSaved, noSave, onValueChange]);
+  // Monaco 的 addCommand/addAction 只在挂载时注册一次，必须经 ref 读最新回调，
+  // 否则切文件后 Cmd+S 会把新内容写到旧 path（磁盘数据覆盖）。
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const addToChatRef = useRef(onAddToChat);
+  addToChatRef.current = onAddToChat;
 
   const onMount: OnMount = useCallback((ed, monaco) => {
     editorRef.current = ed;
     // Cmd/Ctrl+S 保存：只读预览不注册（没东西可存）
     if (!readOnly && !noSave) {
-      ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { void save(); });
+      ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { void saveRef.current(); });
     }
     // 右键「添加到 Paw 对话」（选中代码）：读 Monaco 的选区行号（1-based）
     // Monaco 自带右键菜单里加中文项：添加到 Paw 对话。跟 CodeBuddy 同款位置。
@@ -108,7 +126,7 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
         run: (editor) => {
           const sel = editor.getSelection();
           const empty = !sel || sel.isEmpty();
-          onAddToChat(empty ? null : sel!.getStartPosition().lineNumber, empty ? null : sel!.getEndPosition().lineNumber);
+          addToChatRef.current?.(empty ? null : sel!.getStartPosition().lineNumber, empty ? null : sel!.getEndPosition().lineNumber);
         },
       });
     }

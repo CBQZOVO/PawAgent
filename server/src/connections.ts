@@ -517,6 +517,26 @@ export interface RawConnectionResponse {
 
 const RAW_MAX_BYTES = 20 * 1024 * 1024;
 
+/**
+ * 不跟随跨源重定向：fetch 在跨源 302 时只剥离 Authorization，
+ * 自定义密钥头（X-API-Key 等）会原样发给攻击者域名。
+ */
+async function fetchGuardedRedirect(url: string, init: RequestInit, allowedOrigin: string): Promise<Response> {
+  let current = url;
+  let options = init;
+  for (let i = 0; i < 5; i++) {
+    const res = await fetch(current, { ...options, redirect: 'manual' });
+    if (res.status < 300 || res.status >= 400) return res;
+    const loc = res.headers.get('location');
+    if (!loc) return res;
+    const next = new URL(loc, current);
+    if (next.origin !== allowedOrigin) throw new Error(`拒绝跨源重定向到 ${next.origin}，已阻止凭据外泄`);
+    current = next.toString();
+    if (res.status !== 307 && res.status !== 308) options = { ...options, method: 'GET', body: undefined };
+  }
+  throw new Error('重定向次数过多');
+}
+
 export async function fetchConnectionRaw(code: string, opts: CallOptions, signal?: AbortSignal): Promise<RawConnectionResponse> {
   const p = await prepareConnectionRequest(code, opts);
   const timeout = AbortSignal.timeout(p.conn.timeoutMs || 30000);
@@ -524,7 +544,7 @@ export async function fetchConnectionRaw(code: string, opts: CallOptions, signal
   const started = Date.now();
   let res: Response;
   try {
-    res = await fetch(p.url, { method: p.method, headers: p.headers, body: p.body as BodyInit | undefined, signal: composed, redirect: 'follow' });
+    res = await fetchGuardedRedirect(p.url.toString(), { method: p.method, headers: p.headers, body: p.body as BodyInit | undefined, signal: composed }, p.url.origin);
   } catch (e) {
     const msg = (e as Error).name === 'TimeoutError' ? `请求超时（${p.conn.timeoutMs}ms）` : (e as Error).message;
     throw new Error(`${p.method} ${p.displayUrl} 失败：${msg}`);
@@ -666,13 +686,12 @@ export async function testConnection(code: string, opts: TestOptions = {}): Prom
   const started = Date.now();
   const shownPath = url.pathname + url.search;
   try {
-    const res = await fetch(url, {
+    const res = await fetchGuardedRedirect(url.toString(), {
       method,
       headers,
       body: body || undefined,
       signal: AbortSignal.timeout(Math.min(20000, conn.timeoutMs || 15000)),
-      redirect: 'follow',
-    });
+    }, url.origin);
     const ms = Date.now() - started;
     const raw = await res.text().catch(() => '');
     const snippet = formatSnippet(raw, res.headers.get('content-type'));

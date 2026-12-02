@@ -45,6 +45,8 @@ export function parseSearchOutput(output: string): ParsedSearch | null {
  * 返回 { body, items }：body 正常渲染，items 渲染成可折叠来源条。
  */
 export function extractSources(content: string): { body: string; items: ParsedResult[] } | null {
+  // 流式正文每帧都会调用；先用廉价子串判断，绝大多数没有 Sources 的回答不必 split 全文
+  if (!/sources/i.test(content)) return null;
   const lines = content.split('\n');
   const idx = lines.findIndex((l) => /^sources:?\s*$/i.test(l.trim()));
   if (idx < 0) return null;

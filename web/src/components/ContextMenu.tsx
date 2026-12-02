@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight } from 'lucide-react';
 
@@ -77,6 +77,18 @@ export default function ContextMenu({ x, y, items, onClose }: {
     });
   }, [x, y]);
 
+  // 菜单打开后焦点落在第一项，方向键在同层/子菜单项之间移动
+  useEffect(() => { ref.current?.querySelector<HTMLButtonElement>('.ctx-item')?.focus(); }, []);
+  const onMenuKeyDown = (e: ReactKeyboardEvent) => {
+    const items = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('.ctx-item') || [])
+      .filter((b) => !b.disabled);
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(idx + 1) % items.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(idx - 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === 'ArrowRight' && idx >= 0) { e.preventDefault(); items[idx].click(); }
+  };
+
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (ref.current?.contains(e.target as Node)) return;
@@ -96,7 +108,7 @@ export default function ContextMenu({ x, y, items, onClose }: {
   }, [onClose]);
 
   return createPortal(
-    <div className="ctx-menu" ref={ref} style={{ left: pos.x, top: pos.y }} role="menu">
+    <div className="ctx-menu" ref={ref} style={{ left: pos.x, top: pos.y }} role="menu" onKeyDown={onMenuKeyDown}>
       {items.map((it, i) => {
         if (it.separator) return <div key={i} className="ctx-sep" role="separator" />;
         if (it.children && it.children.length > 0) {

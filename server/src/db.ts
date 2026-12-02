@@ -230,6 +230,10 @@ export function searchSessions(
     const meta = parseSessionMeta(r.meta);
     if (meta.source === 'task' || meta.source === 'subagent') continue;
     if (opts.workspace && meta.workspace !== opts.workspace) continue;
+    // 廉价预判：只取一段不含转义的纯文字做 includes，避免 JSON 里的 \n / \" 造成假阴性。
+    // 找不到安全探针时不做预判，宁可慢一点也不能漏结果。
+    const probe = needle.split(/\s+/).find((t) => /^[a-z0-9]{2,}$/.test(t));
+    if (probe && !r.messages.toLowerCase().includes(probe)) continue;
     let msgs: ViewMessage[];
     try {
       const parsed = JSON.parse(r.messages);

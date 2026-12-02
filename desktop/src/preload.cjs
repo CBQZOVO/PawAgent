@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('pawDesktop', {
   isDesktop: true,
   platform: process.platform, // 'darwin' → 前端给红绿灯留位 + 拖拽区
+  /** 非 IDE 页面按 Cmd/Ctrl+W 时关闭窗口（IDE 页面由 IdePanel 拦截关标签） */
+  closeWindow: () => ipcRenderer.invoke('paw:closeWindow'),
   /** 弹 macOS 原生文件夹选择器，返回选中绝对路径（取消返回 null） */
   pickFolder: () => ipcRenderer.invoke('paw:pickFolder'),
   /** 在 Finder（macOS）/ 文件管理器里显示指定文件或目录 */

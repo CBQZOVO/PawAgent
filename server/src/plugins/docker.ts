@@ -46,12 +46,15 @@ function serviceArgs(args: Record<string, unknown>): string[] {
     return checkPattern(s.trim(), '服务名');
   });
 }
-function cmdArgs(args: Record<string, unknown>): string[] {
+function cmdVec(args: Record<string, unknown>): string[] {
+  const command = reqStr(args, 'command', '命令');
+  if (command.includes('\0')) throw new Error('command 不能包含空字符');
   const list = Array.isArray(args.args) ? args.args : [];
-  return list.map((v) => {
+  const tail = list.map((v) => {
     if (typeof v !== 'string' || v.includes('\0')) throw new Error('args 必须是字符串数组');
     return v;
   });
+  return [command, ...tail];
 }
 function composeBase(args: Record<string, unknown>, ctx: Ctx): string[] {
   const argv = ['docker', 'compose'];
@@ -164,7 +167,11 @@ async function validate(args: Record<string, unknown>, id: string, ctx: Ctx): Pr
   if (isDockerfile) {
     const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
     if (!lines.length) issues.push('Dockerfile 没有任何有效指令');
-    else if (!/^FROM\s+/i.test(lines[0])) issues.push('第一条有效指令必须是 FROM');
+    else {
+      // Dockerfile 允许 FROM 之前出现 ARG（全局构建参数）
+      const first = lines.findIndex((l) => !/^ARG\s+/i.test(l));
+      if (first < 0 || !/^FROM\s+/i.test(lines[first])) issues.push('第一条非 ARG 有效指令必须是 FROM');
+    }
     if (text.includes('\t')) issues.push('包含 Tab 缩进，Dockerfile 推荐使用空格');
   } else {
     if (!/^\s*services\s*:/m.test(text)) issues.push('compose 文件缺少 services: 段');
@@ -223,11 +230,11 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
           const image = checkPattern(reqStr(args, 'image', '镜像名'), '镜像名');
           const argv = ['docker', 'container', 'run'];
           if (args.detach === true) argv.push('-d'); else argv.push('--rm');
-          argv.push(image, ...cmdArgs(args));
+          argv.push(image, ...cmdVec(args));
           return execCli(argv, id, ctx as Ctx, 'docker_container_manage', 180000);
         }
         const t = target(args, '容器名');
-        if (a === 'exec') return execCli(['docker', 'container', 'exec', t, ...cmdArgs(args)], id, ctx as Ctx, 'docker_container_manage');
+        if (a === 'exec') return execCli(['docker', 'container', 'exec', t, ...cmdVec(args)], id, ctx as Ctx, 'docker_container_manage');
         const argv = ['docker', 'container', a];
         if (a === 'rm' && args.force === true) argv.push('-f');
         argv.push(t);
@@ -347,7 +354,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
         if (a === 'down' && args.volumes === true) argv.push('--volumes');
         if (a === 'rm' && args.force !== false) argv.push('-f');
         if (a === 'exec' || a === 'run') {
-          argv.push(target(args, '服务名'), ...cmdArgs(args));
+          argv.push(target(args, '服务名'), ...cmdVec(args));
         } else {
           argv.push(...serviceArgs(args));
         }

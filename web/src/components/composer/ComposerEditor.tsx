@@ -124,7 +124,7 @@ export default function ComposerEditor(props: ComposerEditorProps) {
     setCandidates([]);
   };
   const emitted = useRef(props.value);
-  const removed = useRef(new Map<string, Attachment>());
+  const removed = useRef(new Map<string, Attachment[]>());
   useImperativeHandle(props.focusRef, () => ({ focus: () => editor.current?.focus() }), []);
 
   useLayoutEffect(() => {
@@ -147,18 +147,29 @@ export default function ComposerEditor(props: ComposerEditorProps) {
         const p = latest.current;
         const before = documentKeys(prev);
         const after = documentKeys(view.state.doc);
+        // 同名同大小的附件按出现次数处理，删一个只移除一个，不能连带删掉另一个。
         // 按倒序删除，多个附件被同一次选区删除时下标仍然有效。
+        const live = new Map(before);
         for (let i = p.attachments.length - 1; i >= 0; i--) {
           const file = p.attachments[i];
           const key = attachmentKey(file.name, file.size);
-          if (before.has(key) && !after.has(key)) {
-            removed.current.set(key, file);
+          const liveCount = live.get(key) || 0;
+          if (liveCount > (after.get(key) || 0)) {
+            live.set(key, liveCount - 1);
+            const bucket = removed.current.get(key) || [];
+            bucket.push(file);
+            removed.current.set(key, bucket);
             p.onRemoveAttachment(i);
           }
         }
-        for (const key of after) {
-          const file = removed.current.get(key);
-          if (file && !before.has(key) && !p.attachments.some((a) => attachmentKey(a.name, a.size) === key)) p.onRestoreAttachment(file);
+        // 撤销删除时按 key 补回缺失的个数
+        for (const [key, bucket] of removed.current) {
+          const missing = (after.get(key) || 0) - (live.get(key) || 0);
+          for (let i = 0; i < missing && bucket.length; i++) {
+            p.onRestoreAttachment(bucket.shift()!);
+            live.set(key, (live.get(key) || 0) + 1);
+          }
+          if (!bucket.length) removed.current.delete(key);
         }
         emitted.current = draftText(view.state.doc);
         p.onChange(emitted.current);
@@ -215,7 +226,7 @@ export default function ComposerEditor(props: ComposerEditorProps) {
             }
             if (text) {
               const { from, to } = v.state.selection;
-              const content = parseDraft(text, [...latest.current.attachments, ...removed.current.values()]).content;
+              const content = parseDraft(text, [...latest.current.attachments, ...[...removed.current.values()].flat()]).content;
               v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, content).scrollIntoView());
             }
           }
@@ -285,7 +296,13 @@ export default function ComposerEditor(props: ComposerEditorProps) {
       removed.current.clear();
     } else v.setProps({}); // 刷新 disabled 和 placeholder。
     const present = documentKeys(v.state.doc);
-    const added = props.attachments.filter((a) => !present.has(attachmentKey(a.name, a.size)));
+    const remaining = new Map(present);
+    const added = props.attachments.filter((a) => {
+      const key = attachmentKey(a.name, a.size);
+      const left = remaining.get(key) || 0;
+      if (left > 0) { remaining.set(key, left - 1); return false; }
+      return true;
+    });
     if (added.length) {
       // 文件读完才插入。工具栏、粘贴、拖放、IDE 引用都在这里得到同一种节点。
       const at = v.state.selection.to;

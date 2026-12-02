@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 /**
  * 通用列宽拖拽把手：mousedown 后跟手改宽度，双击还原默认。
@@ -22,11 +22,15 @@ export function useColumnResize(
   optsRef.current = opts;
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
+  // 拖拽中组件被卸载时也必须摘掉 document 监听，否则闭包和 body 样式悬挂
+  const cleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupRef.current?.(), []);
 
   const onMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
     stateRef.current = { startX: e.clientX, startW: optsRef.current.startWidth?.() ?? latest.current };
+    cleanupRef.current?.();
     document.body.classList.add('paw-resizing');
     const onMove = (ev: MouseEvent) => {
       const st = stateRef.current;
@@ -39,12 +43,16 @@ export function useColumnResize(
       changeRef.current(next);
     };
     const onUp = () => {
+      cleanupRef.current?.();
+      const o = optsRef.current;
+      if (o.storeKey) localStorage.setItem(o.storeKey, String(latest.current));
+    };
+    cleanupRef.current = () => {
       stateRef.current = null;
       document.body.classList.remove('paw-resizing');
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
-      const o = optsRef.current;
-      if (o.storeKey) localStorage.setItem(o.storeKey, String(latest.current));
+      cleanupRef.current = null;
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);

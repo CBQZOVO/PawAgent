@@ -253,6 +253,7 @@ export default function ConnectionsPage() {
   const [authProviders, setAuthProviders] = useState<AuthProviderView[]>([]);
   const [ssoProviders, setSsoProviders] = useState<SsoProviderView[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
@@ -264,7 +265,7 @@ export default function ConnectionsPage() {
   const [askDelete, setAskDelete] = useState<string | null>(null);
 
   const load = async () => {
-    setLoading(true);
+    setLoading(true); setLoadError('');
     try {
       const r = await fetch('/api/connections');
       const d = await r.json() as {
@@ -276,6 +277,7 @@ export default function ConnectionsPage() {
       setAuthProviders(d.authProviders || []);
       setSsoProviders(d.ssoProviders || []);
     } catch {
+      setLoadError('加载连接列表失败，请检查服务后重试');
       setList([]);
     } finally {
       setLoading(false);
@@ -392,7 +394,11 @@ export default function ConnectionsPage() {
   };
 
   const remove = async (code: string) => {
-    await fetch(`/api/connections/${encodeURIComponent(code)}`, { method: 'DELETE' });
+    const r = await fetch(`/api/connections/${encodeURIComponent(code)}`, { method: 'DELETE' });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({})) as { error?: string };
+      throw new Error(d.error || `HTTP ${r.status}`);
+    }
     if (probeTarget?.code === code) setProbeTarget(null);
     await load();
   };
@@ -408,6 +414,7 @@ export default function ConnectionsPage() {
       </header>
 
       <div className="manage-body">
+        {loadError && <div className="mcp-detail-error" style={{ marginBottom: 12 }}>{loadError} <button className="mcp-refresh" onClick={() => void load()}>重试</button></div>}
         {list.length === 0 && !loading ? (
           <div className="conn-empty">
             <div className="conn-empty-mark"><Link2 size={22} /></div>
@@ -669,7 +676,7 @@ export default function ConnectionsPage() {
 
             <div className="conn-actions">
               <span className="conn-actions-gap" />
-              <button className="btn-ghost" onClick={() => setDraft(null)}>取消</button>
+              <button className="btn-ghost" onClick={() => setDraft(null)} disabled={saving}>取消</button>
               <button className="btn-solid" onClick={() => void save()} disabled={saving}>
                 {saving ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />} 保存
               </button>
@@ -686,11 +693,15 @@ export default function ConnectionsPage() {
           body="连接和它的密钥都会被删除。已产生的对话不受影响，但 Agent 之后不能再调这个系统。"
           confirmText="删除"
           onCancel={() => setAskDelete(null)}
-          onConfirm={() => {
+          onConfirm={async () => {
             const code = askDelete;
-            setAskDelete(null);
-            setDraft(null);
-            void remove(code);
+            try {
+              await remove(code);
+              setAskDelete(null);
+              setDraft(null);
+            } catch (e) {
+              setLoadError(`删除失败：${(e as Error).message}`);
+            }
           }}
         />
       )}

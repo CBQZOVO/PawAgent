@@ -2,10 +2,14 @@
 // 不提供简写；只读与写操作分开成工具，写操作由权限层强制逐次授权（FORCE_ASK_TOOLS）。
 import { readFile } from 'node:fs/promises';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
-import { checkPattern, execCli, NAME_RE, optNum, optStr, reqStr, RESOURCE_RE, workspaceFile } from './devops-common.js';
+import { checkPattern, execCli, optNum, optStr, reqStr, RESOURCE_RE, workspaceFile } from './devops-common.js';
 import type { ServerToolExecCtx } from './types.js';
 
 type Ctx = ServerToolExecCtx;
+/** -o 参数允许 jsonpath 表达式（含 * () $），只挡会干扰 argv 语义的空白与引号 */
+const OUTPUT_RE = /^[^\s;&|`\\]+$/;
+/** kubectl cp 的本地/远端路径，允许 ./ 与空格，仍拒绝控制字符 */
+const COPY_PATH_RE = /^[^\0'"&|;`\\]+$/;
 const summaryProp = { type: 'string', description: '用简体中文简述本次调用目的，20字以内' };
 const P = {
   resource: { type: 'string', description: '资源类型，如 pods / deployments.apps / svc / all' },
@@ -118,7 +122,7 @@ const schemas: ToolSchema[] = [
   },
   {
     name: 'k8s_validate',
-    description: 'Validate a Kubernetes YAML locally. Static checks always run; kubectl client dry-run is used when kubectl is available.',
+    description: 'Validate a Kubernetes YAML locally with static checks only (no cluster access, works offline).',
     parameters: { type: 'object', properties: { file: P.file, summary: summaryProp }, required: ['file'] },
   },
   {
@@ -200,7 +204,7 @@ const schemas: ToolSchema[] = [
   },
 ];
 
-async function validate(args: Record<string, unknown>, id: string, ctx: Ctx): Promise<string> {
+async function validate(args: Record<string, unknown>, ctx: Ctx): Promise<string> {
   const rel = reqStr(args, 'file', '文件');
   const abs = workspaceFile(rel, ctx.workspace || process.cwd(), '文件');
   const text = await readFile(abs, 'utf8').catch(() => null);
@@ -209,18 +213,12 @@ async function validate(args: Record<string, unknown>, id: string, ctx: Ctx): Pr
   if (!/^\s*apiVersion\s*:/m.test(text)) issues.push('缺少 apiVersion');
   if (!/^\s*kind\s*:/m.test(text)) issues.push('缺少 kind');
   if (!/^\s*metadata\s*:/m.test(text)) issues.push('缺少 metadata');
-  if (!/^\s*spec\s*:/m.test(text) && !/^\s*data\s*:/m.test(text)) issues.push('缺少 spec/data');
-  if (!issues.length) {
-    try {
-      await execCli(['kubectl', 'apply', '--dry-run=client', '--validate=false', '-f', abs], id, ctx, 'k8s_validate', 20000);
-    } catch (e) {
-      const msg = (e as Error).message;
-      if (!msg.includes('未找到 kubectl')) issues.push(`kubectl client dry-run 校验失败：${msg}`);
-    }
-  }
+  if (!/^\s*spec\s*:/m.test(text) && !/^\s*(data|stringData)\s*:/m.test(text)) issues.push('缺少 spec/data/stringData');
+  // 不调用 kubectl：client dry-run 仍会读取当前 kubeconfig 并尝试连集群，
+  // 离线或 kubeconfig 损坏时会把合法 YAML 误报为校验失败。
   return issues.length
     ? `校验未通过：${rel}\n- ${issues.join('\n- ')}`
-    : `校验通过：${rel}（已用 kubectl client dry-run 复核）`;
+    : `校验通过：${rel}（本地静态检查，未连接集群）`;
 }
 
 export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
@@ -243,7 +241,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         const selector = optStr(args, 'selector');
         if (selector) argv.push('-l', checkPattern(selector, '选择器', /^[^\s'";&|$`\\]+$/));
         const output = optStr(args, 'output');
-        if (output) argv.push('-o', checkPattern(output, '输出格式', /^[A-Za-z0-9_.={}[\],:"-]+$/));
+        if (output) argv.push('-o', checkPattern(output, '输出格式', OUTPUT_RE));
         if (args.showLabels === true) argv.push('--show-labels');
         if (args.watch === true) argv.push('-w');
         return execCli(argv, id, ctx as Ctx, 'k8s_get', args.watch === true ? 180000 : 60000);
@@ -291,7 +289,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         if (a === 'view') {
           argv.push('--minify');
           const output = optStr(args, 'output');
-          if (output) argv.push('-o', checkPattern(output, '输出格式', /^[A-Za-z0-9_.={}[\],:"-]+$/));
+          if (output) argv.push('-o', checkPattern(output, '输出格式', OUTPUT_RE));
         }
         return execCli(argv, id, ctx as Ctx, 'k8s_config_query');
       },
@@ -309,7 +307,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
     {
       schema: schemas[6],
       meta: { readOnly: true },
-      execute: (args, id, ctx) => validate(args, id, ctx as Ctx),
+      execute: (args, _id, ctx) => validate(args, ctx as Ctx),
     },
     {
       schema: schemas[7],
@@ -373,8 +371,8 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
       schema: schemas[12],
       meta: { mutating: true },
       execute: async (args, id, ctx) => {
-        const from = checkPattern(reqStr(args, 'from', '源路径'), '源路径', NAME_RE);
-        const to = checkPattern(reqStr(args, 'to', '目标路径'), '目标路径', NAME_RE);
+        const from = checkPattern(reqStr(args, 'from', '源路径'), '源路径', COPY_PATH_RE);
+        const to = checkPattern(reqStr(args, 'to', '目标路径'), '目标路径', COPY_PATH_RE);
         return execCli(['kubectl', 'cp', from, to], id, ctx as Ctx, 'k8s_cp', 180000);
       },
     },

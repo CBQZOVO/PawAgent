@@ -25,6 +25,9 @@ export function useAttachments(onError: (msg: string) => void) {
   // 粘贴图片（WorkBuddy 风格）
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      // 只处理聊天区：搜索框/重命名/终端/Monaco 里粘图不该变成待发附件
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, [contenteditable="true"], .monaco-editor, .xterm, .ide-search-panel')) return;
       const imgs = Array.from(e.clipboardData?.items || [])
         .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
         .map((it) => it.getAsFile())

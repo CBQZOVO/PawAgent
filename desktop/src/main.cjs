@@ -21,74 +21,104 @@ const ROOT = path.resolve(__dirname, '../..');
 const APP_ICON = path.join(__dirname, '../assets/Paw.png'); // Dock/窗口用 PNG；打包用 assets/Paw.icns
 const SERVER_PORT = Number(process.env.PAW_PORT || 8787);
 const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}`;
+const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return 'unknown'; } })();
 let serverProc = null;
+let serverStopping = null;
 let win = null;
 
 app.setName('Paw');
 
-function startServer() {
-  // 已在跑（比如用户手动起了浏览器版 server）就复用，不重复拉起
+/** 只认 Paw 自己的 health 响应；端口被别的进程占用时不能误判为“已有 server” */
+function probeHealth(timeoutMs = 1500) {
   return new Promise((resolve) => {
-    const probe = http.get(`${SERVER_URL}/api/health`, (res) => {
-      res.resume();
-      console.log('[desktop] 检测到已有 server，复用');
-      resolve(true);
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; resolve(ok); };
+    const req = http.get(`${SERVER_URL}/api/health`, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { if (body.length < 4096) body += d; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return finish(false);
+        try {
+          const d = JSON.parse(body);
+          // 复用已有 server 时必须版本一致，否则旧前端/新接口会静默错配
+          finish(d.ok === true && (!d.version || d.version === APP_VERSION));
+        } catch { finish(false); }
+      });
     });
-    probe.on('error', () => resolve(false));
-    probe.setTimeout(1500, () => { probe.destroy(); resolve(false); });
-  }).then((exists) => {
-    if (exists) return;
-    // 用编译后的纯 JS（server/dist/index.js），不依赖 tsx/esbuild 运行时转译。
-    // 打包时 server/dist 和 shared/dist 会一起打进去；开发时若没编译，回落到 tsx 跑源码。
-    const builtIndex = path.join(ROOT, 'server/dist/index.js');
-    const devTsxCli = path.join(ROOT, 'server/node_modules/tsx/dist/cli.mjs');
-    const useBuilt = fs.existsSync(builtIndex);
-    // 用随包携带的 node 二进制，不用 process.execPath（那是 Electron 本体，跑 .mjs 会被当 app 启动）；
-    // 开发时没这个内置 node，回落到 PATH 里的 node。Windows 的二进制叫 node.exe。
-    const bundledNode = path.join(ROOT, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
-    const nodeExe = fs.existsSync(bundledNode) ? bundledNode : 'node';
-    const serverArgs = useBuilt ? [builtIndex] : [devTsxCli, 'src/index.ts'];
-    // server 会自行读取 ~/.paw/gateway-config.json（优先于环境变量 GATEWAY_URL/GATEWAY_KEY）
-    serverProc = spawn(nodeExe, serverArgs, {
-      cwd: path.join(ROOT, 'server'),
-      env: { ...process.env, PORT: String(SERVER_PORT) },
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    // 从 Finder 双击启动时 process.stdout 管道不存在，直接 write 会 EPIPE 崩主进程。
-    // 用 console + try/catch 兜底，同时落日志文件方便排查。
-    const LOG = path.join(ROOT, 'server.log');
-    const log = (tag, d) => {
-      const line = `[${tag}] ${d}`;
-      try { process.stdout.write(line); } catch { /* 双击启动无 stdout，忽略 */ }
-      try { fs.appendFileSync(LOG, line); } catch { /* 只读包等情况忽略 */ }
-    };
-    serverProc.stdout.on('data', (d) => log('server', d));
-    serverProc.stderr.on('data', (d) => log('server-err', d));
-    serverProc.on('exit', (code) => {
-      console.log(`[desktop] server 退出 code=${code}`);
-      serverProc = null;
-    });
-    // 等 server 就绪（最多 20s）
-    return new Promise((resolve) => {
-      const t0 = Date.now();
-      const tick = () => {
-        const probe = http.get(`${SERVER_URL}/api/health`, (res) => { res.resume(); resolve(); });
-        probe.on('error', () => {
-          if (Date.now() - t0 > 20000) { console.error('[desktop] server 启动超时'); resolve(); }
-          else setTimeout(tick, 500);
-        });
-      };
-      tick();
-    });
+    req.on('error', () => finish(false));
+    req.setTimeout(timeoutMs, () => { req.destroy(); finish(false); });
   });
 }
 
-function killServer() {
-  if (serverProc && !serverProc.killed) {
-    serverProc.kill('SIGTERM');
-    serverProc = null;
+async function startServer() {
+  // 关窗后马上从 Dock 复活时，必须等旧 server 真正退出，否则会复用正在退出的进程
+  if (serverStopping) await serverStopping;
+  // 已在跑（比如用户手动起了浏览器版 server）就复用，不重复拉起
+  if (await probeHealth(1500)) {
+    console.log('[desktop] 检测到已有 server，复用');
+    return;
   }
+  // 用编译后的纯 JS（server/dist/index.js），不依赖 tsx/esbuild 运行时转译。
+  // 打包时 server/dist 和 shared/dist 会一起打进去；开发时若没编译，回落到 tsx 跑源码。
+  const builtIndex = path.join(ROOT, 'server/dist/index.js');
+  const devTsxCli = path.join(ROOT, 'server/node_modules/tsx/dist/cli.mjs');
+  const useBuilt = fs.existsSync(builtIndex);
+  // 用随包携带的 node 二进制，不用 process.execPath（那是 Electron 本体，跑 .mjs 会被当 app 启动）；
+  // 开发时没这个内置 node，回落到 PATH 里的 node。Windows 的二进制叫 node.exe。
+  const bundledNode = path.join(ROOT, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
+  const nodeExe = fs.existsSync(bundledNode) ? bundledNode : 'node';
+  const serverArgs = useBuilt ? [builtIndex] : [devTsxCli, 'src/index.ts'];
+  // server 会自行读取 ~/.paw/gateway-config.json（优先于环境变量 GATEWAY_URL/GATEWAY_KEY）
+  serverProc = spawn(nodeExe, serverArgs, {
+    cwd: path.join(ROOT, 'server'),
+    env: { ...process.env, PORT: String(SERVER_PORT) },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  // 从 Finder 双击启动时 process.stdout 管道不存在，直接 write 会 EPIPE 崩主进程。
+  // 用 console + try/catch 兜底，同时落日志文件方便排查。
+  const LOG = path.join(ROOT, 'server.log');
+  const log = (tag, d) => {
+    const line = `[${tag}] ${d}`;
+    try { process.stdout.write(line); } catch { /* 双击启动无 stdout，忽略 */ }
+    try { fs.appendFileSync(LOG, line); } catch { /* 只读包等情况忽略 */ }
+  };
+  serverProc.stdout.on('data', (d) => log('server', d));
+  serverProc.stderr.on('data', (d) => log('server-err', d));
+  serverProc.on('exit', (code) => {
+    console.log(`[desktop] server 退出 code=${code}`);
+    serverProc = null;
+  });
+  // 等 server 就绪（最多 20s）；每次探测都带超时，连接建立但不回包也不会挂死
+  const t0 = Date.now();
+  while (Date.now() - t0 < 20000) {
+    if (await probeHealth(1500)) return;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`server 启动超时或版本不匹配（期望 ${APP_VERSION}，端口 ${SERVER_PORT} 上可能是旧版本）`);
+}
+
+function killServer() {
+  if (serverStopping) return serverStopping;
+  const proc = serverProc;
+  if (!proc || proc.killed) { serverProc = null; return Promise.resolve(); }
+  serverStopping = new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(forceTimer);
+      serverStopping = null;
+      serverProc = null;
+      resolve();
+    };
+    proc.once('exit', finish);
+    const forceTimer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} finish(); }, 5000);
+    forceTimer.unref?.();
+    try { proc.kill('SIGTERM'); } catch { finish(); }
+  });
+  return serverStopping;
 }
 
 // 默认窗口大小：2560x1440。
@@ -130,6 +160,11 @@ function setupWindowShortcuts(target) {
       target.webContents.setZoomLevel(0);
       return;
     }
+    if (mod && (key === 'q' || key === 'Q')) {
+      event.preventDefault();
+      app.quit();
+      return;
+    }
     if (key === 'F12') {
       event.preventDefault();
       target.webContents.toggleDevTools();
@@ -168,7 +203,10 @@ async function createWindow() {
   // 用户看到的就是「拖进来一个文件，界面突然变成文件内容/白屏」。
   // 只允许留在自己的 server 页面，其它导航一律拦掉（2026-11-22 用户报的）。
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(SERVER_URL)) {
+    // 字符串前缀会被 http://127.0.0.1:8787@evil.com 之类绕过，必须比较 origin
+    let sameOrigin = false;
+    try { sameOrigin = new URL(url).origin === new URL(SERVER_URL).origin; } catch { /* 无效 URL */ }
+    if (!sameOrigin) {
       e.preventDefault();
       console.warn('[paw] 已阻止导航到', url);
     }
@@ -211,6 +249,9 @@ async function createWindow() {
 
 // ===== 原生能力 IPC（后续本地工具都加在这里）=====
 // 选文件夹：返回选中绝对路径，取消返回 null
+// 渲染进程在非 IDE 页面收到 Cmd/Ctrl+W 时用它关窗；IDE 页面的 Cmd+W 仍由 IdePanel 关标签
+ipcMain.handle('paw:closeWindow', async () => { win?.close(); });
+
 ipcMain.handle('paw:pickFolder', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: '选择 Paw 工作区目录',
@@ -323,14 +364,20 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   if (process.platform === 'win32') app.setAppUserModelId('com.paw.desktop');
   if (process.platform === 'darwin') app.dock.setIcon(APP_ICON);
-  await createWindow();
+  try { await createWindow(); }
+  catch (e) {
+    dialog.showErrorBox('Paw 启动失败', (e && e.message) ? e.message : String(e));
+    app.quit();
+  }
 });
 app.on('window-all-closed', () => {
   killServer();
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+  if (BrowserWindow.getAllWindows().length === 0) {
+    void createWindow().catch((e) => dialog.showErrorBox('Paw 启动失败', e.message || String(e)));
+  }
 });
 app.on('before-quit', killServer);
 process.on('exit', killServer);

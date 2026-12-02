@@ -15,11 +15,17 @@ export function inlineMediaSrc(content: string, mime: string) {
   return `data:${mime};base64,${content}`;
 }
 
-/** 追加附件（自动去重：同名+同大小视为同一个，避免重复粘贴重复添加） */
+/** 判重键：名字+大小只用于展示；本地路径/内容指纹用来区分两个同名同大小的不同文件 */
+function dedupeKey(a: Attachment) {
+  const c = a.content || '';
+  return `${a.name}|${a.size}|${a.localPath || ''}|${c.length}|${c.slice(0, 64)}|${c.slice(-64)}`;
+}
+
+/** 追加附件：只去掉真正重复（同路径或同内容）的，不同目录下的同名文件都应保留 */
 export function addAttachments(prev: Attachment[], incoming: Attachment[]): Attachment[] {
-  const seen = new Set(prev.map((a) => `${a.name}|${a.size}`));
+  const seen = new Set(prev.map(dedupeKey));
   const fresh = incoming.filter((a) => {
-    const k = `${a.name}|${a.size}`;
+    const k = dedupeKey(a);
     if (seen.has(k)) return false;
     seen.add(k);
     return true;

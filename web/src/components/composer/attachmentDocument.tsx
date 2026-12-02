@@ -52,9 +52,14 @@ export function attachmentNode({ name, size, kind, mime }: Attachment) {
   return schema.nodes.attachment.create({ name, size, kind, mime });
 }
 
-export function documentKeys(doc: Node) {
-  const keys = new Set<string>();
-  doc.forEach((n) => { if (n.type === schema.nodes.attachment) keys.add(attachmentKey(n.attrs.name, n.attrs.size)); });
+/** 同名同大小的附件可能有多个，必须按出现次数统计，否则删一个会影响全部 */
+export function documentKeys(doc: Node): Map<string, number> {
+  const keys = new Map<string, number>();
+  doc.forEach((n) => {
+    if (n.type !== schema.nodes.attachment) return;
+    const k = attachmentKey(n.attrs.name, n.attrs.size);
+    keys.set(k, (keys.get(k) || 0) + 1);
+  });
   return keys;
 }
 

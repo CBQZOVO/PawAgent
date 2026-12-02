@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames } from '../src/fs-api.js';
 import { templateForFile } from '../src/tools/file-templates.js';
 
 let pass = 0;
@@ -290,6 +290,24 @@ try {
     try {
       await symlink(outside, linkDir);
       assert.ok('error' in await createWorkspaceEntry(root, linkDir, 'pwned.txt', false));
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  await test('读写与预览接口拒绝软链逃出工作区', async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), 'paw-outside-read-'));
+    const secret = path.join(outside, 'secret.txt');
+    await writeFile(secret, 'outside-content');
+    const link = path.join(root, 'outside-link.txt');
+    const pngLink = path.join(root, 'outside.png');
+    try {
+      await symlink(secret, link);
+      await symlink(secret, pngLink);
+      assert.ok('error' in await readWorkspaceFile(root, './outside-link.txt'));
+      assert.ok('error' in await writeWorkspaceFile(root, './outside-link.txt', 'hacked'));
+      assert.ok('error' in await readWorkspaceImage(root, './outside.png'));
+      assert.equal(await readFile(secret, 'utf8'), 'outside-content');
     } finally {
       await rm(outside, { recursive: true, force: true });
     }

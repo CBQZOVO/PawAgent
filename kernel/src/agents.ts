@@ -29,17 +29,14 @@ function parseFrontmatter(text: string): { meta: Record<string, string>; body: s
   return { meta, body: m[2].trim() };
 }
 
-async function loadDir(dir: string): Promise<{ file: string; mtime: number; text: string }[]> {
+async function listDir(dir: string): Promise<{ file: string; mtime: number }[]> {
   let names: string[];
   try { names = (await readdir(dir)).filter((n) => n.endsWith('.md')); }
   catch { return []; }
-  const out = [];
+  const out: { file: string; mtime: number }[] = [];
   for (const n of names.sort()) {
     const file = path.join(dir, n);
-    try {
-      const s = await stat(file);
-      out.push({ file, mtime: s.mtimeMs, text: await readFile(file, 'utf-8') });
-    } catch { /* skip */ }
+    try { out.push({ file, mtime: (await stat(file)).mtimeMs }); } catch { /* skip */ }
   }
   return out;
 }
@@ -47,14 +44,18 @@ async function loadDir(dir: string): Promise<{ file: string; mtime: number; text
 /** 从有序目录列表加载子代理定义（同名后覆盖前） */
 export async function loadSubagentsFromDirs(dirs: string[]): Promise<SubagentDef[]> {
   const cacheBucket = dirs.join('\0');
-  const loaded = await Promise.all(dirs.map(loadDir));
-  const all = loaded.flat();
+  // 先只 stat 求指纹：命中缓存时完全不读正文，避免每个 turn 重复 readFile
+  const listed = await Promise.all(dirs.map(listDir));
+  const all = listed.flat();
   const key = all.map((f) => `${f.file}:${f.mtime}`).join('|');
   const hit = cache.get(cacheBucket);
   if (hit && hit.key === key) return hit.defs;
 
   const byName = new Map<string, SubagentDef>();
-  for (const f of all) {
+  const contents = await Promise.all(all.map(async (f) => ({
+    ...f, text: await readFile(f.file, 'utf-8').catch(() => ''),
+  })));
+  for (const f of contents) {
     const { meta, body } = parseFrontmatter(f.text);
     const name = meta.name || path.basename(f.file, '.md');
     const tools = (meta.tools || '').split(',').map((t) => t.trim())

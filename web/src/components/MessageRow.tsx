@@ -81,7 +81,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   /** 从此消息分叉：保留原会话，工作区回退到分叉点 */
   onFork?: () => void;
   /** ask_user 卡片提交：答复文本作为下一条用户消息发出去 */
-  onAnswerAsk?: (text: string) => void;
+  onAnswerAsk?: (text: string) => boolean | Promise<boolean> | void;
   /** 自定义部件的宿主能力（清单 + 桥接回调） */
   widgetHost?: WidgetHostApi;
   /** 本条助手消息关联的严格模式权限确认卡 */
@@ -386,7 +386,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
       {permissionAsks && permissionAsks.length > 0 && onDecidePermission && (
         <div className="perm-list">
           {permissionAsks.map((ask) => (
-            <PermissionCard key={ask.id} ask={ask} onDecide={onDecidePermission} onAllowGlobal={onAllowGlobal} />
+            <PermissionCard key={`${ask.id}-${ask.failedAt || 0}`} ask={ask} onDecide={onDecidePermission} onAllowGlobal={onAllowGlobal} />
           ))}
         </div>
       )}

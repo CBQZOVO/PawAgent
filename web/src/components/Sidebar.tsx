@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, ChevronDown, Clock, Compass,
@@ -75,7 +75,7 @@ function pickGroupUnread(
 
 /** 左侧栏：品牌 + 新会话 + 可定制菜单 + 会话列表 + 搜索引擎切换 */
 const RECENT_PREVIEW_COUNT = 5;
-export default function Sidebar({
+function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
   onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
@@ -626,3 +626,24 @@ export default function Sidebar({
     </aside>
   );
 }
+
+/**
+ * 流式期间 sessions 数组每帧都是新引用，但侧栏只关心会话元数据。
+ * 用自定义比较跳过正文变化引起的整栏重渲染（正文在 MessageRow 里单独更新）。
+ */
+export default memo(Sidebar, (a, b) =>
+  a.activeId === b.activeId && a.page === b.page && a.toolsTab === b.toolsTab
+  && a.provider === b.provider && a.hasKey === b.hasKey && a.hasKimiKey === b.hasKimiKey
+  && a.providerMenu === b.providerMenu && a.gatewayBaseUrl === b.gatewayBaseUrl
+  && a.collapsed === b.collapsed && a.ideMode === b.ideMode
+  && a.activePluginPageKey === b.activePluginPageKey
+  && a.runningIds === b.runningIds && a.unreadFinished === b.unreadFinished
+  && a.pluginPages === b.pluginPages
+  && a.sessions.length === b.sessions.length
+  && a.sessions.every((s, i) => {
+    const t = b.sessions[i];
+    return s.id === t.id && s.title === t.title && s.workspace === t.workspace
+      && s.source === t.source && s.messages.length === t.messages.length
+      && s.permission?.mode === t.permission?.mode
+      && Math.floor(s.updatedAt / 1000) === Math.floor(t.updatedAt / 1000);
+  }));

@@ -43,6 +43,8 @@ function applyEditorTheme(t: EditorTheme) {
 
 interface SearchHit { file: string; line: number; text: string }
 type SearchMode = 'content' | 'files';
+/** 右键/键盘打开菜单都需要的最小事件形状 */
+type CtxTrigger = { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void };
 
 /** 模块级自增 token：面板切换/重挂时也不会与 TerminalPanel 已处理的 token 撞车 */
 let nextTermReqToken = 0;
@@ -138,7 +140,7 @@ interface TreeNodeProps {
   reloadTick: number;
   onOpen: (path: string) => void;
   /** 右键：把条目抛给面板统一弹菜单（文件/文件夹都能引用到对话） */
-  onContext: (e: React.MouseEvent, entry: FsEntry) => void;
+  onContext: (e: CtxTrigger, entry: FsEntry) => void;
   pending?: { parent: string; dir: boolean } | null;
   renaming?: string | null;
   onCommitCreate?: (parent: string, name: string, dir: boolean) => Promise<boolean>;
@@ -256,6 +258,13 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
           style={{ paddingLeft: 8 + depth * 14 }}
           onClick={() => void toggle()}
           onContextMenu={(e) => onContext(e, contextEntry)}
+          onKeyDown={(e) => {
+            if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+            e.preventDefault();
+            const r = e.currentTarget.getBoundingClientRect();
+            onContext({ clientX: r.right - 8, clientY: r.bottom,
+              preventDefault() {}, stopPropagation() {} }, contextEntry);
+          }}
           title={folded ? listedRoot : entry.path}
         >
           {rowIcons}
@@ -509,8 +518,11 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     if (activePath && affected(activePath)) {
       const fallback = remaining[remaining.length - 1]?.path ?? null;
       setActivePath(fallback);
-      if (fallback) void getFsFile(root, fallback).then(setFile);
-      else setFile(null);
+      if (fallback) {
+        // 与 openFile / renameEntry 一样用序号守卫，避免旧响应覆盖后来打开的文件
+        const seq = ++openFileSeqRef.current;
+        void getFsFile(root, fallback).then((f) => { if (seq === openFileSeqRef.current) setFile(f); });
+      } else setFile(null);
     }
     await loadTree();
   }, [root, tabs, activePath, loadTree]);
@@ -577,7 +589,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     }
     setSearchHits(hits);
     setSearchFiles(files);
-    setSearchNote(notes.join(' ') || `${(mode === 'files' ? files : hits).length} 条结果`);
+    const count = `${(mode === 'files' ? files : hits).length} 条结果`;
+    setSearchNote(notes.length ? `${notes.join(' ')} · ${count}` : count);
   }, [root]);
 
   useEffect(() => {
@@ -656,7 +669,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     ];
   }, [root]);
 
-  const onTreeContext = useCallback((e: React.MouseEvent, entry: FsEntry) => {
+  const onTreeContext = useCallback((e: CtxTrigger, entry: FsEntry) => {
     e.preventDefault();
     e.stopPropagation();
     setCtx({
@@ -760,6 +773,9 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   const chordTimerRef = useRef<number | null>(null);
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
+    // 弹窗打开时不让 IDE 快捷键在背后关标签 / 切终端
+    if (document.querySelector('.modal-backdrop, .trace-backdrop')) return;
+    if (searchOpen && e.key === 'Escape') { e.preventDefault(); setSearchOpen(false); return; }
     const target = e.target as HTMLElement | null;
     if (target?.closest('.xterm')) return;
     const inMonaco = !!target?.closest('.monaco-editor');
@@ -780,7 +796,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     }
     if (e.code === 'KeyW' && !e.altKey && !e.shiftKey && activePath) { e.preventDefault(); closeTab(activePath); return; }
     if (e.code === 'KeyW' && !e.altKey && e.shiftKey && activePath) { e.preventDefault(); closeOtherTabs(activePath); return; }
-    if (e.code === 'KeyF' && !e.altKey && !workspaceMissing && (e.shiftKey || !inMonaco)) {
+    if (e.code === 'KeyF' && !e.altKey && !workspaceMissing && (e.shiftKey || !inMonaco || searchOpen)) {
       e.preventDefault(); setSearchOpen((v) => !v); return;
     }
     if (e.code === 'Backquote' && !e.altKey && !e.shiftKey) { e.preventDefault(); toggleTerm(); return; }
@@ -799,7 +815,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   }, []);
 
   /** 标签页右键菜单：添加到 Paw 对话 / 关闭 / 复制路径 / 在文件管理器中显示 */
-  const onTabContext = (e: React.MouseEvent, tab: IdeTab) => {
+  const onTabContext = (e: CtxTrigger, tab: IdeTab) => {
     e.preventDefault();
     e.stopPropagation();
     setTabs((prev) => prev.some((t) => t.path === tab.path) ? prev : [...prev, tab]);
@@ -994,7 +1010,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
                     onClick={() => { void openFile(h.file, h.line); setSearchOpen(false); }}>
                     <span className="ide-search-file">{relOf(h.file)}</span>
                     <span className="ide-search-line">:{h.line}</span>
-                    <span className="ide-search-text">{h.text}</span>
+                    <span className="ide-search-text" title={h.text}>{h.text}</span>
                   </button>
                 ))}
             </div>
@@ -1003,7 +1019,16 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         <div className="ide-tabs">
           {tabs.map((t) => (
             <div key={t.path} className={'ide-tab' + (t.path === activePath ? ' active' : '') + (changedPaths.has(t.path) || dirtyPaths.has(t.path) ? ' changed' : '')}
+              role="tab" tabIndex={0} aria-selected={t.path === activePath}
               onClick={() => void openFile(t.path)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openFile(t.path); return; }
+                if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+                e.preventDefault();
+                const r = e.currentTarget.getBoundingClientRect();
+                onTabContext({ clientX: r.right - 8, clientY: r.bottom,
+                  preventDefault() {}, stopPropagation() {} }, t);
+              }}
               onContextMenu={(e) => onTabContext(e, t)} title={t.path}>
               <FileCode2 size={12} style={{ color: fileHue(extOf(t.name)) }} />
               <span>{t.name}</span>
@@ -1071,9 +1096,9 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
               <SquareTerminal size={13} /> 终端
             </button>
           </Tips>
-          <Tips label={editorTheme === 'light' ? '切到 Farris Dark' : '切到 Farris Light'}>
+          <Tips label={editorTheme === 'light' ? '切到 GitHub Dark' : '切到 GitHub Light'}>
             <button className="ide-theme-btn" onClick={() => setEditorTheme((t) => (t === 'light' ? 'dark' : 'light'))}>
-              {editorTheme === 'light' ? 'Farris Light' : 'Farris Dark'}
+              {editorTheme === 'light' ? 'GitHub Light' : 'GitHub Dark'}
             </button>
           </Tips>
         </div>

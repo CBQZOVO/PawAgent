@@ -29,6 +29,13 @@ if [ ! -x "$PAW_NODE" ]; then
   echo "✗ 内置 node 不存在：${PAW_NODE}（用 PAW_NODE=/path/to/node 指定）" >&2
   exit 1
 fi
+# server 硬依赖 node:sqlite（>=22.5）与 import.meta.dirname（>=20.11），版本不对打包后必然白屏
+NODE_MAJOR="$("$PAW_NODE" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+NODE_MINOR="$("$PAW_NODE" -p 'process.versions.node.split(".")[1]' 2>/dev/null || echo 0)"
+if [ "$NODE_MAJOR" -lt 22 ] || { [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -lt 13 ]; }; then
+  echo "✗ 内置 node 版本过低：$("$PAW_NODE" --version 2>/dev/null || echo unknown)（node:sqlite 免 flag 需 >=22.13，推荐 v24；用 PAW_NODE 指定）" >&2
+  exit 1
+fi
 
 STAGE="/tmp/paw-stage"
 DEPLOY="/tmp/paw-deploy-server"
@@ -152,9 +159,16 @@ PAW_HOME="$HOME/.paw"
 mkdir -p "$PAW_HOME"
 OLD_APP_SERVER="$DEST/Contents/Resources/app/server"
 if [ -d "$OLD_APP_SERVER" ]; then
-  [ -f "$PAW_HOME/paw.db" ] || cp "$OLD_APP_SERVER/data/paw.db" "$PAW_HOME/paw.db" 2>/dev/null || true
+  # 空/损坏的目标文件不能算“已有数据”：上次启动中断可能留下 0 字节 db，
+  # 若就此跳过迁移，后面的 rm -rf 会永久删掉旧包里的真实会话。
+  db_size=0
+  [ -f "$PAW_HOME/paw.db" ] && db_size=$(stat -f%z "$PAW_HOME/paw.db" 2>/dev/null || echo 0)
+  if [ "$db_size" -lt 64 ]; then
+    [ -f "$PAW_HOME/paw.db" ] && mv "$PAW_HOME/paw.db" "$PAW_HOME/paw.db.invalid-$(date +%s)" 2>/dev/null || true
+    cp "$OLD_APP_SERVER/data/paw.db" "$PAW_HOME/paw.db" 2>/dev/null || true
+  fi
   for f in workspace-config.json search-config.json; do
-    [ -f "$PAW_HOME/$f" ] || cp "$OLD_APP_SERVER/$f" "$PAW_HOME/$f" 2>/dev/null || true
+    [ -s "$PAW_HOME/$f" ] || cp "$OLD_APP_SERVER/$f" "$PAW_HOME/$f" 2>/dev/null || true
   done
   log "已把旧版用户数据搬到 $PAW_HOME"
 fi

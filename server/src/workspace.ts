@@ -1,11 +1,11 @@
 // 工作区：选中一个目录后，Paw 自动读它的指令文件（AGENTS.md/CLAUDE.md/README.md/.codebuddy/…）
 // 注入到 user-context；read_file/run_command 的相对路径基于工作区。
 // 配置存 ~/.paw/workspace-config.json（照 web-search 的模式，简单可靠）。
-import { open, readFile, unlink, writeFile, readdir, rename, stat } from 'node:fs/promises';
+import { open, readFile, unlink, writeFile, readdir, rename, stat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { LEGACY_DIRS, dataFile } from './paths.js';
+import { LEGACY_DIRS, DATA_DIR, dataFile } from './paths.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // 工作区列表也放 ~/.paw：重装 app 不该让用户重新加一遍目录
@@ -246,12 +246,24 @@ export async function listWorkspaceCandidates(): Promise<string[]> {
   return [...out].slice(0, 60);
 }
 
-/** 解析工具路径：绝对路径原样；相对路径基于本次运行固定的工作区。
- *  root 未传=兼容旧调用读当前工作区；null=无工作区，基于 server 启动目录。 */
-export async function resolveToolPath(p: string, root?: string | null): Promise<string> {
-  if (path.isAbsolute(p)) return p;
+/**
+ * 解析工具路径：一律限制在当前工作区内（realpath 防软链逃逸）。
+ * 唯一例外是裁剪全文目录（Agent 用 read_file 续读剪掉的输出）。
+ * root 未传=兼容旧调用读当前工作区；null=无工作区，基于 server 启动目录。
+ */
+export async function resolveToolPath(p: string, root?: string | null, opts?: { allowOutside?: boolean }): Promise<string> {
   const base = root === undefined ? await getWorkspaceRoot() : root;
-  // 没有工作区时落到主目录：path.resolve 会基于 process.cwd()，
-  // 打包后那是 app 自己的安装目录，相对路径会解析到 Electron 内部去。
-  return path.join(base || os.homedir(), p);
+  const abs = path.isAbsolute(p) ? path.resolve(p) : path.join(base || os.homedir(), p);
+  if (!base || opts?.allowOutside) return abs; // 无工作区的旧调用保持兼容
+  const realRoot = await realpath(base).catch(() => path.resolve(base));
+  const realAbs = await realpath(abs).catch(() => null);
+  const inside = (parent: string, child: string) => {
+    const rel = path.relative(parent, child);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  if (realAbs && inside(realRoot, realAbs)) return abs;
+  if (!realAbs && inside(path.resolve(base), abs)) return abs;
+  const truncatedDir = path.join(DATA_DIR, 'truncated');
+  if (abs === truncatedDir || inside(truncatedDir, abs)) return abs;
+  throw new Error(`路径越界：工具只能访问当前工作区内的文件（${p}）`);
 }

@@ -38,7 +38,7 @@ function splitOptionText(s: string): { title: string; desc?: string } {
 export default function AskCard({ questions, answer, onSubmit }: {
   questions: AskQuestion[];
   answer?: string;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string) => boolean | Promise<boolean> | void;
 }) {
   const [picked, setPicked] = useState<Record<number, string[]>>({});
   const [free, setFree] = useState<Record<number, string>>({});
@@ -90,10 +90,12 @@ export default function AskCard({ questions, answer, onSubmit }: {
     });
   };
 
-  const submit = (skip = false) => {
+  const submit = async (skip = false) => {
     if (sent) return;
     setSent(true);
-    onSubmit(skip ? SKIP_TEXT : (buildAnswer() || SKIP_TEXT));
+    // 上层在极短的生成窗口里可能拒绝提交；失败时解锁按钮，不能让用户卡死
+    const ok = await onSubmit(skip ? SKIP_TEXT : (buildAnswer() || SKIP_TEXT));
+    if (ok === false) setSent(false);
   };
 
   return (

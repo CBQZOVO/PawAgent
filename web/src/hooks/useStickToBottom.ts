@@ -45,10 +45,17 @@ export function useStickToBottom<T extends HTMLElement>(dep: unknown) {
   }, [pin]);
 
   // 卸载时取消挂起的帧
-  useEffect(() => () => { if (raf.current) cancelAnimationFrame(raf.current); }, []);
+  useEffect(() => () => {
+    if (raf.current) cancelAnimationFrame(raf.current);
+    if (smoothTimerRef.current) clearTimeout(smoothTimerRef.current);
+  }, []);
 
   /** 用户/程序滚动：按距底距离判定，不区分 scroll 来源（简单且不会互相打架） */
+  const smoothingRef = useRef(false);
+  const smoothTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onScroll = useCallback(() => {
+    // 平滑滚动动画中的 scroll 事件不代表用户主动上翻，忽略跟随判定
+    if (smoothingRef.current) return;
     const el = ref.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
@@ -61,6 +68,9 @@ export function useStickToBottom<T extends HTMLElement>(dep: unknown) {
     const el = ref.current;
     stick.current = true;
     setAway(false);
+    smoothingRef.current = true;
+    if (smoothTimerRef.current) clearTimeout(smoothTimerRef.current);
+    smoothTimerRef.current = setTimeout(() => { smoothingRef.current = false; smoothTimerRef.current = null; }, 600);
     el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, []);
 

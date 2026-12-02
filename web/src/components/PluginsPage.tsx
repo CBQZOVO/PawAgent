@@ -29,16 +29,17 @@ export default function PluginsPage() {
   const [search, setSearch] = useState('');
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState('');
   const [configError, setConfigError] = useState('');
   const [saveNotice, setSaveNotice] = useState('');
 
   const load = (reload = false) => {
-    setLoading(true);
+    setLoading(true); setLoadError('');
     (reload ? reloadPlugins() : getPlugins())
       .then(setInv)
-      .catch(() => setInv({ pluginsDir: '', builtin: [], external: [], disabled: [], skipped: [], failed: [] }))
+      .catch(() => { setLoadError('加载插件列表失败，请检查服务后重试'); setInv({ pluginsDir: '', builtin: [], external: [], disabled: [], skipped: [], failed: [] }); })
       .finally(() => setLoading(false));
   };
 
@@ -170,6 +171,8 @@ export default function PluginsPage() {
         </span>
       </header>
       <div className="manage-body">
+        {loadError && <div className="mcp-detail-error" style={{ marginBottom: 12 }}>{loadError} <button className="mcp-refresh" onClick={() => load(true)}>重试</button></div>}
+        {configError && !activeItem && <div className="mcp-detail-error" style={{ marginBottom: 12 }}>{configError}</div>}
         <div className="mcp-toolbar">
           <div className="mcp-tabs">
             {([

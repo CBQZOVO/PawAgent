@@ -31,7 +31,9 @@ export default function MessageEditor({ text, attachments, onCancel, onSubmit }:
       const result = await readFiles(list);
       if (result.error) setError(result.error);
       else {
-        const unique = addAttachments([], result.attachments).filter((a) => !files.some((f) => f.name === a.name && f.size === a.size));
+        // 与公共判重规则一致（同名同大小但内容/路径不同也要保留）
+        const merged = addAttachments(files, result.attachments);
+        const unique = merged.slice(files.length);
         if (files.length + unique.length > MAX_ATTACHMENTS || result.attachments.length > MAX_ATTACHMENTS) {
           setError(`每条消息最多可添加 ${MAX_ATTACHMENTS} 个附件`);
         } else {

@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import {
   canSeeImages, messageText, normalizeMessage,
   type BtwRequest, type ChatRequest, type PermissionDecision, type ScheduledTask,
@@ -146,9 +147,43 @@ configureTools(cfg); // 生图工具走网关
 startScheduler(cfg); // 定时任务的分钟级轮询
 void initMcp(); // 连接 MCP server（异步，不阻塞启动）
 
+const SERVER_VERSION = (() => {
+  try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string; }
+  catch { return 'unknown'; }
+})();
 const app = new Hono();
 
-app.get('/api/health', (c) => c.json({ ok: true, model: cfg.model, configured: !!cfg.apiKey }));
+// 本机服务没有账号体系，唯一信任边界是“只有本机页面能调它”。
+// 浏览器对 text/plain 的简单请求不会预检，Hono 的 c.req.json() 又不校验 Content-Type，
+// 因此必须显式校验 Host / Origin 与 JSON Content-Type，挡住跨站 no-cors 写请求。
+const LOCAL_PORT = process.env.PORT || '8787';
+// Vite 开发服务器（5173）通过 /api 反代过来，Host/Origin 仍是它自己，必须显式信任
+const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const LOCAL_ORIGINS = new Set([
+  `http://127.0.0.1:${LOCAL_PORT}`, `http://localhost:${LOCAL_PORT}`,
+  'http://127.0.0.1:5173', 'http://localhost:5173',
+]);
+app.use('*', async (c, next) => {
+  // 端口可以是测试/开发时随机分配的，只校验主机名；跨站防护主要靠 Origin
+  const host = (c.req.header('host') || '').toLowerCase();
+  const hostname = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
+  if (host && !LOCAL_HOSTNAMES.has(hostname)) return c.json({ error: '非法 Host' }, 403);
+  const origin = (c.req.header('origin') || '').replace(/\/$/, '').toLowerCase();
+  if (origin && !LOCAL_ORIGINS.has(origin)) return c.json({ error: '非法 Origin' }, 403);
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
+    // Hono 包装后的 Request.body 对无 body 的 DELETE 也可能非空，不能拿它判断
+    const hasBody = Number(c.req.header('content-length') || 0) > 0 || !!c.req.header('transfer-encoding');
+    const ct = (c.req.header('content-type') || '').toLowerCase();
+    // 连接代理与插件私有路由是“透传任意内容”，自身已按目标校验，不能强制 JSON
+    const passthrough = c.req.path.startsWith('/api/plugin-api/') || c.req.path.includes('/proxy/');
+    if (hasBody && !ct.startsWith('application/json') && !passthrough) {
+      return c.json({ error: 'Content-Type 必须是 application/json' }, 415);
+    }
+  }
+  await next();
+});
+
+app.get('/api/health', (c) => c.json({ ok: true, version: SERVER_VERSION, model: cfg.model, configured: !!cfg.apiKey }));
 
 // 调试日志：UI 事件落盘 /tmp/paw-ui-debug.log（排查 chip/拖拽问题临时加，2026-11-22）
 app.post('/api/debug-log', async (c) => {
@@ -337,14 +372,14 @@ app.post('/api/fs/stat', async (c) => {
   const baseRoot = (typeof body.root === 'string' && body.root.trim()) ? body.root.trim() : await getWorkspaceRoot();
   const items: Record<string, { exists: boolean; size?: number; isDir?: boolean; absPath?: string }> = {};
   await Promise.all(rawPaths.map(async (p) => {
-    if (!path.isAbsolute(p) && !baseRoot) {
-      items[p] = { exists: false };
-      return;
-    }
-    const abs = path.isAbsolute(p) ? p : path.resolve(baseRoot!, p);
+    if (!baseRoot) { items[p] = { exists: false }; return; }
+    const abs = path.resolve(baseRoot, p);
+    // 与 /api/fs/* 其它接口一致：只探测工作区内路径，不回显绝对路径
+    const rel = path.relative(path.resolve(baseRoot), abs);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) { items[p] = { exists: false }; return; }
     try {
       const st = await stat(abs);
-      items[p] = { exists: true, size: st.size, isDir: st.isDirectory(), absPath: abs };
+      items[p] = { exists: true, size: st.size, isDir: st.isDirectory() };
     } catch {
       items[p] = { exists: false };
     }
@@ -1396,6 +1431,14 @@ app.post('/api/chat', (c) => {
       },
     });
 
+    // 同一会话的插话队列只属于一次运行：并发运行时插话会投给错误的一轮，
+    // 且先结束的运行会把仍在运行的队列清掉。这里显式拒绝第二个并发请求。
+    if (body.sessionId && activeSteerQueues.has(body.sessionId)) {
+      await stream.writeSSE({ data: JSON.stringify({
+        type: 'error', message: '该会话已有正在运行的请求，请等当前回答结束后再发',
+      }) }).catch(() => {});
+      return;
+    }
     const steerQ: SteerEntry[] = [];
     if (body.sessionId) activeSteerQueues.set(body.sessionId, steerQ);
     // 等待审批期间每 25 秒发注释心跳，防止中间层或客户端超时断开

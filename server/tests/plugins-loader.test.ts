@@ -150,8 +150,17 @@ try {
   const dv = dockerPlugin.tools?.find((t) => t.schema.name === 'docker_validate');
   const kv = k8sPlugin.tools?.find((t) => t.schema.name === 'k8s_validate');
   assert.ok(dv && kv);
-  assert.match(await dv.execute({ file: 'Dockerfile' }, 'dv1', devopsCtx) as string, /第一条有效指令必须是 FROM/);
+  assert.match(await dv.execute({ file: 'Dockerfile' }, 'dv1', devopsCtx) as string, /第一条非 ARG 有效指令必须是 FROM/);
   assert.match(await kv.execute({ file: 'bad.yaml' }, 'kv1', devopsCtx) as string, /缺少 apiVersion/);
+  // 合法边界：FROM 前允许 ARG；Secret 可以用 stringData 代替 data/spec
+  await writeFile(path.join(root, 'Dockerfile'), 'ARG VERSION=latest\nFROM alpine:$VERSION\n');
+  await writeFile(path.join(root, 'secret.yaml'), 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: demo\nstringData:\n  key: value\n');
+  assert.match(await dv.execute({ file: 'Dockerfile' }, 'dv2', devopsCtx) as string, /校验通过/);
+  assert.match(await kv.execute({ file: 'secret.yaml' }, 'kv2', devopsCtx) as string, /校验通过/);
+  // command 必须真正被消费，不能把 args 当命令执行
+  const containerManage = dockerPlugin.tools?.find((t) => t.schema.name === 'docker_container_manage');
+  assert.ok(containerManage);
+  await assert.rejects(() => containerManage.execute({ action: 'exec', target: 'web', args: ['-la'] }, 'dm1', devopsCtx), /缺少 命令/);
 
   const { evaluateToolPermissionVerdict } = await import('../src/agent/permission.js');
   for (const name of ['docker_compose_manage', 'docker_system_prune', 'k8s_apply', 'k8s_delete']) {

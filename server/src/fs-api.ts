@@ -41,6 +41,23 @@ function insideRoot(root: string, p: string): string | null {
   return abs;
 }
 
+/**
+ * 词法校验 + 真实路径校验：read/write/preview 都会跟随软链，
+ * 必须保证软链指向的真实文件也仍在工作区内（断链按不存在处理）。
+ */
+async function insideRootReal(root: string, p: string): Promise<string | null> {
+  const abs = insideRoot(root, p);
+  if (!abs) return null;
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const st = await lstat(abs).catch(() => null);
+  if (st) {
+    const real = await realpath(abs).catch(() => null);
+    return real && insideRoot(realRoot, real) ? real : null;
+  }
+  const parent = await realpath(path.dirname(abs)).catch(() => null);
+  return parent && insideRoot(realRoot, parent) ? abs : null;
+}
+
 /** 只在工作区内的 Java 源码根以下折叠包目录，工作区根及源根本身（.../src/main/java）不折叠 */
 function isJavaPackageDir(root: string, dir: string): boolean {
   const rel = path.relative(path.resolve(root), path.resolve(dir)).replace(/\\/g, '/');
@@ -65,9 +82,10 @@ async function collapseJavaPackage(root: string, dir: string, items: Dirent[]) {
     if (visible.length !== 1 || !visible[0].isDirectory() || !isPackageSegment(visible[0].name)) break;
     const seg = visible[0].name;
     const next = path.join(listedDir, seg);
-    if (!insideRoot(root, next)) break;
+    const realNext = await insideRootReal(root, next);
+    if (!realNext) break;
     let nextItems: Dirent[];
-    try { nextItems = await readdir(next, { withFileTypes: true }); }
+    try { nextItems = await readdir(realNext, { withFileTypes: true }); }
     catch { break; }
     listedDir = next;
     parts.push(seg);
@@ -85,10 +103,12 @@ async function collapseJavaPackage(root: string, dir: string, items: Dirent[]) {
  * 用户输入几个字母就能定位到任意深处的模块。
  */
 export async function listTree(root: string, sub: string, filter?: string): Promise<TreeResult | { error: string }> {
+  // readdir 会跟随软链：用真实路径读盘，但保留词法路径作为展示/Java 折叠的基准
   const dir = insideRoot(root, sub || '.');
-  if (!dir) return { error: '路径越界' };
+  const realDir = await insideRootReal(root, sub || '.');
+  if (!dir || !realDir) return { error: '路径越界' };
   let items;
-  try { items = await readdir(dir, { withFileTypes: true }); }
+  try { items = await readdir(realDir, { withFileTypes: true }); }
   catch (e) { return { error: (e as Error).message }; }
   const collapsed = await collapseJavaPackage(root, dir, items);
   const visible = collapsed.items.filter((i) => !SKIP.has(i.name));
@@ -111,7 +131,7 @@ export async function listTree(root: string, sub: string, filter?: string): Prom
 
 export async function readWorkspaceFile(root: string, file: string): Promise<
   { path: string; content: string; lines: number; truncated: boolean; binary?: boolean; size: number; notice?: string } | { error: string }> {
-  const abs = insideRoot(root, file);
+  const abs = await insideRootReal(root, file);
   if (!abs) return { error: '路径越界' };
   let s;
   try { s = await stat(abs); } catch { return { error: '文件不存在' }; }
@@ -146,7 +166,8 @@ export async function readWorkspaceFile(root: string, file: string): Promise<
   const all = text.split('\n');
   const truncated = oversize || all.length > MAX_LINES;
   const content = all.length > MAX_LINES ? all.slice(0, MAX_LINES).join('\n') : text;
-  const shown = content.split('\n').length;
+  // 不再对 content 做第二次 split：8MB/20 万行时那是又一次几十 MB 的临时分配
+  const shown = Math.min(all.length, MAX_LINES);
   const notice = oversize
     ? `文件 ${(s.size / 1024 / 1024).toFixed(1)}MB，已预览前 ${shown} 行（读满 ${MAX_FILE_BYTES / 1024 / 1024}MB 上限）。完整内容用 Agent 的 read_file 分段读。`
     : all.length > MAX_LINES
@@ -172,7 +193,7 @@ export function isRawPreviewable(file: string): boolean {
 
 /** IDE 编辑器手动保存：同样限制在工作区内，只写文本，拒绝二进制/目录 */
 export async function writeWorkspaceFile(root: string, file: string, content: string): Promise<{ ok: true; size: number } | { error: string }> {
-  const abs = insideRoot(root, file);
+  const abs = await insideRootReal(root, file);
   if (!abs) return { error: '路径越界' };
   let s;
   try { s = await stat(abs); } catch { return { error: '文件不存在' }; }
@@ -324,11 +345,13 @@ export async function readPreviewAsset(root: string, file: string): Promise<
   if (!abs) return { error: '路径越界' };
   const mime = PREVIEW_MIME[path.extname(abs).slice(1).toLowerCase()];
   if (!mime) return { error: '不支持的预览资源类型' };
+  const real = await insideRootReal(root, file);
+  if (!real) return { error: '路径越界' };
   let s;
-  try { s = await stat(abs); } catch { return { error: '文件不存在' }; }
+  try { s = await stat(real); } catch { return { error: '文件不存在' }; }
   if (!s.isFile()) return { error: '不是文件' };
   if (s.size > MAX_PREVIEW_BYTES) return { error: '资源超过 32MB' };
-  try { return { mime, data: await readFile(abs) }; } catch { return { error: '读取失败' }; }
+  try { return { mime, data: await readFile(real) }; } catch { return { error: '读取失败' }; }
 }
 
 /**
@@ -341,9 +364,11 @@ export async function readWorkspaceImage(root: string, file: string): Promise<
   if (!abs) return { error: '路径越界' };
   const mime = RAW_MIME[path.extname(abs).slice(1).toLowerCase()];
   if (!mime) return { error: '不是支持预览的格式' };
+  const real = await insideRootReal(root, file);
+  if (!real) return { error: '路径越界' };
   let s;
-  try { s = await stat(abs); } catch { return { error: '文件不存在' }; }
+  try { s = await stat(real); } catch { return { error: '文件不存在' }; }
   if (!s.isFile()) return { error: '不是文件' };
   if (s.size > MAX_RAW_BYTES) return { error: '文件超过 64MB，浏览器无法预览' };
-  try { return { mime, data: await readFile(abs) }; } catch { return { error: '读取失败' }; }
+  try { return { mime, data: await readFile(real) }; } catch { return { error: '读取失败' }; }
 }

@@ -52,7 +52,8 @@ const FORCE_ASK_TOOLS = new Set([
 /** 这些工具无法静态判定副作用或属于高风险操作，服务端强过滤，不能进入全局白名单 */
 const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
 /** 这些工具不能通过 allow_session 常驻放行，确认卡上只给单次允许/拒绝 */
-const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', ...FORCE_ASK_TOOLS]);
+// call_api 的 method/path/connection 无法静态判定副作用，不能“本会话始终允许”
+const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
 
 export function sanitizeGlobalAllow(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];

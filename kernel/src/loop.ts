@@ -150,6 +150,16 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   let lastSig = '';
   let repeatCount = 0;
   const recentCallCounts = new Map<string, number>();
+  /** 读密集探查会话里签名会一直不同，限制上限避免无界增长（只影响提醒启发式，不影响正确性） */
+  const noteCall = (p: { sig: string }) => {
+    const c = (recentCallCounts.get(p.sig) || 0) + 1;
+    recentCallCounts.set(p.sig, c);
+    if (recentCallCounts.size > 500) {
+      const oldest = recentCallCounts.keys().next().value;
+      if (oldest !== undefined) recentCallCounts.delete(oldest);
+    }
+    return c;
+  };
   let errorRounds = 0;
   let lastTodos: TodoItem[] = [];
   let todoNudged = false;
@@ -316,6 +326,19 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       for (const askCall of askCalls) {
         const questions = tools.normalizeAskQuestions(askCall.args.questions);
         if (questions.length) {
+          // ask_user 会终止本轮，同批的其他工具调用不能静默消失：
+          // 给每一次调用补可见的 tool_start/tool_done，并明确说明未执行。
+          for (const p of parsed) {
+            if (p.bad || results.has(p.call.id)) continue;
+            const isAsk = p.call.id === askCall.call.id;
+            const output = isAsk
+              ? '提问已发出，等待用户回答'
+              : '本轮同时调用了 ask_user，该工具未执行；用户回答后请重新发起。';
+            results.set(p.call.id, { tool_call_id: p.call.id, content: output, isError: !isAsk });
+            yield { type: 'tool_start', id: p.call.id, name: p.call.name,
+              summary: summarize(p.call.name, p.args, typeof p.args.summary === 'string' ? p.args.summary : undefined) };
+            yield { type: 'tool_done', id: p.call.id, name: p.call.name, ok: isAsk, output };
+          }
           yield { type: 'ask', questions };
           return;
         }
@@ -336,14 +359,13 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       : '';
     if (!roundReminder) {
       for (const p of activeCalls) {
-        const c = (recentCallCounts.get(p.sig) || 0) + 1;
-        recentCallCounts.set(p.sig, c);
+        const c = noteCall(p);
         if (!roundReminder && (c === 4 || c === 6 || c === 9)) {
           roundReminder = repeatReminder(p.call.name, c);
         }
       }
     } else {
-      for (const p of activeCalls) recentCallCounts.set(p.sig, (recentCallCounts.get(p.sig) || 0) + 1);
+      for (const p of activeCalls) noteCall(p);
     }
 
     const runnableCalls = parsed.filter((p) => !results.has(p.call.id));
