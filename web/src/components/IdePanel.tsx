@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, Fi
 import { deleteFsFile, getFsFile, getFsTree, type FsEntry, type FsFile } from '../api/client';
 import { revealItemLabel, revealPath } from '../lib/desktop';
 import { extOf, fileHue } from '../lib/highlight';
-import { isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
+import { isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
 import MarkdownPreview from './MarkdownPreview';
 import ContextMenu, { type CtxItem } from './ContextMenu';
@@ -178,7 +178,7 @@ const CODE_MIN = 340;
  * IDE 面板：左文件树 + 右代码查看器（标签页/行号/语法着色）。
  * Agent 改过的文件打变更点；正在看的文件被改时自动重载。
  */
-export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, onToggleChat, onAddRef }: {
+export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, onToggleChat, onAddRef, onPreviewHtml }: {
   root: string;
   changedPaths: Set<string>;   // 本会话 Agent 写/改/删过的文件绝对路径
   reloadTick: number;          // 每次工具写文件后 +1，触发当前标签重载
@@ -186,6 +186,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   onToggleChat: () => void;
   /** 把文件 / 文件夹 / 代码片段作为引用塞进对话框（右键菜单用） */
   onAddRef: (a: import('@paw/shared').Attachment) => void;
+  /** 打开 .html 时自动在内置浏览器预览（走本地 HTTP，相对资源才解析得了） */
+  onPreviewHtml?: (path: string) => void;
 }) {
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [treeErr, setTreeErr] = useState('');
@@ -354,6 +356,12 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadTick]);
+
+  /** 打开 HTML 文件 → 内置浏览器自动预览；Agent 改完文件再推一次刷新 */
+  useEffect(() => {
+    if (activePath && isHtmlPreviewable(extOf(activePath))) onPreviewHtml?.(activePath);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePath, reloadTick, onPreviewHtml]);
 
   const closeTab = (path: string) => {
     setTabs((prev) => {

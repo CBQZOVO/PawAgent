@@ -2,7 +2,7 @@
 // get_terminal_output 轮询输出，kill_job 终止。对标 Qoder Bash 后台 + dsh job_*。
 // 解决痛点：pnpm dev / 长测试以前 30s 超时被杀，Agent 没法跑长任务。
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ToolSchema } from '@paw/shared';
@@ -61,6 +61,46 @@ function findCondaBase(): string | null {
   return null;
 }
 
+/** 版本号倒序，v24.18.0 排在 v24.5.0、v20.19.4 前面。 */
+function nodeVersionDesc(a: string, b: string): number {
+  const parts = (v: string) => v.replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parts(a);
+  const pb = parts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pb[i] || 0) - (pa[i] || 0);
+    if (diff) return diff;
+  }
+  return b.localeCompare(a);
+}
+
+/**
+ * nvm 的 Node 不在 GUI App 继承的 PATH 里，非登录 shell 又不会读 ~/.zshrc。
+ * 优先按 ~/.nvm/alias/default 选版本（如 24 → v24.x 最新），没配就取已安装的最高版本。
+ */
+function findNvmNodeBin(): string | null {
+  const nvmDir = process.env.NVM_DIR || path.join(homedir(), '.nvm');
+  const versionsDir = path.join(nvmDir, 'versions', 'node');
+  let versions: string[];
+  try {
+    versions = readdirSync(versionsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && existsSync(path.join(versionsDir, e.name, 'bin', 'node')))
+      .map((e) => e.name)
+      .sort(nodeVersionDesc);
+  } catch { return null; }
+  if (!versions.length) return null;
+
+  let alias = '';
+  try { alias = readFileSync(path.join(nvmDir, 'alias', 'default'), 'utf-8').trim().replace(/^v/, ''); }
+  catch { /* 没设 default，取最高版本 */ }
+  const wanted = /^\d+(?:\.|$)/.test(alias)
+    ? versions.find((v) => {
+        const ver = v.replace(/^v/, '');
+        return ver === alias || ver.startsWith(`${alias}.`);
+      })
+    : undefined;
+  return path.join(versionsDir, wanted || versions[0], 'bin');
+}
+
 export function buildShellEnv(): NodeJS.ProcessEnv {
   const isWin = process.platform === 'win32';
   const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
@@ -69,9 +109,10 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
   const seen = new Set(isWin ? parts.map((p) => p.toLowerCase()) : parts);
   const hasDir = (d: string) => seen.has(isWin ? d.toLowerCase() : d);
 
+  const nvmNodeBin = isWin ? null : findNvmNodeBin();
   const extraDirs = isWin
     ? [path.join(homedir(), '.local', 'bin'), path.join(homedir(), '.cargo', 'bin')]
-    : EXTRA_PATH_DIRS;
+    : [...(nvmNodeBin ? [nvmNodeBin] : []), ...EXTRA_PATH_DIRS];
   const missing = extraDirs.filter((d) => !hasDir(d) && existsSync(d));
   if (!missing.length && parts.some((d) => /conda|anaconda|miniconda|miniforge/i.test(d))) return process.env;
 

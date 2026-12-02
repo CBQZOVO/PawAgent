@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import { FS_TOOL_SCHEMAS, executeFsTool } from '../tools/fs.js';
 import { EDIT_TOOL_SCHEMAS, executeEditTool } from '../tools/edit.js';
@@ -6,7 +7,18 @@ import { ANALYZE_CODE_IMPACT_SCHEMA, executeAnalyzeCodeImpact } from '../tools/d
 import { JAVA_DECOMPILE_SCHEMA, executeJavaDecompile } from '../tools/java-decompile.js';
 import { resolveToolPath } from '../workspace.js';
 import { recordFileChange } from '../snapshots.js';
+import { getStaticHtmlServer } from '../static-html-server.js';
 import type { ServerToolExecCtx } from './types.js';
+
+/** 写出 HTML 后主动在内置浏览器预览（WorkBuddy 同款：产出即打开，key 相同只刷新同一标签） */
+function emitHtmlPreview(abs: string | null, ctx: ServerToolExecCtx): void {
+  if (!abs) return;
+  const ext = path.extname(abs).toLowerCase();
+  if (ext !== '.html' && ext !== '.htm') return;
+  const url = getStaticHtmlServer()?.buildUrl(abs);
+  if (!url) return;
+  ctx.emit({ type: 'open_browser', url, key: `preview:${abs}`, title: path.basename(abs) });
+}
 
 export const READ_FILE_SCHEMA: ToolSchema = {
   name: 'read_file',
@@ -83,6 +95,7 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
           const after = await readFile(abs, 'utf-8').catch(() => null);
           await recordFileChange(ctx.sessionId, abs, before, after);
         }
+        if (schema.name === 'write_file' || schema.name === 'edit_file') emitHtmlPreview(abs, ctx);
         return content;
       },
     })),

@@ -7,6 +7,7 @@
 ## [Unreleased]
 
 ### Added
+- **server/web**: 本地 HTML 按 WorkBuddy 模式预览：独立回环端口的静态服务（目录 token + realpath 防逃逸），主服务预览路由 302 过去；写出 `.html` 即自动在内置浏览器打开，产物卡片也可手动点「预览」，相对 CSS/JS/图片按目录解析（Web 与桌面端共用）
 - **server**: 新增只读 `java_decompile` 工具：内置 CFR 做源码级反编译（`.class` 与 jar 内指定类），`mode=bytecode` 可切 JDK javap；支持列 jar 条目与输出分页
 - **server**: `code-explorer` 子代理补上写文件能力（`write_file` / `edit_file` / `delete_file`），并接入 `java_decompile`
 

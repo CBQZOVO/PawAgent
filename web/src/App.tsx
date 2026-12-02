@@ -25,6 +25,7 @@ import PluginPageView from './components/PluginPageView';
 import AgentFilePanel, { collectPreviewFiles, type PreviewFile } from './components/AgentFilePanel';
 import type { TaskRunWithName } from './api/client';
 import IdePanel from './components/IdePanel';
+import { buildHtmlPreviewUrl } from './lib/file-preview';
 import WorkspacePicker from './components/WorkspacePicker';
 import ConfirmDialog from './components/ConfirmDialog';
 import type { PawMode } from './components/ModeMenu';
@@ -365,6 +366,20 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setFilePanelOpen(false);
     setWidgetPanel(null);
   }, []);
+
+  /** IDE 打开 HTML：走本地 HTTP 静态地址，相对路径的 CSS/JS/图片才能按目录解析 */
+  const previewHtmlFile = useCallback((file: string) => {
+    const dir = file.replace(/[\\/][^\\/]*$/, '');
+    if (!dir) return; // 内联附件没有真实路径，没法按目录解析相对资源
+    const inIde = !!ideRoot && (file.startsWith(ideRoot + '/') || file.startsWith(ideRoot + '\\'));
+    const root = inIde ? ideRoot! : dir; // 产物文件可能不在会话工作区里，退回它自己的目录
+    openBrowserUrl(
+      buildHtmlPreviewUrl(root, file, ideReloadTick),
+      `preview:${root}:${file}`,
+      undefined,
+      file.split(/[\\/]/).pop() || 'HTML 预览',
+    );
+  }, [ideRoot, ideReloadTick, openBrowserUrl]);
 
   // 一条捕获拦截覆盖所有外链（回答正文 / 搜索结果 / 工具卡片 / Markdown 预览）：
   // 维护单独的 a 组件只覆盖其中一部分，漏掉的链接仍会尝试导航或被系统浏览器打开。
@@ -1714,6 +1729,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           ideRoot
             ? <IdePanel root={ideRoot} changedPaths={changedFiles} reloadTick={ideReloadTick}
                 chatHidden={chatHidden} onToggleChat={toggleChat}
+                onPreviewHtml={previewHtmlFile}
                 onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
             : <div className="ide-no-ws">
                 <p>IDE 模式需要先选一个工作区</p>
@@ -2007,7 +2023,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             <div className="col-resizer agent-panel-resizer" title="拖动调整预览宽度（双击还原各占一半）" {...panelResizeHalf} />
             <AgentFilePanel files={previewFiles} root={active?.workspace || ideRoot || ''}
               editorTheme={localStorage.getItem('paw-editor-theme') === 'dark' ? 'dark' : 'light'}
-              previewRequest={previewRequest} width={panelW}
+              previewRequest={previewRequest} width={panelW} onPreviewHtml={previewHtmlFile}
               onClosePanel={() => { setFilePanelOpen(false); setPreviewRequest(null); }} />
           </>
         )}

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight, Copy, Download, ExternalLink, FileText, FileX, Folder, RefreshCw, X } from 'lucide-react';
+import { Check, ChevronRight, Copy, Download, ExternalLink, Eye, FileText, FileX, Folder, RefreshCw, X } from 'lucide-react';
 import { messageTools, type Attachment, type ViewMessage } from '@paw/shared';
 import { downloadOfficeEngine, getFsFile, getFsTree, getOfficeDownloadProgress, getOfficePreview, OfficeError, type FsEntry, type FsFile, type OfficeDownloadProgress } from '../api/client';
 import { inlineMediaSrc } from '../lib/attachments';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 import { extractMessageDeliverables } from '../lib/deliverables';
-import { extOf, fileBadgeStyle, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
+import { extOf, fileBadgeStyle, isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import ConfirmDialog from './ConfirmDialog';
 import ContextMenu, { type CtxItem } from './ContextMenu';
 import MarkdownPreview from './MarkdownPreview';
@@ -369,11 +369,13 @@ export function collectPreviewFiles(messages: ViewMessage[]): PreviewFile[] {
   return [...map.values()];
 }
 
-export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, previewRequest, width, onClosePanel }: {
+export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, previewRequest, width, onClosePanel, onPreviewHtml }: {
   files: PreviewFile[];
   root: string;
   editorTheme: 'light' | 'dark';
   onAddToChat?: (name: string, start: number | null, end: number | null) => void;
+  /** HTML 产物点「预览」时在内置浏览器打开 */
+  onPreviewHtml?: (path: string) => void;
   /** 外部指定要预览的文件：附件卡片传 attachment，工具卡片的文件名传 path；id 变化触发打开 */
   previewRequest?: { id: number; attachment?: Attachment; path?: string } | null;
   /** 面板宽度（由 App 的可拖拽分隔线控制） */
@@ -536,7 +538,8 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
             onReload={() => setLoadTick((v) => v + 1)}
             onCache={(d) => setDiskCache((prev) => ({ ...prev, [active.key]: d }))}
             onAddToChat={onAddToChat}
-            onOpenPath={openPath} />
+            onOpenPath={openPath}
+            onPreviewHtml={onPreviewHtml} />
         </div>
       )}
       {tabMenu && <ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenuItems} onClose={() => setTabMenu(null)} />}
@@ -545,7 +548,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
 }
 
 /** 单个文件预览：工作区文件从磁盘读，内联附件直接用 content */
-function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCache, onAddToChat, onOpenPath }: {
+function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCache, onAddToChat, onOpenPath, onPreviewHtml }: {
   file: PreviewFile;
   root: string;
   editorTheme: 'light' | 'dark';
@@ -555,6 +558,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   onCache: (d: FsFile) => void;
   onAddToChat?: (name: string, start: number | null, end: number | null) => void;
   onOpenPath: (p: string, dir?: boolean) => void;
+  onPreviewHtml?: (path: string) => void;
 }) {
   const ext = extOf(file.name);
   const raw = isRawPreviewable(ext);
@@ -588,6 +592,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   const isPdf = /\.pdf$/i.test(file.name);
   // 与 IdePanel 的 isMarkdown 保持一致：mdx 也走 MarkdownPreview，不落到 Monaco 纯源码
   const isMd = /^(md|markdown|mdx)$/i.test(ext);
+  const isHtml = isHtmlPreviewable(ext) && !!file.path;
 
   const src = useMemo(() => {
     if (file.inline?.content && (isImage || isPdf)) {
@@ -602,6 +607,9 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   const toolbar = (
     <div className="afp-preview-bar">
       <span className="afp-preview-name">{file.name}</span>
+      {isHtml && onPreviewHtml && <button onClick={() => onPreviewHtml(file.path!)} title="在内置浏览器预览">
+        <Eye size={12} /><span>预览</span>
+      </button>}
       {isMd && <button onClick={() => void exportMarkdownPdf(file.name)} title="导出 PDF"><Download size={12} /><span>PDF</span></button>}
       {file.source === 'tool' && <button onClick={onReload} title="重新读取磁盘"><RefreshCw size={12} className={loading ? 'spin' : ''} /></button>}
     </div>

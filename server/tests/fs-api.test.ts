@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, deleteWorkspaceFile } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, deleteWorkspaceFile } from '../src/fs-api.js';
 
 let pass = 0;
 let total = 0;
@@ -148,6 +148,19 @@ try {
     assert.ok(!('error' in ok));
     if ('error' in ok) return;
     assert.equal(ok.mime, 'image/png');
+  });
+
+  await test('HTML 预览资源：CSS/JS 能读，越界与非资源类型拒绝', async () => {
+    await writeFile(path.join(root, 'demo.html'), '<link rel="stylesheet" href="./a.css">');
+    await writeFile(path.join(root, 'a.css'), 'body{color:red}');
+    const html = await readPreviewAsset(root, './demo.html');
+    assert.ok(!('error' in html), JSON.stringify(html));
+    if (!('error' in html)) assert.match(html.mime, /^text\/html/);
+    const css = await readPreviewAsset(root, './a.css');
+    assert.ok(!('error' in css));
+    if (!('error' in css)) assert.equal(css.data.toString(), 'body{color:red}');
+    assert.ok('error' in await readPreviewAsset(root, '../../../etc/passwd'));
+    assert.ok('error' in await readPreviewAsset(root, './secret.bin'));
   });
 
   await test('删除文件：移入废纸篓并拒绝工作区外路径', async () => {

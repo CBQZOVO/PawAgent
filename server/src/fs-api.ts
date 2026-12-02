@@ -149,6 +149,33 @@ export async function deleteWorkspaceFile(root: string, file: string): Promise<{
 }
 
 /**
+ * HTML 预览静态资源：相对路径的 CSS/JS/图片/字体都从这里取。
+ * 路径仍限制在工作区内；独立 MIME 表避免把工作区任意文件当脚本/HTML 执行。
+ */
+const PREVIEW_MIME: Record<string, string> = {
+  ...RAW_MIME,
+  html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8',
+  css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
+  json: 'application/json; charset=utf-8', map: 'application/json; charset=utf-8',
+  xml: 'application/xml; charset=utf-8', txt: 'text/plain; charset=utf-8',
+  woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', eot: 'application/vnd.ms-fontobject',
+};
+const MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
+
+export async function readPreviewAsset(root: string, file: string): Promise<
+  { mime: string; data: Buffer } | { error: string }> {
+  const abs = insideRoot(root, file);
+  if (!abs) return { error: '路径越界' };
+  const mime = PREVIEW_MIME[path.extname(abs).slice(1).toLowerCase()];
+  if (!mime) return { error: '不支持的预览资源类型' };
+  let s;
+  try { s = await stat(abs); } catch { return { error: '文件不存在' }; }
+  if (!s.isFile()) return { error: '不是文件' };
+  if (s.size > MAX_PREVIEW_BYTES) return { error: '资源超过 32MB' };
+  try { return { mime, data: await readFile(abs) }; } catch { return { error: '读取失败' }; }
+}
+
+/**
  * 工作区内二进制只读接口：Markdown 里的图片 + IDE 里点开的图片/PDF 都走这里。
  * 返回原始字节 + 正确 MIME，浏览器自己渲染；路径仍限制在工作区内。
  */

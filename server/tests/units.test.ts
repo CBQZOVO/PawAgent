@@ -301,10 +301,36 @@ await atest('未知子代理名：报错并列出可用清单', async () => {
 
 // ---------- 高效工具集：编辑/后台/抓取/记忆/待办/git ----------
 import { mkdtemp, readFile as fsRead, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { htmlToText } from '../src/tools/web-fetch.js';
+import { buildShellEnv } from '../src/tools/background.js';
+
+test('buildShellEnv：非登录 PATH 下按 nvm alias/default 补入 Node 目录', () => {
+  const fakeNvm = mkdtempSync(path.join(tmpdir(), 'paw-nvm-'));
+  const oldPath = process.env.PATH;
+  const oldNvmDir = process.env.NVM_DIR;
+  try {
+    for (const v of ['v20.19.4', 'v24.18.0']) {
+      const bin = path.join(fakeNvm, 'versions', 'node', v, 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'node'), '');
+    }
+    mkdirSync(path.join(fakeNvm, 'alias'), { recursive: true });
+    writeFileSync(path.join(fakeNvm, 'alias', 'default'), '20\n');
+    process.env.NVM_DIR = fakeNvm;
+    process.env.PATH = '/usr/bin:/bin';
+
+    const paths = String(buildShellEnv().PATH).split(path.delimiter);
+    assert.ok(paths.includes(path.join(fakeNvm, 'versions', 'node', 'v20.19.4', 'bin')), '应按 alias/default 选 v20');
+    assert.ok(!paths.includes(path.join(fakeNvm, 'versions', 'node', 'v24.18.0', 'bin')), '不该混入更高的 v24');
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    if (oldNvmDir === undefined) delete process.env.NVM_DIR; else process.env.NVM_DIR = oldNvmDir;
+    rmSync(fakeNvm, { recursive: true, force: true });
+  }
+});
 
 const tmp = await mkdtemp(path.join(tmpdir(), 'paw-tools-'));
 

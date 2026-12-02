@@ -60,7 +60,8 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, writeWorkspaceFile, deleteWorkspaceFile } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile } from './fs-api.js';
+import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
 import { describeImage } from './vision.js';
@@ -271,6 +272,27 @@ app.get('/api/fs/raw', async (c) => {
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
   });
+});
+// HTML 预览入口：校验路径后 302 到独立端口的静态服务。
+// 独立端口是关键——页面脚本与 Paw 的 /api 不同源，拿不到会话和文件写入能力。
+app.get('/api/fs/preview/*', async (c) => {
+  const prefix = '/api/fs/preview/';
+  const rawPath = c.req.path.startsWith(prefix) ? c.req.path.slice(prefix.length) : '';
+  const slash = rawPath.indexOf('/');
+  if (slash <= 0) return c.text('缺少工作区', 400);
+  let root: string;
+  try { root = Buffer.from(rawPath.slice(0, slash), 'base64url').toString('utf8'); }
+  catch { return c.text('无效工作区', 400); }
+  if (!root) return c.text('无效工作区', 400);
+  const rel = rawPath.slice(slash + 1).split('/').map((seg) => {
+    try { return decodeURIComponent(seg); } catch { return seg; }
+  }).join('/');
+  const r = await readPreviewAsset(root, rel);
+  if ('error' in r) return c.text(r.error, 400);
+  const server = getStaticHtmlServer();
+  const url = server?.buildUrl(path.resolve(root, rel));
+  if (!url) return c.text('静态预览服务未启动', 503);
+  return c.redirect(url, 302);
 });
 // 批量查询本机产物文件是否存在与大小（用于消息底部产物卡片展示真实字节数并过滤无效路径）
 app.post('/api/fs/stat', async (c) => {
@@ -1588,11 +1610,16 @@ app.get('*', async (c) => {
   } catch { return c.text('前端未构建，先运行 pnpm build', 500); }
 });
 
-// 退出时杀掉后台命令 job，不留孤儿进程
-process.on('SIGTERM', () => { killAllJobs(); process.exit(0); });
-process.on('SIGINT', () => { killAllJobs(); process.exit(0); });
+// 退出时杀掉后台命令 job 与静态预览服务，不留孤儿端口
+const shutdown = () => {
+  killAllJobs();
+  void Promise.resolve(getStaticHtmlServer()?.close()).finally(() => process.exit(0));
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 
 await loadExternalPlugins();
+await startStaticHtmlServer();
 const port = Number(process.env.PORT || 8787);
 // 默认只监听回环地址：本服务能读文件、跑命令，不该默认暴露到局域网；确需远程访问设 PAW_HOST
 const host = process.env.PAW_HOST || '127.0.0.1';

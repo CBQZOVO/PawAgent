@@ -10,6 +10,32 @@ export function isRawPreviewable(ext: string): boolean {
   return RAW_PREVIEW_EXT.has(ext.toLowerCase());
 }
 
+/** HTML：在内置浏览器里预览（不是浏览器原生的图片/PDF 预览） */
+const HTML_PREVIEW_EXT = new Set(['html', 'htm']);
+export function isHtmlPreviewable(ext: string): boolean {
+  return HTML_PREVIEW_EXT.has(ext.toLowerCase());
+}
+
+/** 工作区绝对路径编码成 URL 段：base64url 不含 / 和 ?，能稳定放在路径里 */
+function encodeWorkspaceRoot(root: string): string {
+  const bytes = encodeURIComponent(root).replace(/%([0-9A-F]{2})/g, (_, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)));
+  return btoa(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * HTML 预览 URL：走本地 HTTP 静态路由而不是 srcDoc。
+ * 只有真实 URL 才能让 ./style.css、img/a.png 这类相对路径按文件所在目录解析。
+ * tick 变更时追加参数，让内置浏览器刷新同一文件的新内容。
+ */
+export function buildHtmlPreviewUrl(root: string, file: string, tick = 0): string {
+  const rel = file.startsWith(root + '/') || file.startsWith(root + '\\') ? file.slice(root.length + 1) : file;
+  const relPath = rel.split(/[\\/]/).map(encodeURIComponent).join('/');
+  const origin = typeof window === 'undefined' ? 'http://127.0.0.1:8787' : window.location.origin;
+  const url = `${origin}/api/fs/preview/${encodeWorkspaceRoot(root)}/${relPath}`;
+  return tick > 0 ? `${url}${url.includes('?') ? '&' : '?'}_paw=${tick}` : url;
+}
+
 /**
  * 文件类型徽章：CodeBuddy 那种彩色小方块 + 类型缩写，用在 tab / 文件列表。
  * 配色取 Material Icon Theme 的经典色，一眼能认出语言。
