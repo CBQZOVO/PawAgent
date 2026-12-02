@@ -1,4 +1,4 @@
-import { isValidElement, memo, useEffect, useId, useRef, useState } from 'react';
+import { isValidElement, memo, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Components } from 'react-markdown';
 import { Check, Code2, Copy, Eye, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
@@ -118,7 +118,16 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
   const [zoom, setZoom] = useState(1);
   const [expanded, setExpanded] = useState(false);
   const [modalZoom, setModalZoom] = useState(1);
+  const [modalPan, setModalPan] = useState({ x: 0, y: 0 });
   const [copied, setCopied] = useState(false);
+  const lightboxBodyRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; panX: number; panY: number } | null>(null);
+
+  const resetModalView = () => {
+    dragRef.current = null;
+    setModalZoom(1);
+    setModalPan({ x: 0, y: 0 });
+  };
 
   // 离屏图表暂不触发渲染，滚到距视口 300px 内再开始
   useEffect(() => {
@@ -199,6 +208,57 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [expanded]);
 
+  // 图表区域滚轮缩放；用原生非 passive 监听，避免 React onWheel 无法阻止页面滚动
+  useEffect(() => {
+    if (!expanded) return;
+    const el = lightboxBodyRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      setModalZoom((z) => clampZoom(z + (e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [expanded]);
+
+  // 回到 100% 时清掉拖动偏移，避免图表停在视野外
+  useEffect(() => {
+    if (modalZoom === 1) {
+      setModalPan((pan) => (pan.x || pan.y ? { x: 0, y: 0 } : pan));
+    }
+  }, [modalZoom]);
+
+  const onLightboxPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (modalZoom <= 1 || e.button !== 0) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      panX: modalPan.x,
+      panY: modalPan.y,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onLightboxPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    setModalPan({
+      x: drag.panX + e.clientX - drag.startX,
+      y: drag.panY + e.clientY - drag.startY,
+    });
+  };
+
+  const onLightboxPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
   const copySource = () => {
     void navigator.clipboard?.writeText(code).then(() => {
       setCopied(true);
@@ -250,7 +310,7 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
                 className="mermaid-tool-btn"
                 title="全屏查看"
                 aria-label="全屏查看图表"
-                onClick={() => { setModalZoom(1); setExpanded(true); }}
+                onClick={() => { resetModalView(); setExpanded(true); }}
               >
                 <Maximize2 size={13} />
               </button>
@@ -321,7 +381,7 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
                   type="button"
                   className="mermaid-tool-btn mermaid-zoom-val"
                   title="重置缩放"
-                  onClick={() => setModalZoom(1)}
+                  onClick={resetModalView}
                 >
                   {Math.round(modalZoom * 100)}%
                 </button>
@@ -339,7 +399,7 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
                     type="button"
                     className="mermaid-tool-btn"
                     title="还原 100%"
-                    onClick={() => setModalZoom(1)}
+                    onClick={resetModalView}
                   >
                     <RotateCcw size={13} />
                   </button>
@@ -356,10 +416,18 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
                 </button>
               </div>
             </div>
-            <div className="mermaid-lightbox-body">
+            <div
+              ref={lightboxBodyRef}
+              className={'mermaid-lightbox-body' + (modalZoom > 1 ? ' is-pannable' : '')}
+              onPointerDown={onLightboxPointerDown}
+              onPointerMove={onLightboxPointerMove}
+              onPointerUp={onLightboxPointerEnd}
+              onPointerCancel={onLightboxPointerEnd}
+              onLostPointerCapture={onLightboxPointerEnd}
+            >
               <div
-                className="mermaid-stage"
-                style={modalZoom !== 1 ? { width: `${Math.round(modalZoom * 100)}%` } : undefined}
+                className="mermaid-stage mermaid-lightbox-stage"
+                style={{ transform: `translate(${modalPan.x}px, ${modalPan.y}px) scale(${modalZoom})` }}
                 dangerouslySetInnerHTML={{ __html: svg }}
               />
             </div>

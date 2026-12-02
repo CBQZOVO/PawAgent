@@ -639,6 +639,10 @@ button { font-family: inherit; cursor: pointer; }
   flex: 1; overflow: auto; padding: 28px 24px; text-align: center;
   background: radial-gradient(circle at 1px 1px, rgb(148 163 184 / 16%) 1px, transparent 0) 0 0 / 18px 18px #fff;
 }
+/* 放大后可以按住空白处拖动；100% 及以下保持原生滚动，方便查看超高图 */
+.mermaid-lightbox-body.is-pannable { overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
+.mermaid-lightbox-body.is-pannable:active { cursor: grabbing; }
+.mermaid-lightbox-stage { transform-origin: center center; }
 /* LaTeX 公式（KaTeX）：字号跟正文走；独立公式块超宽时横向滚动，不撑破气泡或预览区 */
 .answer .katex, .msg-handoff-body .katex, .md-preview .katex { font-size: 1.05em; }
 .answer .katex-display, .msg-handoff-body .katex-display, .md-preview .katex-display { margin: 12px 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; text-align: center; }
