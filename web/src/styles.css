@@ -1630,10 +1630,11 @@ button { font-family: inherit; cursor: pointer; }
 /* 子代理卡片 */
 /* 运行中的转圈：底色统一由 .tool-dot 实心蓝出，这里只加粗白色图标 */
 .tool-dot.running svg { stroke-width: 2.6; }
+.subagent-card .tool-head { padding: 8px 11px; }
 .subagent-card .tool-name { color: var(--brand); background: var(--brand-soft); }
-.subagent-meta { font-size: 11px; color: var(--text-secondary); margin-left: auto; }
-.subagent-body { padding: 6px 12px 10px; display: flex; flex-direction: column; gap: 4px; }
-.subagent-step { display: flex; align-items: baseline; gap: 7px; font-size: 12px; color: var(--text-regular); }
+.subagent-meta { font-size: 11px; color: var(--text-secondary); margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.subagent-body { padding: 8px 11px 10px; display: flex; flex-direction: column; gap: 5px; }
+.subagent-step { display: flex; align-items: baseline; gap: 7px; font-size: 12px; color: var(--text-regular); padding: 1px 0; }
 .subagent-step code { font-family: var(--font-mono); font-size: 11px; color: var(--brand); background: var(--brand-soft); border-radius: 4px; padding: 1px 6px; flex: 0 0 auto; }
 .subagent-step span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .subagent-step-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-placeholder); flex: 0 0 auto; align-self: center; }
@@ -1641,8 +1642,32 @@ button { font-family: inherit; cursor: pointer; }
 .subagent-step-dot.fail { background: var(--danger); }
 .subagent-step.error { color: var(--danger); }
 .subagent-running { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--brand); padding: 3px 0; }
-.subagent-output { max-height: 260px; }
-.subagent-open-session { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 11.5px; color: var(--text-regular); cursor: pointer; margin-top: 4px; }
+/* 结论是模型生成的 Markdown，单独做成浅色软面板，不再像一坨纯文本工具日志 */
+.subagent-summary-label { font-size: 10.5px; font-weight: 650; letter-spacing: .04em; color: var(--text-placeholder); margin-top: 4px; }
+.subagent-card .subagent-output {
+  max-height: 260px; overflow: auto; margin-top: 2px;
+  padding: 11px 13px; border: 1px solid var(--line-light); border-radius: 9px;
+  background: linear-gradient(180deg, #f8fafc 0, #fff 36px);
+  box-shadow: inset 3px 0 0 var(--brand-soft);
+}
+.subagent-markdown { font-family: inherit; white-space: normal; font-size: 12.5px; line-height: 1.65; color: var(--text-regular); }
+.subagent-markdown > :first-child { margin-top: 0; }
+.subagent-markdown > :last-child { margin-bottom: 0; }
+.subagent-markdown h1, .subagent-markdown h2, .subagent-markdown h3, .subagent-markdown h4 {
+  margin: 12px 0 6px; font-size: 12.5px; font-weight: 650; color: var(--ink);
+  display: flex; align-items: center; gap: 6px;
+}
+.subagent-markdown h1::before, .subagent-markdown h2::before, .subagent-markdown h3::before {
+  content: ''; width: 3px; height: 12px; border-radius: 3px; background: var(--brand); flex: 0 0 auto;
+}
+.subagent-markdown p { margin: 6px 0; }
+.subagent-markdown ol, .subagent-markdown ul { margin: 6px 0 8px; padding-left: 19px; }
+.subagent-markdown li { margin: 3px 0; }
+.subagent-markdown strong { color: var(--ink); font-weight: 650; }
+.subagent-markdown code { font-family: var(--font-mono); font-size: 11.5px; color: var(--brand); background: var(--brand-soft); border-radius: 4px; padding: 1px 4px; }
+.subagent-markdown pre { margin: 7px 0; padding: 8px 10px; border: 1px solid var(--line-light); border-radius: 7px; background: #fbfcfe; overflow: auto; }
+.subagent-markdown a { color: var(--brand); }
+.subagent-open-session { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 5px 10px; font: inherit; font-size: 11.5px; color: var(--text-regular); cursor: pointer; margin-top: 2px; transition: color .15s, border-color .15s, background .15s; }
 .subagent-open-session:hover { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
 
 /* ===== macOS 桌面版：侧栏到顶，红绿灯内嵌（WorkBuddy 同款 hiddenInset）===== */

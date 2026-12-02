@@ -60,6 +60,8 @@ const servers: ConnectedServer[] = [];
 const serverViews = new Map<string, McpServerView>();
 // 每个 MCP 服务名对应的连接代际号：每次重连/删除都会递增，旧连接异步返回后发现代际号过期就直接关闭丢弃，防止竞态覆盖
 const connectGeneration = new Map<string, number>();
+// 同一服务的并发失效只需重连一次，避免多条工具调用各自触发连接风暴
+const reconnecting = new Map<string, Promise<void>>();
 const prefix = (server: string, tool: string) => `${server}__${tool}`; // 命名空间，避免重名
 const MCP_CONNECT_TIMEOUT_MS = 20_000; // 单个服务建立连接与拉取工具列表的超时上限，防止死进程拖挂服务
 
@@ -465,6 +467,26 @@ export function isMcpToolReadOnly(name: string): boolean {
 const MCP_CALL_TIMEOUT_MS = 60_000;
 const MAX_MCP_OUTPUT_CHARS = 100_000;
 
+/** 识别“服务端 session 已失效”：不同 MCP server 的文案不一致，统一在这里兜底 */
+export function isMcpSessionStaleError(error: unknown): boolean {
+  const e = error as { message?: string; code?: number } | null;
+  const msg = e?.message || '';
+  return /未知或已过期的 MCP 会话|-32000|session.*(expired|not found|unknown|invalid)/i.test(msg)
+    || e?.code === 404;
+}
+
+/** 同一服务的并发失效共用一次重连；失败也释放等待方，由调用方返回原始错误 */
+function reconnectMcpOnce(serverName: string): Promise<void> {
+  let pending = reconnecting.get(serverName);
+  if (!pending) {
+    pending = reconnectMcpServer(serverName)
+      .then(() => undefined)
+      .finally(() => { reconnecting.delete(serverName); });
+    reconnecting.set(serverName, pending);
+  }
+  return pending;
+}
+
 /** 执行一个 MCP 工具；name 带 server__ 前缀，找不到返回 null（交给内置工具处理） */
 export async function executeMcpTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult | null> {
   const sep = name.indexOf('__');
@@ -473,10 +495,33 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
   const server = servers.find((s) => s.name === serverName);
   const tool = server?.tools.get(name);
   if (!server || !tool) return null;
-  const timeoutSig = AbortSignal.timeout(MCP_CALL_TIMEOUT_MS);
-  const combined = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
+
+  const call = async (client: Client, originalName: string) => {
+    const timeoutSig = AbortSignal.timeout(MCP_CALL_TIMEOUT_MS);
+    const combined = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
+    try {
+      return await client.callTool({ name: originalName, arguments: args }, undefined, { signal: combined });
+    } catch (e) {
+      if (timeoutSig.aborted && !signal?.aborted) {
+        throw new Error(`MCP 工具响应超时（${MCP_CALL_TIMEOUT_MS / 1000}s）`);
+      }
+      throw e;
+    }
+  };
+
   try {
-    const r = await server.client.callTool({ name: tool.originalName, arguments: args }, undefined, { signal: combined });
+    let r: Awaited<ReturnType<Client['callTool']>>;
+    try {
+      r = await call(server.client, tool.originalName);
+    } catch (e) {
+      if (!isMcpSessionStaleError(e)) throw e;
+      // Streamable HTTP 的 session id 由 SDK 缓存：服务端过期后必须换新连接，否则后续调用会一直复用坏 id
+      await reconnectMcpOnce(serverName);
+      const fresh = servers.find((s) => s.name === serverName);
+      const freshTool = fresh?.tools.get(name);
+      if (!fresh || !freshTool) throw e;
+      r = await call(fresh.client, freshTool.originalName);
+    }
     const contents = (r.content || []) as { type: string; text?: string }[];
     let text = contents
       .filter((c) => c.type === 'text')
@@ -487,10 +532,7 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
     }
     return { tool_call_id: name, content: text || '(工具无文本输出)', isError: !!r.isError };
   } catch (e) {
-    const msg = timeoutSig.aborted && !signal?.aborted
-      ? `MCP 工具响应超时（${MCP_CALL_TIMEOUT_MS / 1000}s）`
-      : (e as Error).message;
-    return { tool_call_id: name, content: `MCP 工具调用失败：${msg}`, isError: true };
+    return { tool_call_id: name, content: `MCP 工具调用失败：${(e as Error).message}`, isError: true };
   }
 }
 

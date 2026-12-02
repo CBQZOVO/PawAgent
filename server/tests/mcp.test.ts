@@ -20,7 +20,7 @@ process.env.PAW_MCP_CONFIG = pawFile;
 process.env.PAW_LEGACY_MCP_CONFIG = legacyFile;
 process.env.PAW_WORKBUDDY_MCP_CONFIG = wbFile;
 
-const { validateMcpInput, upsertMcpServer, importMcpServers, deleteMcpServer, mcpServerViews } = await import('../src/mcp.js');
+const { validateMcpInput, upsertMcpServer, importMcpServers, deleteMcpServer, mcpServerViews, isMcpSessionStaleError } = await import('../src/mcp.js');
 
 const readPaw = async () => JSON.parse(await readFile(pawFile, 'utf-8')) as { mcpServers: Record<string, Record<string, unknown>> };
 
@@ -46,6 +46,13 @@ try {
     assert.throws(() => validateMcpInput('crm', { type: 'http', url: 'ftp://example.com' }), /http/);
     assert.throws(() => validateMcpInput('sse-bad', { type: 'sse', url: '' }), /SSE/);
     assert.throws(() => validateMcpInput('fs', { type: 'stdio', command: '' }), /启动命令/);
+  });
+
+  await test('isMcpSessionStaleError 只识别会话失效类错误', () => {
+    assert.equal(isMcpSessionStaleError(new Error('未知或已过期的 MCP 会话')), true);
+    assert.equal(isMcpSessionStaleError(new Error('Error POSTing: {"code":-32000}')), true);
+    assert.equal(isMcpSessionStaleError(Object.assign(new Error('Not Found'), { code: 404 })), true);
+    assert.equal(isMcpSessionStaleError(new Error('MCP 工具响应超时（60s）')), false);
   });
 
   await test('upsertMcpServer 新增 HTTP/SSE/STDIO 配置（含 headers 与 description）并持久化到 ~/.paw/mcp.json', async () => {

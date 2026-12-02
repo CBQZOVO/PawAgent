@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Bot, Check, ChevronDown, ExternalLink } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import type { CardProps, ToolCardMeta } from './types';
-import { LoadingDots, ToolOutputText } from './shared';
+import { LoadingDots } from './shared';
+import Markdown from '../Markdown';
 
 export const cardMeta: ToolCardMeta = {
   name: 'subagent',
@@ -14,6 +15,11 @@ const STATUS_TEXT: Record<string, string> = {
   running: '运行中', completed: '完成', error: '失败', aborted: '被停止', timeout: '超时', limit: '轮次上限',
 };
 
+/** 老会话的 tool.output 带 `[子代理 …]` 状态头，新版只有正文；展示时统一只留结论正文 */
+function summaryBody(output: string): string {
+  return output.replace(/^\[子代理[^\]]*\]\s*\n?/, '').trim();
+}
+
 /** 子代理卡片：运行中实时步骤，完成后收成摘要 */
 export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps) {
   const [open, setOpen] = useState(false);
@@ -23,6 +29,7 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
   const visible = open || running;
   const dotClass = subagent.status === 'completed' ? ' ok' : running ? ' running' : ' fail';
   const dot = subagent.status === 'completed' ? <Check size={11} /> : running ? <LoadingDots light /> : '!';
+  const summary = running ? '' : summaryBody(tool.output || '');
 
   return (
     <div className={'tool-card subagent-card' + (visible ? ' open' : '')}>
@@ -54,10 +61,17 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
           ))}
           {running && <div className="subagent-running"><LoadingDots /> 子代理正在工作…</div>}
           {stopped && subagent.status === 'running' && <div className="subagent-running stopped-hint">已停止</div>}
-          {!running && tool.output && <ToolOutputText text={tool.output} className="tool-output subagent-output" />}
+          {summary && (
+            <>
+              <div className="subagent-summary-label">结论摘要</div>
+              <div className="tool-output subagent-output subagent-markdown">
+                <Markdown>{summary}</Markdown>
+              </div>
+            </>
+          )}
           {!running && onOpenSession && (
             <button className="subagent-open-session" onClick={() => onOpenSession(subagent.id)}>
-              <ExternalLink size={11} /> 打开子会话（完整过程）
+              <ExternalLink size={11} /> 查看完整过程
             </button>
           )}
         </div>

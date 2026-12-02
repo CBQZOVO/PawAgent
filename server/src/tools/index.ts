@@ -33,6 +33,7 @@ const REMOTE_DOCUMENT_PATHS: Record<string, string> = {
   document_text: 'text',
   document_outline: 'outline',
 };
+export const REMOTE_DOCUMENT_TOOL_NAMES = new Set(Object.keys(REMOTE_DOCUMENT_PATHS));
 const REMOTE_DOCUMENT_SCHEMAS: ToolSchema[] = [
   {
     name: 'document_parse',
@@ -98,7 +99,24 @@ async function executeRemoteDocument(
   if (!rawFiles.length) {
     return { tool_call_id: toolCallId, content: 'files 不能为空，请传入至少一个文件路径', isError: true };
   }
+  let progressTimer: ReturnType<typeof setInterval> | undefined;
   try {
+    const started = Date.now();
+    if (ctx.emit) {
+      progressTimer = setInterval(() => {
+        ctx.emit?.({
+          type: 'tool_progress',
+          id: toolCallId,
+          name,
+          progress: {
+            current: Math.floor((Date.now() - started) / 1000),
+            total: REMOTE_DOCUMENT_TIMEOUT_MS / 1000,
+            label: '等待远程文档服务',
+          },
+        });
+      }, 5000);
+      progressTimer.unref?.();
+    }
     const form = new FormData();
     for (const raw of rawFiles) {
       const abs = await resolveToolPath(raw, ctx.workspace);
@@ -121,6 +139,8 @@ async function executeRemoteDocument(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { tool_call_id: toolCallId, content: `远程文档解析失败（${name}）：${message}`, isError: true };
+  } finally {
+    if (progressTimer) clearInterval(progressTimer);
   }
 }
 

@@ -5,6 +5,7 @@ import { FS_TOOL_SCHEMAS, executeFsTool } from '../tools/fs.js';
 import { EDIT_TOOL_SCHEMAS, executeEditTool } from '../tools/edit.js';
 import { ANALYZE_CODE_IMPACT_SCHEMA, executeAnalyzeCodeImpact } from '../tools/dep-graph.js';
 import { JAVA_DECOMPILE_SCHEMA, executeJavaDecompile } from '../tools/java-decompile.js';
+import { ARCHIVE_TOOL_SCHEMAS, executeArchiveTool } from '../tools/archive.js';
 import { resolveToolPath } from '../workspace.js';
 import { recordFileChange } from '../snapshots.js';
 import { getStaticHtmlServer } from '../static-html-server.js';
@@ -53,7 +54,7 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
         }
         const full = await readFile(abs, 'utf-8');
         if (full.includes('\u0000')) {
-          throw new Error(`该文件包含二进制数据（${abs}），read_file 只用于纯文本代码/配置；图片请改用 read_image，Office/PDF 文档请改用 document_text 解析`);
+          throw new Error(`该文件包含二进制数据（${abs}），read_file 只用于纯文本代码/配置；图片请改用 read_image，Office/PDF 文档请改用 document_text，zip/jar 请改用 archive_list / archive_read / archive_extract`);
         }
         const lines = full.split('\n');
         const offset = Math.max(1, Number(args.offset) || 1);
@@ -82,6 +83,12 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeJavaDecompile(args, ctx.workspace, ctx.signal),
     },
+    ...ARCHIVE_TOOL_SCHEMAS.map((schema) => ({
+      schema,
+      meta: { readOnly: schema.name !== 'archive_extract', mutating: schema.name === 'archive_extract', prunable: true },
+      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
+        executeArchiveTool(schema.name, args, ctx.workspace),
+    })),
     ...EDIT_TOOL_SCHEMAS.map((schema) => ({
       schema,
       meta: { mutating: true },

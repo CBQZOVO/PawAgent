@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
+import type { ToolProgress } from '@paw/shared';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import type { ServerToolExecCtx } from './types.js';
@@ -10,6 +11,7 @@ function runShell(cmd: string, opts: {
   cwd: string;
   timeout: number;
   signal?: AbortSignal;
+  onProgress?: (progress: ToolProgress) => void;
 }): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, {
@@ -22,6 +24,7 @@ function runShell(cmd: string, opts: {
     let err = '';
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let progressTimer: ReturnType<typeof setInterval> | undefined;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
 
     const killGroup = (sig: NodeJS.Signals) => {
@@ -32,6 +35,7 @@ function runShell(cmd: string, opts: {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (progressTimer) clearInterval(progressTimer);
       if (exitDrainTimer) clearTimeout(exitDrainTimer);
       opts.signal?.removeEventListener('abort', onAbort);
       fn();
@@ -60,6 +64,17 @@ function runShell(cmd: string, opts: {
       killGroup('SIGKILL');
       settle(() => reject(new Error(`命令超时（${opts.timeout}ms）`)));
     }, opts.timeout);
+    if (opts.onProgress) {
+      const started = Date.now();
+      progressTimer = setInterval(() => {
+        opts.onProgress?.({
+          current: Math.floor((Date.now() - started) / 1000),
+          total: Math.ceil(opts.timeout / 1000),
+          label: '命令执行中',
+        });
+      }, 5000);
+      progressTimer.unref?.();
+    }
 
     child.stdout?.on('data', (d: Buffer) => { if (out.length < 4e6) out += d.toString(); });
     child.stderr?.on('data', (d: Buffer) => { if (err.length < 4e6) err += d.toString(); });
@@ -94,7 +109,7 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
     {
       schema: RUN_COMMAND_SCHEMA,
       meta: { mutating: true, prunable: true },
-      execute: async (args, _id, ctx) => {
+      execute: async (args, id, ctx) => {
         const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
         if (args.background === true || args.daemon === true) {
           return startBackgroundJob(String(args.cmd), wsRoot || homedir(), ctx.signal, { daemon: args.daemon === true });
@@ -103,6 +118,7 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
         const cmdStr = String(args.cmd);
         const { stdout, stderr } = await runShell(cmdStr, {
           timeout, cwd: wsRoot || homedir(), signal: ctx.signal,
+          onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_command', progress }),
         });
         const daemonHint = /\bnohup\b[\s\S]*&/.test(cmdStr)
           ? '\n[提示：常驻服务请优先用 run_command(daemon=true) 启动，便于通过 list_jobs / kill_job 管理且不会被轮次超时误杀]'
@@ -117,8 +133,9 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
         mutating: schema.name === 'kill_job',
         prunable: schema.name === 'get_terminal_output',
       },
-      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
-        executeBgTool(schema.name, args, ctx.signal),
+      execute: (args: Record<string, unknown>, id: string, ctx: ServerToolExecCtx) =>
+        executeBgTool(schema.name, args, ctx.signal, (progress) =>
+          ctx.emit({ type: 'tool_progress', id, name: schema.name, progress })),
     })),
   ],
 };

@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import type { ToolSchema } from '@paw/shared';
+import type { ToolProgress, ToolSchema } from '@paw/shared';
 
 const EXTRA_PATH_DIRS = [
   '/opt/homebrew/bin',
@@ -156,12 +156,12 @@ let seq = 0;
 export const BG_TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: 'get_terminal_output',
-    description: 'Read output of a background command started by run_command(background=true). Returns new output since last read plus job status. Wait with wait_seconds (max 30) instead of adding sleep to the command. Do not claim completion until status is exited with a success code; on failure read the error and change approach instead of re-running the same command.',
+    description: 'Read output of a background command started by run_command(background=true). Returns new output since last read plus job status. Wait with wait_seconds (max 8) instead of adding sleep to the command. Do not claim completion until status is exited with a success code; on failure read the error and change approach instead of re-running the same command.',
     parameters: {
       type: 'object',
       properties: {
         job_id: { type: 'string', description: 'Job id returned by run_command' },
-        wait_seconds: { type: 'number', description: 'Optional: wait up to N seconds (max 30) for new output before returning. Default 0' },
+        wait_seconds: { type: 'number', description: 'Optional: wait up to N seconds (max 8) for new output before returning. Default 0' },
         summary: { type: 'string', description: '用简体中文简述目的，20字以内' },
       },
       required: ['job_id'],
@@ -280,20 +280,35 @@ function killTree(proc: ChildProcess, sig: NodeJS.Signals): void {
   killProcessTree(proc.pid, sig);
 }
 
-async function getOutput(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+const MAX_WAIT_SECONDS = 8;
+
+async function getOutput(
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  onProgress?: (progress: ToolProgress) => void,
+): Promise<string> {
   const j = jobs.get(String(args.job_id));
   if (!j) return `没有这个 job（可能已被清理）。用 list_jobs 看现存任务。`;
-  const wait = Math.min(30, Math.max(0, Number(args.wait_seconds) || 0));
+  const wait = Math.min(MAX_WAIT_SECONDS, Math.max(0, Number(args.wait_seconds) || 0));
+  let waited = 0;
   if (wait > 0 && j.readCursor >= j.chunks.length && j.status === 'running') {
     const t0 = Date.now();
+    let lastSec = -1;
+    onProgress?.({ current: 0, total: wait, label: '等待后台输出' });
     while (Date.now() - t0 < wait * 1000 && j.readCursor >= j.chunks.length && j.status === 'running') {
       if (signal?.aborted) return `${jobHeader(j)}\n（等待已被取消）`;
       await new Promise((r) => setTimeout(r, 250));
+      waited = Math.floor((Date.now() - t0) / 1000);
+      if (waited > lastSec) {
+        lastSec = waited;
+        onProgress?.({ current: waited, total: wait, label: '等待后台输出' });
+      }
     }
   }
   const fresh = j.chunks.slice(j.readCursor).join('');
   j.readCursor = j.chunks.length;
-  return `${jobHeader(j)}\n${fresh || '（自上次读取后无新输出）'}`;
+  const idleHint = !fresh && waited > 0 ? `（等待 ${waited}s 后仍无新输出，可稍后再查）` : '（自上次读取后无新输出）';
+  return `${jobHeader(j)}\n${fresh || idleHint}`;
 }
 
 async function killJob(args: Record<string, unknown>): Promise<string> {
@@ -318,8 +333,13 @@ export function getRunningDaemons(): string[] {
     .map((j) => `${j.id}${j.proc.pid ? ` (pid=${j.proc.pid})` : ''}: ${j.cmd}`);
 }
 
-export async function executeBgTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  if (name === 'get_terminal_output') return getOutput(args, signal);
+export async function executeBgTool(
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  onProgress?: (progress: ToolProgress) => void,
+): Promise<string> {
+  if (name === 'get_terminal_output') return getOutput(args, signal, onProgress);
   if (name === 'kill_job') return killJob(args);
   if (name === 'list_jobs') return listJobs();
   throw new Error(`Unknown bg tool: ${name}`);

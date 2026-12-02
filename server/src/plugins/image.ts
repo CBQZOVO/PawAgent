@@ -36,7 +36,7 @@ export const imagePlugin: PawPlugin<ServerToolExecCtx> = {
     {
       schema: READ_IMAGE_SCHEMA,
       meta: { readOnly: true, prunable: true },
-      execute: async (args, _id, ctx) => {
+      execute: async (args, id, ctx) => {
         const abs = await resolveToolPath(String(args.path), ctx.workspace);
         const st = await stat(abs).catch(() => null);
         if (!st?.isFile()) throw new Error(`图片不存在：${abs}`);
@@ -49,9 +49,27 @@ export const imagePlugin: PawPlugin<ServerToolExecCtx> = {
         const focus = typeof args.question === 'string' && args.question.trim()
           ? `\n\n用户特别关注：${args.question.trim()}`
           : '';
-        return await describeImage(dataUrl, ctx.gateway, ctx.signal, {
-          prompt: READ_IMAGE_PROMPT + focus, mainModel: ctx.gateway.model,
-        });
+        const started = Date.now();
+        const progressTimer = setInterval(() => {
+          ctx.emit({
+            type: 'tool_progress',
+            id,
+            name: 'read_image',
+            progress: {
+              current: Math.floor((Date.now() - started) / 1000),
+              total: 180,
+              label: '图片识别中',
+            },
+          });
+        }, 5000);
+        progressTimer.unref?.();
+        try {
+          return await describeImage(dataUrl, ctx.gateway, ctx.signal, {
+            prompt: READ_IMAGE_PROMPT + focus, mainModel: ctx.gateway.model,
+          });
+        } finally {
+          clearInterval(progressTimer);
+        }
       },
     },
   ],

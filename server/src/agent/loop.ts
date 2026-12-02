@@ -15,7 +15,7 @@ import {
 import { streamChat, type GatewayConfig } from '../gateway/client.js';
 import { loadPersonaPrompt, withPersona } from '../persona.js';
 import { loadWorkspaceBlock } from '../workspace.js';
-import { getAllToolSchemas, executeTool } from '../tools/index.js';
+import { getAllToolSchemas, executeTool, REMOTE_DOCUMENT_TOOL_NAMES } from '../tools/index.js';
 import { isPrunableTool, pruneToolResult } from '../tools/prune.js';
 import { normalizeQuestions } from '../tools/ask-user.js';
 import { pawPlugins } from '../plugins/index.js';
@@ -124,6 +124,8 @@ export function createPawToolRuntime(
      */
     getResourceAccess: (name, args): ToolResourceAccess => {
       if (name === 'subagent') return { lane: 'subagent', reads: ['*'], writes: [] };
+      // 远程文档解析只上传文件，不改工作区；不该被当作全局写屏障拖慢同轮其他工具
+      if (REMOTE_DOCUMENT_TOOL_NAMES.has(name)) return { lane: 'normal', reads: ['*'], writes: [] };
       if (ISOLATED_META_READONLY_TOOLS.has(name)) return { lane: 'normal', reads: [], writes: [] };
       if (name === 'read_file') {
         const key = normalizeFileResourceKey(args.path, opts.workspace);

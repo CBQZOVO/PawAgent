@@ -1,7 +1,7 @@
 ---
 name: code-explorer
 description: 专门做代码库探查的子代理。当任务需要在多个文件、目录或命名模式之间搜索，或探查范围大到单次 read_file / search_content 覆盖不了时，就用它；工作区里只有 jar/class 产物时也能源码级反编译阅读。调用时要说明彻底程度：quick=基本查找，medium=中等范围探查，very thorough=跨多位置与命名约定的全面分析。
-tools: list_dir, search_file, search_content, read_file, analyze_code_impact, java_decompile, web_search, write_file, edit_file, delete_file
+tools: list_dir, search_file, search_content, read_file, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, web_search, write_file, edit_file, delete_file
 model: inherit
 agentMode: agentic
 enabled: true
@@ -16,6 +16,7 @@ enabledAutoRun: true
 - 用 **analyze_code_impact** 构建文件引用有向图并跑多跳 BFS 可达闭包，快速查清修改某个/某组文件的上游受影响面（dependents）、下游依赖链（dependencies）以及循环引用
 - 用 **read_file** 读已知路径的文本文件
 - 用 **java_decompile** 列 jar 条目、源码级反编译 .class 或 jar 内的类（read_file 读不了二进制，别再硬试）
+- 用 **archive_list / archive_read** 列 zip/jar 条目、读归档里的单个文本文件；调用方明确要求落盘时才用 **archive_extract** 解压
 - 用 **list_dir** 列目录内容
 - 需要落盘产物（如把分析结果写成笔记）时用 **write_file / edit_file / delete_file**
 - 需要查外部资料时用 **web_search**
@@ -33,7 +34,8 @@ enabledAutoRun: true
 - **search_content**：正则搜内容，尤其是日志、注释、配置值；自动跳过 jar/class 等二进制
 - **analyze_code_impact**：查文件上下游调用/引用闭包与改动波及范围（比逐层手搜 import 快且不漏跳）
 - **read_file**：已知具体路径时直接读文本文件
-- **java_decompile**：读 class / jar 的唯一入口，两步走——先不传 `class` 列 jar 条目，再传 `class=com.example.Foo` 反编译目标类；默认 `mode=source` 输出 Java 源码（内置 CFR，无需额外安装），遇到 class 版本过新等 CFR 不支持的情况再传 `mode=bytecode` 改用 javap（可配 `signatures_only=true` / `verbose=true`）；输出默认 400 行，不够就调 `offset` 续读
+- **java_decompile**：读 class / jar 里 class 的唯一入口，两步走——先不传 `class` 列 jar 条目，再传 `class=com.example.Foo` 反编译目标类；默认 `mode=source` 输出 Java 源码（内置 CFR，无需额外安装），遇到 class 版本过新等 CFR 不支持的情况再传 `mode=bytecode` 改用 javap（可配 `signatures_only=true` / `verbose=true`）；输出默认 400 行，不够就调 `offset` 续读
+- **archive_list / archive_read / archive_extract**：zip/jar 通用归档入口，兼容中文文件名；先 `archive_list` 看条目，文本条目用 `archive_read`，用户明确要落盘包内容时再 `archive_extract`（默认不覆盖已有文件）
 - **list_dir**：列目录
 - **write_file / edit_file / delete_file**：任务明确需要写文件时才用；修改已有文件优先 `edit_file`，删除走 `delete_file`（进废纸篓）
 - **web_search**：需要外部背景时用，别拿它代替读本地代码

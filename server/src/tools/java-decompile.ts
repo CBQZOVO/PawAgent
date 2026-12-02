@@ -142,7 +142,7 @@ export async function executeJavaDecompile(
   if (!st?.isFile()) throw new Error(`路径不存在或不是文件：${abs}`);
   const ext = path.extname(abs).toLowerCase();
   if (ext !== '.class' && ext !== '.jar') {
-    throw new Error(`不支持的文件类型 ${ext || '(无后缀)'}：java_decompile 只处理 .class 与 .jar`);
+    throw new Error(`不支持的文件类型 ${ext || '(无后缀)'}：java_decompile 只处理 .class 与 .jar；普通 zip 请改用 archive_list / archive_read / archive_extract`);
   }
 
   const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
