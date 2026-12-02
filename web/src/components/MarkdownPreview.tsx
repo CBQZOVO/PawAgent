@@ -8,6 +8,7 @@ import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
 import { mdSchema, resolveWorkspaceSrc } from '../lib/markdown-schema';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../lib/markdown-math';
+import { parseFrontmatter } from '../lib/markdown-frontmatter';
 import { mermaidComponents } from './MermaidBlock';
 import 'katex/dist/katex.min.css';
 
@@ -73,6 +74,9 @@ export default function MarkdownPreview({ content, root, filePath, defaultOutlin
   defaultOutlineOpen?: boolean;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  // frontmatter 单独渲染成 Properties 块，正文才交给 Markdown 管道，
+  // 否则开头的 --- 会被当成 hr、闭合 --- 会把整段元数据吞成 h2。
+  const parsed = useMemo(() => parseFrontmatter(content), [content]);
   const components = useMemo<Components>(() => ({
     ...mermaidComponents,
     a: ({ href, children, ...rest }) => {
@@ -90,15 +94,30 @@ export default function MarkdownPreview({ content, root, filePath, defaultOutlin
     <div className="md-preview">
       <div className="md-flex">
         <div className="md-body" ref={bodyRef}>
+          {parsed && parsed.fields.length > 0 && (
+            <details className="md-properties" open>
+              <summary>Properties</summary>
+              <table className="md-properties-table">
+                <tbody>
+                  {parsed.fields.map((field, i) => (
+                    <tr key={`${field.key}-${i}`} className={field.depth ? 'nested' : undefined}>
+                      <th>{field.key}</th>
+                      <td>{field.value}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          )}
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}
             components={components}
           >
-            {normalizeLatexDelimiters(content)}
+            {normalizeLatexDelimiters(parsed?.body ?? content)}
           </ReactMarkdown>
         </div>
-        <Outline content={content} bodyRef={bodyRef} defaultOpen={defaultOutlineOpen} />
+        <Outline content={parsed?.body ?? content} bodyRef={bodyRef} defaultOpen={defaultOutlineOpen} />
       </div>
     </div>
   );
