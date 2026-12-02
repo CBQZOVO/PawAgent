@@ -13,7 +13,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.n
 const BINARY_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tif', '.tiff', '.icns',
   '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-  '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar',
+  '.zip', '.skill', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar',
   '.woff', '.woff2', '.ttf', '.otf', '.eot',
   '.mp3', '.mp4', '.wav', '.ogg', '.mov', '.avi', '.mkv',
   '.wasm', '.pyc', '.pyo', '.class', '.jar', '.so', '.dylib', '.dll', '.exe', '.bin',

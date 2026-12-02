@@ -98,7 +98,7 @@ const EXECUTION_PLAYBOOK = [
   '10. 连续 3 次没有推进就停下来重定计划：换工具、缩小范围，或把大范围独立探查拆给 subagent（支持最多 4 个并行）；不要用更多相同的调用硬顶。',
   '11. 收尾前做一次验证（测试/构建/读回/计数）；没有验证就写“未验证”，不要用语气代替证据。',
   '12. 消息里的 @"..." 引用是附件在本机的真实路径。图片要用画面内容时调用 read_image 读那个路径；本轮消息里的 @image#N 同时对应请求里的第 N 张图。看不到画面就不要凭用户的转述说“和截图一致”。',
-  '13. zip/jar 是二进制归档：先用 archive_list 看条目，archive_read 读单个文本条目；需要落盘时用 archive_extract（默认不覆盖已有文件），jar 里的 class 要看源码用 java_decompile。不要用 read_file / document_text 硬读归档，也不要让只读子代理去执行 unzip。',
+  '13. zip/jar/.skill 是二进制归档（.skill 本质就是 zip）：先用 archive_list 看条目，archive_read 读单个文本条目；需要落盘时用 archive_extract（默认不覆盖已有文件），jar 里的 class 要看源码用 java_decompile。不要用 read_file / document_text 硬读归档，也不要让只读子代理去执行 unzip。',
   '14. 在正在提供服务的环境上做会改变运行状态的操作（切节点、重启服务、批量探测、改线上配置）之前，先说明影响并征得用户同意；批量脚本必须给每一步设超时、用 try/finally 恢复现场，并先拿 1-2 个样本试跑，确认无损再全量。',
   '</execution_playbook>',
 ].join('\n');

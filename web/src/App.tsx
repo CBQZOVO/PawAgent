@@ -368,13 +368,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   }, []);
 
   /** IDE 打开 HTML：走本地 HTTP 静态地址，相对路径的 CSS/JS/图片才能按目录解析 */
-  const previewHtmlFile = useCallback((file: string) => {
+  const previewHtmlFile = useCallback((file: string, forceReload = false) => {
     const dir = file.replace(/[\\/][^\\/]*$/, '');
     if (!dir) return; // 内联附件没有真实路径，没法按目录解析相对资源
     const inIde = !!ideRoot && (file.startsWith(ideRoot + '/') || file.startsWith(ideRoot + '\\'));
     const root = inIde ? ideRoot! : dir; // 产物文件可能不在会话工作区里，退回它自己的目录
+    const tick = forceReload ? Date.now() : ideReloadTick;
     openBrowserUrl(
-      buildHtmlPreviewUrl(root, file, ideReloadTick),
+      buildHtmlPreviewUrl(root, file, tick),
       `preview:${root}:${file}`,
       undefined,
       file.split(/[\\/]/).pop() || 'HTML 预览',

@@ -559,7 +559,7 @@ export async function killBackgroundJob(id: string): Promise<void> {
 
 // ===== IDE 模式：工作区文件树 / 文件内容 =====
 export interface FsEntry { name: string; path: string; dir: boolean; size?: number }
-export async function getFsTree(root: string, sub = '.', q?: string): Promise<{ entries: FsEntry[]; truncated?: boolean; total?: number; error?: string }> {
+export async function getFsTree(root: string, sub = '.', q?: string): Promise<{ entries: FsEntry[]; truncated?: boolean; total?: number; prefix?: string; listedRoot?: string; error?: string }> {
   try {
     const qs = q ? `&q=${encodeURIComponent(q)}` : '';
     return await (await fetch(
@@ -598,6 +598,40 @@ export async function deleteFsFile(root: string, file: string): Promise<{ ok: tr
       body: JSON.stringify({ root, path: file }),
     });
     return await r.json();
+  } catch { return { error: '网络错误' }; }
+}
+
+/** IDE 全局代码搜索：直接展示 search_content 的 file:line:text 输出 */
+export async function searchWorkspaceFiles(
+  root: string, q: string, glob?: string, signal?: AbortSignal,
+): Promise<{ output?: string; error?: string; aborted?: boolean }> {
+  try {
+    const qs = glob ? `&glob=${encodeURIComponent(glob)}` : '';
+    return await (await fetch(
+      `/api/fs/search?root=${encodeURIComponent(root)}&q=${encodeURIComponent(q)}${qs}`,
+      { cache: 'no-store', signal },
+    )).json();
+  } catch (e) {
+    if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') return { aborted: true };
+    return { error: '网络错误' };
+  }
+}
+
+export async function createFsEntry(root: string, parent: string, name: string, dir: boolean): Promise<{ ok: true; path: string } | { error: string }> {
+  try {
+    return await (await fetch('/api/fs/create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, parent, name, dir }),
+    })).json();
+  } catch { return { error: '网络错误' }; }
+}
+
+export async function renameFsEntry(root: string, from: string, name: string): Promise<{ ok: true; path: string } | { error: string }> {
+  try {
+    return await (await fetch('/api/fs/rename', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, from, name }),
+    })).json();
   } catch { return { error: '网络错误' }; }
 }
 

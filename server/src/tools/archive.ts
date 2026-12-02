@@ -30,11 +30,11 @@ interface ZipEntry {
 
 const ARCHIVE_LIST_SCHEMA: ToolSchema = {
   name: 'archive_list',
-  description: 'List entries inside a .zip/.jar archive without extracting. Handles Chinese filenames reliably. Use this before archive_read/archive_extract; do not read zip/jar with read_file or document_text.',
+  description: 'List entries inside a .zip/.jar/.skill archive without extracting. .skill files are zip packages. Handles Chinese filenames reliably. Use this before archive_read/archive_extract; do not read archives with read_file or document_text.',
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: 'Archive path (.zip/.jar), absolute or relative to workspace' },
+      path: { type: 'string', description: 'Archive path (.zip/.jar/.skill), absolute or relative to workspace' },
       filter: { type: 'string', description: 'Optional substring filter for entry names' },
       max_entries: { type: 'number', description: 'Max entries to return (default 200, max 1000)' },
       encoding: { type: 'string', description: 'Filename encoding when the archive has no UTF-8 flag, e.g. gbk (default auto)' },
@@ -46,11 +46,11 @@ const ARCHIVE_LIST_SCHEMA: ToolSchema = {
 
 const ARCHIVE_READ_SCHEMA: ToolSchema = {
   name: 'archive_read',
-  description: 'Read one text entry from a .zip/.jar archive without extracting the whole archive. Binary entries return base64. Use archive_list first to get exact entry names.',
+  description: 'Read one text entry from a .zip/.jar/.skill archive without extracting the whole archive. Binary entries return base64. Use archive_list first to get exact entry names.',
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: 'Archive path (.zip/.jar), absolute or relative to workspace' },
+      path: { type: 'string', description: 'Archive path (.zip/.jar/.skill), absolute or relative to workspace' },
       entry: { type: 'string', description: 'Exact entry name, or a unique suffix/substring' },
       max_bytes: { type: 'number', description: 'Max bytes to return (default 65536, max 1048576)' },
       encoding: { type: 'string', description: 'Text/filename encoding when not UTF-8, e.g. gbk (default auto)' },
@@ -62,11 +62,11 @@ const ARCHIVE_READ_SCHEMA: ToolSchema = {
 
 const ARCHIVE_EXTRACT_SCHEMA: ToolSchema = {
   name: 'archive_extract',
-  description: 'Safely extract a .zip/.jar archive to a directory. Refuses path traversal and symlink entries; defaults to a sibling *_extracted directory and never overwrites existing files unless overwrite=true. For jar class decompilation use java_decompile instead.',
+  description: 'Safely extract a .zip/.jar/.skill archive to a directory. Refuses path traversal and symlink entries; defaults to a sibling *_extracted directory and never overwrites existing files unless overwrite=true. For jar class decompilation use java_decompile instead.',
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: 'Archive path (.zip/.jar), absolute or relative to workspace' },
+      path: { type: 'string', description: 'Archive path (.zip/.jar/.skill), absolute or relative to workspace' },
       target: { type: 'string', description: 'Target directory; default is <archive>_extracted' },
       filter: { type: 'string', description: 'Optional substring: extract only matching entries' },
       overwrite: { type: 'boolean', description: 'Allow overwriting existing files (default false)' },
@@ -84,14 +84,14 @@ export const ARCHIVE_TOOL_SCHEMAS: ToolSchema[] = [
 ];
 
 function findEocd(buf: Buffer): number {
-  if (buf.length < 22) throw new Error('不是有效的 zip/jar 文件：文件太短');
+  if (buf.length < 22) throw new Error('不是有效的 zip/jar/skill 文件：文件太短');
   const floor = Math.max(0, buf.length - 22 - 65535);
   for (let i = buf.length - 22; i >= floor; i--) {
     if (buf.readUInt32LE(i) !== EOCD_SIG) continue;
     const commentLen = buf.readUInt16LE(i + 20);
     if (i + 22 + commentLen <= buf.length) return i;
   }
-  throw new Error('不是有效的 zip/jar 文件：找不到中央目录结束标记');
+  throw new Error('不是有效的 zip/jar/skill 文件：找不到中央目录结束标记');
 }
 
 function decodeName(raw: Buffer, utf8Flag: boolean, encoding?: string): string {
@@ -255,7 +255,7 @@ async function archiveRead(args: Record<string, unknown>, workspace?: string | n
 
 function defaultExtractTarget(abs: string): string {
   const ext = path.extname(abs).toLowerCase();
-  return (ext === '.zip' || ext === '.jar' ? abs.slice(0, -ext.length) : abs) + '_extracted';
+  return (ext === '.zip' || ext === '.jar' || ext === '.skill' ? abs.slice(0, -ext.length) : abs) + '_extracted';
 }
 
 /** 目标目录可能已有软链：写之前再按 realpath 校验一次，防止 zip slip 借软链越出目标目录 */

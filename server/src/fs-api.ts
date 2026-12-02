@@ -1,8 +1,11 @@
 // IDE 模式文件服务：目录树（懒加载单层）+ 读文件（带行号上限）。
 // 安全边界：所有路径必须落在指定工作区内（resolve 后前缀校验），防目录穿越。
-import { readdir, readFile, writeFile, stat, open } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, realpath, rename as fsRename, writeFile, stat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { executeEditTool } from './tools/edit.js';
+import { executeFsTool } from './tools/fs.js';
+import { templateForFile } from './tools/file-templates.js';
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt',
   'coverage', '__pycache__', '.venv', 'venv', 'target', '.idea', '.gradle', 'out', '.paw-trash']);
@@ -23,6 +26,10 @@ export interface TreeResult {
   truncated: boolean;
   /** 该目录下的真实总项数（截断时前端据此提示「共 N 项」） */
   total: number;
+  /** Java 包连续单子目录折叠后的显示名，如 com.inspures.demo */
+  prefix?: string;
+  /** 折叠后条目实际所在的目录（新建文件应以这里为父目录） */
+  listedRoot?: string;
 }
 
 /** 路径必须在工作区内（或就是工作区根本身） */
@@ -31,6 +38,42 @@ function insideRoot(root: string, p: string): string | null {
   const rel = path.relative(path.resolve(root), abs);
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
   return abs;
+}
+
+/** 只在工作区内的 Java 源码根以下折叠包目录，工作区根及源根本身（.../src/main/java）不折叠 */
+function isJavaPackageDir(root: string, dir: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(dir)).replace(/\\/g, '/');
+  if (!rel || rel === '.' || rel.startsWith('..')) return false;
+  return /(?:^|\/)src\/(?:main\/|test\/)?java\/.+/.test(rel);
+}
+function isPackageSegment(name: string): boolean {
+  return /^[a-z_$][A-Za-z0-9_$]*$/.test(name);
+}
+
+/**
+ * 连续单子目录的 Java 包折叠：com/inspures/demo/api → 节点 com.inspures.demo，子项 api/core。
+ * 只在“当前目录只有一个可见包子目录且没有其他可见项”时继续，遇到分叉或读取失败立即停。
+ */
+async function collapseJavaPackage(root: string, dir: string, items: Dirent[]) {
+  if (!isJavaPackageDir(root, dir)) return { dir, items, prefix: undefined };
+  let listedDir = dir;
+  let current: Dirent[] = items;
+  const parts = [path.basename(dir)];
+  for (let i = 0; i < 12; i++) {
+    const visible = current.filter((it) => !SKIP.has(it.name));
+    if (visible.length !== 1 || !visible[0].isDirectory() || !isPackageSegment(visible[0].name)) break;
+    const seg = visible[0].name;
+    const next = path.join(listedDir, seg);
+    if (!insideRoot(root, next)) break;
+    let nextItems: Dirent[];
+    try { nextItems = await readdir(next, { withFileTypes: true }); }
+    catch { break; }
+    listedDir = next;
+    parts.push(seg);
+    current = nextItems;
+  }
+  if (listedDir === dir) return { dir, items, prefix: undefined };
+  return { dir: listedDir, items: current, prefix: parts.join('.') };
 }
 
 /**
@@ -46,7 +89,8 @@ export async function listTree(root: string, sub: string, filter?: string): Prom
   let items;
   try { items = await readdir(dir, { withFileTypes: true }); }
   catch (e) { return { error: (e as Error).message }; }
-  const visible = items.filter((i) => !SKIP.has(i.name));
+  const collapsed = await collapseJavaPackage(root, dir, items);
+  const visible = collapsed.items.filter((i) => !SKIP.has(i.name));
   const q = (filter || '').trim().toLowerCase();
   const matched = q ? visible.filter((i) => i.name.toLowerCase().includes(q)) : visible;
   // 目录在前、按名排序（IDE 惯例）
@@ -54,11 +98,14 @@ export async function listTree(root: string, sub: string, filter?: string): Prom
     (a.isDirectory() === b.isDirectory()) ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1);
   const entries: TreeEntry[] = sorted.slice(0, MAX_ENTRIES).map((it) => ({
     name: it.name,
-    path: path.join(dir, it.name),
+    path: path.join(collapsed.dir, it.name),
     dir: it.isDirectory(),
     // 不取 size：树里不显示文件大小，逐项串行 stat 纯属白干（网络盘上尤其慢）
   }));
-  return { entries, truncated: sorted.length > MAX_ENTRIES, total: sorted.length };
+  return {
+    entries, truncated: sorted.length > MAX_ENTRIES, total: sorted.length,
+    ...(collapsed.prefix ? { prefix: collapsed.prefix, listedRoot: collapsed.dir } : {}),
+  };
 }
 
 export async function readWorkspaceFile(root: string, file: string): Promise<
@@ -146,6 +193,74 @@ export async function deleteWorkspaceFile(root: string, file: string): Promise<{
     const message = await executeEditTool('delete_file', { path: abs }, root);
     return { ok: true, message };
   } catch (e) { return { error: (e as Error).message }; }
+}
+
+function validEntryName(raw: string): string | null {
+  const name = raw.trim();
+  if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) return null;
+  return name;
+}
+
+/** IDE 文件树新建：只允许一个名称段，父目录必须在工作区内（含软链真实路径校验） */
+export async function createWorkspaceEntry(
+  root: string, parent: string, name: string, dir: boolean,
+): Promise<{ ok: true; path: string } | { error: string }> {
+  const safeName = validEntryName(name);
+  if (!safeName) return { error: '名称不合法（不能包含 / 或 \\）' };
+  const base = insideRoot(root, parent || '.');
+  if (!base || !(await stat(base).catch(() => null))?.isDirectory()) return { error: '父目录不存在或越界' };
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const realBase = await realpath(base).catch(() => null);
+  if (!realBase || !insideRoot(realRoot, realBase)) return { error: '父目录不存在或越界' };
+  const abs = path.join(base, safeName);
+  if (!insideRoot(root, abs)) return { error: '路径越界' };
+  if (await lstat(abs).catch(() => null)) return { error: '同名文件或目录已存在' };
+  try {
+    if (dir) await mkdir(abs);
+    else await writeFile(abs, templateForFile(safeName), { encoding: 'utf-8', flag: 'wx' });
+    return { ok: true, path: abs };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') return { error: '同名文件或目录已存在' };
+    return { error: (e as Error).message };
+  }
+}
+
+/** IDE 文件树重命名：只支持同一目录下的改名，不提供跨目录移动（避免误操作） */
+export async function renameWorkspaceEntry(
+  root: string, from: string, newName: string,
+): Promise<{ ok: true; path: string } | { error: string }> {
+  const rootAbs = path.resolve(root);
+  const src = insideRoot(root, from);
+  const safeName = validEntryName(newName);
+  if (!src) return { error: '路径越界' };
+  if (src === rootAbs) return { error: '不能重命名工作区根目录' };
+  if (!safeName) return { error: '名称不合法（不能包含 / 或 \\）' };
+  const realRoot = await realpath(root).catch(() => rootAbs);
+  const realParent = await realpath(path.dirname(src)).catch(() => null);
+  if (!realParent || !insideRoot(realRoot, realParent)) return { error: '路径越界' };
+  const srcStat = await lstat(src).catch(() => null);
+  if (!srcStat) return { error: '源文件或目录不存在' };
+  const dst = path.join(path.dirname(src), safeName);
+  if (!insideRoot(root, dst)) return { error: '路径越界' };
+  if (src === dst) return { ok: true, path: src };
+  const dstStat = await lstat(dst).catch(() => null);
+  // 大小写不敏感文件系统（macOS/Windows）允许仅改大小写（指向同一个 inode）
+  const sameEntry = !!dstStat
+    && src.toLowerCase() === dst.toLowerCase()
+    && dstStat.dev === srcStat.dev
+    && dstStat.ino === srcStat.ino;
+  if (dstStat && !sameEntry) return { error: '同名文件或目录已存在' };
+  try {
+    await fsRename(src, dst);
+    return { ok: true, path: dst };
+  } catch (e) { return { error: (e as Error).message }; }
+}
+
+/** IDE 全局搜索：直接复用 Agent 的 search_content，保持两边行为一致 */
+export async function searchWorkspace(
+  root: string, pattern: string, glob?: string, signal?: AbortSignal,
+): Promise<string> {
+  return executeFsTool('search_content', { pattern, path: root, glob }, root, signal);
 }
 
 /**

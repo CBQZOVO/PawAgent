@@ -65,12 +65,14 @@ function makeZip(entries: { name: string; text: string; method?: 0 | 8 }[]): Buf
 const root = await mkdtemp(path.join(tmpdir(), 'paw-archive-test-'));
 const zipPath = path.join(root, '样例.zip');
 const jarPath = path.join(root, 'sample.jar');
+const skillPath = path.join(root, 'demo.skill');
 const zipBytes = makeZip([
   { name: 'docs/readme.txt', text: 'hello archive' },
   { name: '中文/说明.txt', text: '中文内容 OK', method: 8 },
 ]);
 await writeFile(zipPath, zipBytes);
 await writeFile(jarPath, zipBytes);
+await writeFile(skillPath, zipBytes);
 
 try {
   await test('archive_list 能列出 zip 条目与中文文件名', async () => {
@@ -104,6 +106,16 @@ try {
     const out = await executeArchiveTool('archive_extract', { path: jarPath, target }, root);
     assert.match(out, /解压完成/);
     assert.equal(await readFile(path.join(target, 'docs/readme.txt'), 'utf8'), 'hello archive');
+  });
+
+  await test('.skill 与 zip 走同一条列表/读取/解压链路（含默认目标目录）', async () => {
+    const listed = await executeArchiveTool('archive_list', { path: skillPath }, root);
+    assert.match(listed, /docs\/readme\.txt/);
+    const content = await executeArchiveTool('archive_read', { path: skillPath, entry: 'readme.txt' }, root);
+    assert.match(content, /hello archive/);
+    const out = await executeArchiveTool('archive_extract', { path: skillPath }, root);
+    assert.match(out, /解压完成/);
+    assert.equal(await readFile(path.join(root, 'demo_extracted', 'docs/readme.txt'), 'utf8'), 'hello archive');
   });
 
   await test('archive_extract 拒绝路径穿越条目', async () => {

@@ -9,7 +9,7 @@ import './../monaco-setup'; // 本地 worker + loader（必须在 Editor 前加�
  * 光标、Cmd+A 只选代码、编辑态、Cmd+S 保存全是 Monaco 自带的，不再自己攒。
  * path 让 Monaco 按文件缓存 model —— 切 tab 保留光标位置和撤销栈。
  */
-export default function CodeEditor({ root, path, ext, content, language, theme, onDirtyChange, onSaved, onAddToChat, readOnly = false, onValueChange, noSave = false }: {
+export default function CodeEditor({ root, path, ext, content, language, theme, onDirtyChange, onSaved, onAddToChat, readOnly = false, onValueChange, noSave = false, reveal }: {
   root: string;
   path: string;
   ext: string;
@@ -26,6 +26,8 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
   onAddToChat?: (start: number | null, end: number | null) => void;
   /** true = 只读预览（文件预览面板用）：不保存、不抢焦点、保留语法高亮和选区 */
   readOnly?: boolean;
+  /** 从搜索结果跳转：仅当 path 匹配时定位到指定行，tick 变化可重复定位同一行 */
+  reveal?: { path: string; line: number; tick: number };
 }) {
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
   const [saving, setSaving] = useState(false);
@@ -33,6 +35,18 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
   /** 当前编辑内容（初始来自服务端）；dirty 时与原文不同 */
   const [draft, setDraft] = useState(content);
   const dirtyRef = useRef(false);
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const revealRef = useRef(reveal);
+  revealRef.current = reveal;
+  const jumpToReveal = useCallback(() => {
+    const ed = editorRef.current;
+    const r = revealRef.current;
+    if (!ed || !r || r.path !== pathRef.current || r.line < 1) return;
+    ed.revealLineInCenter(r.line);
+    ed.setPosition({ lineNumber: r.line, column: 1 });
+    ed.focus();
+  }, []);
 
   // 切换文件：重置草稿和脏标记。Monaco 自己按 path 缓存 model。
   useEffect(() => {
@@ -50,6 +64,13 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
     if (!dirtyRef.current) { setDraft(content); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content]);
+
+  // 搜索结果跳行：切文件后等 Monaco 换好 model 再定位
+  useEffect(() => {
+    if (!reveal || reveal.path !== path) return;
+    const raf = requestAnimationFrame(jumpToReveal);
+    return () => cancelAnimationFrame(raf);
+  }, [reveal?.tick, reveal?.path, path, jumpToReveal]);
 
   const save = useCallback(async () => {
     const ed = editorRef.current;
@@ -93,7 +114,8 @@ export default function CodeEditor({ root, path, ext, content, language, theme, 
     }
     // 编辑模式让编辑器拿焦点（打开文件即可打字）；只读预览或嵌入弹窗（noSave）不抢焦点
     if (!readOnly && !noSave) ed.focus();
-  }, [save, onAddToChat, readOnly, noSave]);
+    if (revealRef.current) requestAnimationFrame(jumpToReveal);
+  }, [save, onAddToChat, readOnly, noSave, jumpToReveal]);
 
   const onChange = useCallback((v: string | undefined) => {
     const next = v ?? '';

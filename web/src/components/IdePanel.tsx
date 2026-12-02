@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
-import { deleteFsFile, getFsFile, getFsTree, type FsEntry, type FsFile } from '../api/client';
+import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FilePlus2, Folder, FolderOpen, FolderPlus, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
+import { createFsEntry, deleteFsFile, getFsFile, getFsTree, pickWorkspaceFolder, renameFsEntry, searchWorkspaceFiles, setWorkspace, type FsEntry, type FsFile } from '../api/client';
 import { revealItemLabel, revealPath } from '../lib/desktop';
+import { buildEntryPathFormats } from '../lib/copy-paths';
 import { extOf, fileHue } from '../lib/highlight';
 import { isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
@@ -40,6 +41,92 @@ function applyEditorTheme(t: EditorTheme) {
   localStorage.setItem(THEME_KEY, t);
 }
 
+interface SearchHit { file: string; line: number; text: string }
+
+/** 模块级自增 token：面板切换/重挂时也不会与 TerminalPanel 已处理的 token 撞车 */
+let nextTermReqToken = 0;
+
+const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const isUnderDir = (p: string, dir: string) => p.startsWith(dir + '/') || p.startsWith(dir + '\\');
+
+function copyText(text: string) {
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    return;
+  }
+  fallbackCopy(text);
+}
+function fallbackCopy(text: string) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+  } catch { /* 剪贴板不可用时静默忽略 */ }
+}
+
+/** IDEA 风格目录标识：只在工作区内的 src 下给 main/test/resources/java 加小徽标 */
+function javaKind(name: string, dirPath: string, root: string): { cls: string; label: string } | null {
+  const n = name.toLowerCase();
+  if (n === 'src') return { cls: 'src', label: 'SRC' };
+  const rel = (isUnderDir(dirPath, root) ? dirPath.slice(root.length + 1) : dirPath).replace(/\\/g, '/');
+  const inSrc = /(^|\/)src\//.test(rel);
+  if (!inSrc) return null;
+  if (n === 'main') return { cls: 'main', label: 'MAIN' };
+  if (n === 'test') return { cls: 'test', label: 'TEST' };
+  if (n === 'resources' || n === 'resource') return { cls: 'resources', label: 'RES' };
+  if (n === 'java') return { cls: 'java', label: 'JAVA' };
+  return null;
+}
+
+/** 文件树内联输入：新建 / 重命名共用一个最小实现，回车提交、Esc 取消 */
+function EntryInput({ initial = '', placeholder, onCommit, onCancel }: {
+  initial?: string; placeholder: string;
+  onCommit: (value: string) => Promise<boolean> | boolean | void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const done = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { inputRef.current?.focus(); inputRef.current?.select(); }, []);
+  const finish = async (commit: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    const trimmed = value.trim();
+    if (commit && trimmed) {
+      const ok = await onCommit(trimmed);
+      if (ok === false) {
+        done.current = false;
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }
+    } else {
+      onCancel();
+    }
+  };
+  return (
+    <input
+      ref={inputRef}
+      className="tree-name-input"
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => setValue(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); void finish(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); void finish(false); }
+      }}
+      onBlur={() => void finish(false)}
+    />
+  );
+}
+
 interface TreeNodeProps {
   entry: FsEntry;
   root: string;
@@ -51,6 +138,12 @@ interface TreeNodeProps {
   onOpen: (path: string) => void;
   /** 右键：把条目抛给面板统一弹菜单（文件/文件夹都能引用到对话） */
   onContext: (e: React.MouseEvent, entry: FsEntry) => void;
+  pending?: { parent: string; dir: boolean } | null;
+  renaming?: string | null;
+  onCommitCreate?: (parent: string, name: string, dir: boolean) => Promise<boolean>;
+  onCancelCreate?: () => void;
+  onCommitRename?: (from: string, name: string) => Promise<boolean>;
+  onCancelRename?: () => void;
 }
 
 /**
@@ -58,12 +151,14 @@ interface TreeNodeProps {
  * memo 很关键：终端每帧输出、拖分割线、滚动都会让 IdePanel 重渲染，
  * 不 memo 的话几百个树节点跟着全部重建（含 icon 组件），点文件时明显卡顿。
  */
-const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, changedPaths, reloadTick, onOpen, onContext }: TreeNodeProps) {
+const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, changedPaths, reloadTick, onOpen, onContext, pending, renaming, onCommitCreate, onCancelCreate, onCommitRename, onCancelRename }: TreeNodeProps) {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FsEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [total, setTotal] = useState(0);
+  const [displayPrefix, setDisplayPrefix] = useState('');
+  const [listedRoot, setListedRoot] = useState(entry.path);
   const lastReload = useRef(reloadTick);
   // 大目录搜索：6300+ 子目录的扁平模块目录按字母截断后，后面的永远点不到
   const [query, setQuery] = useState('');
@@ -75,6 +170,8 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
     setChildren(r.entries || []);
     setTruncated(!!r.truncated);
     setTotal(r.total ?? (r.entries?.length || 0));
+    setDisplayPrefix(r.prefix || '');
+    setListedRoot(r.listedRoot || entry.path);
     setLoading(false);
   }, [root, entry.path]);
 
@@ -86,17 +183,24 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, showSearch]);
 
-  // 刷新按钮 / 删除文件后：已展开目录重新读盘；收起的目录只清缓存，下次展开再拉。
+  // 刷新按钮 / 删除文件后：已展开目录重新读盘；收起的目录清掉缓存与折叠态，下次展开再拉。
   useEffect(() => {
     if (lastReload.current === reloadTick) return;
     lastReload.current = reloadTick;
     if (!entry.dir) return;
     if (open) void load(query);
-    else setChildren(null);
-  }, [reloadTick, open, entry.dir, load, query]);
+    else { setChildren(null); setDisplayPrefix(''); setListedRoot(entry.path); }
+  }, [reloadTick, open, entry.dir, entry.path, load, query]);
 
   // 目录一律不自动展开：打开工作区就把几千个目录全铺开，既慢又没有意义。
   // 用户点哪个展哪个，状态与内容永远一致（不要只改 open 不拉 children）。
+  // 唯独右键「新建文件/文件夹」目标落在本目录时自动展开，让内联输入框立即可见。
+  const wantsCreateHere = entry.dir && !!pending && (pending.parent === listedRoot || pending.parent === entry.path);
+  useEffect(() => {
+    if (!wantsCreateHere) return;
+    if (!open) setOpen(true);
+    if (children === null && !loading) void load();
+  }, [wantsCreateHere, open, children, loading, load]);
 
   const toggle = async () => {
     if (!entry.dir) { onOpen(entry.path); return; }
@@ -106,30 +210,58 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
   };
 
   const ext = extOf(entry.name);
-  const changed = changedPaths.has(entry.path);
+  const nodeName = displayPrefix || entry.name;
+  const folded = !!displayPrefix;
+  const changed = changedPaths.has(entry.path)
+    || (folded && [...changedPaths].some((p) => isUnderDir(p, listedRoot)));
+  const kind = entry.dir
+    ? javaKind(entry.name, entry.path, root)
+    : /^(pom\.xml|build\.gradle(\.kts)?)$/i.test(entry.name) ? { cls: 'maven', label: 'MVN' } : null;
+  const contextEntry = folded ? { ...entry, name: nodeName, path: listedRoot } : entry;
+  const renameTarget = contextEntry.path;
+  const renameInitial = folded ? baseName(listedRoot) : entry.name;
+  const isRenaming = renaming === renameTarget;
+  const rowCls = 'tree-row' + (activePath === entry.path ? ' active' : '') + (changed ? ' changed' : '')
+    + (folded ? ' tree-package-folded' : '') + (kind ? ` tree-kind-${kind.cls}` : '');
+  const rowIcons = (
+    <>
+      {entry.dir ? (
+        <>
+          {open ? <ChevronDown size={12} className="tree-arrow" /> : <ChevronRight size={12} className="tree-arrow" />}
+          {folded
+            ? <Package size={13} className="tree-package-icon" />
+            : open ? <FolderOpen size={13} className="tree-folder" /> : <Folder size={13} className="tree-folder" />}
+        </>
+      ) : (
+        <>
+          <span className="tree-arrow-spacer" />
+          <FileCode2 size={13} style={{ color: fileHue(ext) }} />
+        </>
+      )}
+      {kind && <span className={`tree-kind-badge ${kind.cls}`}>{kind.label}</span>}
+    </>
+  );
   return (
     <div className="tree-node">
-      <button
-        className={'tree-row' + (activePath === entry.path ? ' active' : '') + (changed ? ' changed' : '')}
-        style={{ paddingLeft: 8 + depth * 14 }}
-        onClick={() => void toggle()}
-        onContextMenu={(e) => onContext(e, entry)}
-        title={entry.path}
-      >
-        {entry.dir ? (
-          <>
-            {open ? <ChevronDown size={12} className="tree-arrow" /> : <ChevronRight size={12} className="tree-arrow" />}
-            {open ? <FolderOpen size={13} className="tree-folder" /> : <Folder size={13} className="tree-folder" />}
-          </>
-        ) : (
-          <>
-            <span className="tree-arrow-spacer" />
-            <FileCode2 size={13} style={{ color: fileHue(ext) }} />
-          </>
-        )}
-        <span className="tree-name">{entry.name}</span>
-        {changed && <span className="tree-changed-dot" title="Agent 本轮修改过" />}
-      </button>
+      {isRenaming ? (
+        <div className={rowCls} style={{ paddingLeft: 8 + depth * 14 }}>
+          {rowIcons}
+          <EntryInput initial={renameInitial} placeholder="新名称"
+            onCommit={(name) => onCommitRename?.(renameTarget, name)} onCancel={() => onCancelRename?.()} />
+        </div>
+      ) : (
+        <button
+          className={rowCls}
+          style={{ paddingLeft: 8 + depth * 14 }}
+          onClick={() => void toggle()}
+          onContextMenu={(e) => onContext(e, contextEntry)}
+          title={folded ? listedRoot : entry.path}
+        >
+          {rowIcons}
+          <span className="tree-name">{nodeName}</span>
+          {changed && <span className="tree-changed-dot" title="Agent 本轮修改过" />}
+        </button>
+      )}
       {entry.dir && open && (
         <div className="tree-children">
           {/* 项数过多时给搜索入口：不搜索就只能看到字母序前 400 项 */}
@@ -146,10 +278,19 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
             </div>
           )}
           {loading && <div className="tree-loading" style={{ paddingLeft: 22 + depth * 14 }}>加载中…</div>}
+          {wantsCreateHere && !loading && (
+            <div className="tree-new-row" style={{ paddingLeft: 34 + depth * 14 }}>
+              <EntryInput placeholder={pending.dir ? '文件夹名称' : 'README.md / Main.java / App.vue / .gitignore'}
+                onCommit={(name) => onCommitCreate?.(listedRoot, name, pending.dir)} onCancel={() => onCancelCreate?.()} />
+            </div>
+          )}
           {children?.map((c) => (
             <TreeNode key={c.path} entry={c} root={root} depth={depth + 1}
               activePath={activePath} changedPaths={changedPaths} reloadTick={reloadTick}
-              onOpen={onOpen} onContext={onContext} />
+              onOpen={onOpen} onContext={onContext}
+              pending={pending} renaming={renaming}
+              onCommitCreate={onCommitCreate} onCancelCreate={onCancelCreate}
+              onCommitRename={onCommitRename} onCancelRename={onCancelRename} />
           ))}
           {children && children.length === 0 && !loading && (
             <div className="tree-loading" style={{ paddingLeft: 22 + depth * 14 }}>{query ? '无匹配' : '（空）'}</div>
@@ -187,10 +328,11 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   /** 把文件 / 文件夹 / 代码片段作为引用塞进对话框（右键菜单用） */
   onAddRef: (a: import('@paw/shared').Attachment) => void;
   /** 打开 .html 时自动在内置浏览器预览（走本地 HTTP，相对资源才解析得了） */
-  onPreviewHtml?: (path: string) => void;
+  onPreviewHtml?: (path: string, forceReload?: boolean) => void;
 }) {
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [treeErr, setTreeErr] = useState('');
+  const [workspaceMissing, setWorkspaceMissing] = useState(false);
   /** 递增触发所有已展开目录重新读盘（刷新按钮 / 删除文件后） */
   const [treeReloadTick, setTreeReloadTick] = useState(0);
   const [tabs, setTabs] = useState<IdeTab[]>([]);
@@ -219,6 +361,25 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   const editorRef = useRef<HTMLDivElement>(null);
   // 右键菜单（文件树条目 / 代码选区）
   const [ctx, setCtx] = useState<{ x: number; y: number; items: CtxItem[] } | null>(null);
+  // 文件树内联新建 / 重命名
+  const [pending, setPending] = useState<{ parent: string; dir: boolean } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  // 全局代码搜索（复用服务端 search_content）
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchNote, setSearchNote] = useState('');
+  const [searching, setSearching] = useState(false);
+  // 搜索结果跳行：附带目标 path，防止切到其他文件时误跳旧行号；tick 递增保证同一行可重复定位
+  const [reveal, setReveal] = useState<{ path: string; line: number; tick: number } | null>(null);
+  // 终端：当前新建会话的工作目录 + 新开会话触发计数
+  const [termCwd, setTermCwd] = useState(root);
+  const [termCreateToken, setTermCreateToken] = useState(0);
+  const openFileSeqRef = useRef(0);
+  const treeLoadSeqRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const activeStateRef = useRef({ activePath, file, fileLoading });
+  activeStateRef.current = { activePath, file, fileLoading };
   // 代码区保底 340px：面板变窄时文件树自动让位（而不是把代码压成一条缝）
   const treeResize = useColumnResize(treeWidth, setTreeWidth, {
     min: TREE_MIN,
@@ -228,27 +389,60 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   });
 
   const loadTree = useCallback(async () => {
+    const seq = ++treeLoadSeqRef.current;
     const r = await getFsTree(root, '.');
-    if (r.error) { setTreeErr(r.error); setTree([]); }
+    if (seq !== treeLoadSeqRef.current) return;
+    const missing = !!r.error && /ENOENT|no such file/i.test(r.error);
+    setWorkspaceMissing(missing);
+    if (r.error && !missing) { setTreeErr(r.error); setTree([]); }
+    else if (missing) { setTreeErr(''); setTree([]); }
     else { setTreeErr(''); setTree(r.entries || []); }
     setTreeReloadTick((v) => v + 1);
   }, [root]);
 
-  useEffect(() => { void loadTree(); setTabs([]); setActivePath(null); setFile(null); }, [loadTree]);
+  useEffect(() => {
+    void loadTree();
+    setTabs([]);
+    setActivePath(null);
+    setFile(null);
+    setDirtyPaths(new Set());
+    setPending(null);
+    setRenaming(null);
+    setReveal(null);
+    setSearchHits([]);
+    setSearchNote('');
+    setSearching(false);
+  }, [loadTree]);
+  useEffect(() => { setTermCwd(root); }, [root]);
+  useEffect(() => () => { searchAbortRef.current?.abort(); }, []);
 
-  const openFile = useCallback(async (path: string) => {
-    const name = path.split(/[\\/]/).pop() || path;
+  const chooseWorkspace = useCallback(async () => {
+    try {
+      const desktop = (window as unknown as { pawDesktop?: { pickFolder: () => Promise<string | null> } }).pawDesktop;
+      const picked = desktop ? await desktop.pickFolder() : await pickWorkspaceFolder();
+      if (picked) await setWorkspace(picked);
+    } catch { /* 用户取消选择：保持当前空态 */ }
+  }, []);
+
+  const openFile = useCallback(async (path: string, line?: number) => {
+    const name = baseName(path);
     setTabs((prev) => prev.some((t) => t.path === path) ? prev : [...prev, { path, name }]);
+    if (line && line > 0) setReveal((prev) => ({ path, line, tick: (prev?.tick || 0) + 1 }));
+    else setReveal(null);
+    const cur = activeStateRef.current;
+    if (path === cur.activePath && cur.file && !cur.file.error && !cur.fileLoading) return;
     setActivePath(path);
+    const seq = ++openFileSeqRef.current;
     setFileLoading(true);
     const f = await getFsFile(root, path);
+    if (seq !== openFileSeqRef.current) return;
     setFile(f);
     setFileLoading(false);
   }, [root]);
 
   /** 引用用的相对路径 */
   const relOf = useCallback((abs: string) =>
-    abs.startsWith(root + '/') ? abs.slice(root.length + 1) : abs, [root]);
+    isUnderDir(abs, root) ? abs.slice(root.length + 1) : abs, [root]);
 
   /** 文件 / 文件夹 → 对话引用（内容用后端已有的 <file> 注入通道） */
   const addEntryRef = useCallback(async (entry: FsEntry) => {
@@ -320,6 +514,129 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     await loadTree();
   }, [root, tabs, activePath, loadTree]);
 
+  const cancelCreate = useCallback(() => setPending(null), []);
+  const cancelRename = useCallback(() => setRenaming(null), []);
+
+  const createEntry = useCallback(async (parent: string, name: string, dir: boolean): Promise<boolean> => {
+    const r = await createFsEntry(root, parent, name, dir);
+    if ('error' in r) { window.alert(`新建失败：${r.error}`); return false; }
+    setPending(null);
+    await loadTree();
+    if (!dir) await openFile(r.path);
+    return true;
+  }, [root, loadTree, openFile]);
+
+  const renameEntry = useCallback(async (from: string, name: string): Promise<boolean> => {
+    const r = await renameFsEntry(root, from, name);
+    if ('error' in r) { window.alert(`重命名失败：${r.error}`); return false; }
+    setRenaming(null);
+    const to = r.path;
+    if (to === from) return true;
+    const move = (p: string) => p === from ? to : isUnderDir(p, from) ? to + p.slice(from.length) : p;
+    setTabs((prev) => prev.map((t) => ({ ...t, path: move(t.path), name: t.path === from ? baseName(to) : t.name })));
+    setDirtyPaths((prev) => new Set([...prev].map(move)));
+    const curActive = activeStateRef.current.activePath;
+    setActivePath((prev) => prev ? move(prev) : prev);
+    if (curActive && move(curActive) !== curActive) {
+      const nextActive = move(curActive);
+      const seq = ++openFileSeqRef.current;
+      void getFsFile(root, nextActive).then((f) => {
+        if (seq === openFileSeqRef.current) setFile(f);
+      });
+    }
+    await loadTree();
+    return true;
+  }, [root, loadTree]);
+
+  const runSearch = useCallback(async (q: string) => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    if (q.trim().length < 2) { setSearching(false); setSearchHits([]); setSearchNote(''); return; }
+    const ac = new AbortController();
+    searchAbortRef.current = ac;
+    setSearching(true);
+    const r = await searchWorkspaceFiles(root, q, undefined, ac.signal);
+    if (ac.signal.aborted || r.aborted) return;
+    setSearching(false);
+    if (r.error) { setSearchNote(r.error); setSearchHits([]); return; }
+    const hits: SearchHit[] = [];
+    const notes: string[] = [];
+    for (const line of (r.output || '').split('\n')) {
+      const m = /^(.+?):(\d+): (.*)$/.exec(line);
+      if (m && Number(m[2]) > 0) hits.push({ file: m[1], line: Number(m[2]), text: m[3] });
+      else if (line.startsWith('…') || line.startsWith('没有命中') || line.startsWith('正则无效') || line.startsWith('路径不存在')) notes.push(line);
+    }
+    setSearchHits(hits);
+    setSearchNote(notes.join(' ') || `${hits.length} 条结果`);
+  }, [root]);
+
+  useEffect(() => {
+    if (!searchOpen) {
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+      setSearching(false);
+      return;
+    }
+    const t = setTimeout(() => void runSearch(searchQuery), 250);
+    return () => clearTimeout(t);
+  }, [searchOpen, searchQuery, runSearch]);
+
+  const dirOf = useCallback((p: string) => {
+    const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+    return i > 0 ? p.slice(0, i) : root;
+  }, [root]);
+
+  /** 生成复制路径菜单项：完整路径 / 相对工作区 / Java 包路径 + IDEA 全格式子菜单 */
+  const buildCopyItems = useCallback((targetPath: string, isDir: boolean, withShortcuts = false): CtxItem[] => {
+    const f = buildEntryPathFormats(root, targetPath, isDir);
+    const hasJvmItems = !!(f.javaPackage || f.javaFqn || f.javaImport);
+    const moreItems: CtxItem[] = [
+      { label: '完整路径（Absolute Path）', hint: f.absolute, onClick: () => copyText(f.absolute) },
+      { label: '相对工作区路径（Content Root）', hint: f.relative, onClick: () => copyText(f.relative) },
+      ...(f.sourceRootRelative ? [{
+        label: '相对源码根路径（Source Root）',
+        hint: f.sourceRootRelative,
+        onClick: () => copyText(f.sourceRootRelative!),
+      }] : []),
+      ...(hasJvmItems ? [
+        { separator: true, label: '' },
+        ...(f.javaPackage ? [{ label: '包路径（Package）', hint: f.javaPackage, onClick: () => copyText(f.javaPackage!) }] : []),
+        ...(f.javaFqn ? [{ label: '完整类名 / 引用（Reference）', hint: f.javaFqn, onClick: () => copyText(f.javaFqn!) }] : []),
+        ...(f.javaImport ? [{ label: 'Import 语句', hint: f.javaImport, onClick: () => copyText(f.javaImport!) }] : []),
+      ] : []),
+      { separator: true, label: '' },
+      { label: isDir ? '文件夹名（Name）' : '文件名（File Name）', hint: f.name, onClick: () => copyText(f.name) },
+      ...(f.stem && f.stem !== f.javaFqn ? [{ label: '名称（不含扩展名）', hint: f.stem, onClick: () => copyText(f.stem!) }] : []),
+      ...(f.posixAbsolute ? [{ label: 'POSIX 路径（/ 分隔）', hint: f.posixAbsolute, onClick: () => copyText(f.posixAbsolute!) }] : []),
+      { label: 'File URI', hint: f.fileUri, onClick: () => copyText(f.fileUri) },
+    ];
+    return [
+      {
+        label: '复制完整路径',
+        icon: <Copy size={13} />,
+        hint: withShortcuts ? '⌥⌘C' : f.absolute,
+        onClick: () => copyText(f.absolute),
+      },
+      {
+        label: '复制相对路径',
+        icon: <Copy size={13} />,
+        hint: withShortcuts ? '⌥⇧⌘C' : f.relative,
+        onClick: () => copyText(f.relative),
+      },
+      ...(f.javaPackage ? [{
+        label: '复制包路径',
+        icon: <Package size={13} />,
+        hint: f.javaPackage,
+        onClick: () => copyText(f.javaPackage!),
+      }] : []),
+      {
+        label: '复制路径 / 引用',
+        icon: <Copy size={13} />,
+        children: moreItems,
+      },
+    ];
+  }, [root]);
+
   const onTreeContext = useCallback((e: React.MouseEvent, entry: FsEntry) => {
     e.preventDefault();
     e.stopPropagation();
@@ -338,6 +655,38 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
           hint: entry.name,
           onClick: () => void addEntryRef(entry),
         },
+        { separator: true, label: '' },
+        ...buildCopyItems(entry.path, entry.dir),
+        { separator: true, label: '' },
+        {
+          label: '新建文件',
+          icon: <FilePlus2 size={13} />,
+          hint: '当前目录',
+          onClick: () => setPending({ parent: entry.dir ? entry.path : dirOf(entry.path), dir: false }),
+        },
+        {
+          label: '新建文件夹',
+          icon: <FolderPlus size={13} />,
+          hint: '当前目录',
+          onClick: () => setPending({ parent: entry.dir ? entry.path : dirOf(entry.path), dir: true }),
+        },
+        {
+          label: '重命名',
+          icon: <Pencil size={13} />,
+          hint: baseName(entry.path),
+          onClick: () => setRenaming(entry.path),
+        },
+        {
+          label: '在此打开终端',
+          icon: <SquareTerminal size={13} />,
+          hint: entry.dir ? baseName(entry.path) : baseName(dirOf(entry.path)),
+          onClick: () => {
+            setTermCwd(entry.dir ? entry.path : dirOf(entry.path));
+            setTermCreateToken(++nextTermReqToken);
+            setTermOpen(true);
+            localStorage.setItem(TERM_OPEN_KEY, '1');
+          },
+        },
         ...(!entry.dir ? [{
           label: '删除文件',
           icon: <Trash2 size={13} />,
@@ -346,7 +695,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         }] : []),
       ],
     });
-  }, [addEntryRef, deleteEntry]);
+  }, [addEntryRef, buildCopyItems, deleteEntry, dirOf]);
 
   /** 代码区右键：有选中就给片段，没选中就给整个文件 */
   // Agent 改了正在看的文件 → 自动重载内容
@@ -385,14 +734,61 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
 
   /** Tab 右键：关掉除它以外的；它自己变成唯一 tab，内容不变 */
   const closeOtherTabs = (path: string) => {
-    setTabs([tabs.find((t) => t.path === path)!]);
+    const keep = tabs.find((t) => t.path === path);
+    if (!keep) return;
+    setTabs([keep]);
     activateTab(path);
   };
   const closeAllTabs = () => {
     setTabs([]);
     activateTab(null);
   };
-  const copyText = (text: string) => { void navigator.clipboard.writeText(text).catch(() => {}); };
+
+  // 菜单里提示的快捷键在这里真正落地：
+  // - 终端和普通输入框内不抢键
+  // - Monaco 内把 Cmd+F（文件内查找）和 Cmd+K（编辑器 chord）留给 Monaco，用 Shift+Cmd+F 呼出全局搜索
+  // - 用 e.code 识别按键，避免 macOS Option 组合产生 ç / ® 导致失效
+  const chordRef = useRef(false);
+  const chordTimerRef = useRef<number | null>(null);
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.xterm')) return;
+    const inMonaco = !!target?.closest('.monaco-editor');
+    if (!inMonaco && target?.closest('input, textarea, [contenteditable="true"]')) return;
+    if (e.key === 'Meta' || e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt') return;
+    if (chordRef.current) {
+      chordRef.current = false;
+      if (chordTimerRef.current !== null) { window.clearTimeout(chordTimerRef.current); chordTimerRef.current = null; }
+      if (e.code === 'KeyW') { e.preventDefault(); closeAllTabs(); return; }
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod) return;
+    if (e.code === 'KeyK' && !e.altKey && !e.shiftKey && !inMonaco) {
+      chordRef.current = true;
+      if (chordTimerRef.current !== null) window.clearTimeout(chordTimerRef.current);
+      chordTimerRef.current = window.setTimeout(() => { chordRef.current = false; chordTimerRef.current = null; }, 1200);
+      e.preventDefault(); return;
+    }
+    if (e.code === 'KeyW' && !e.altKey && !e.shiftKey && activePath) { e.preventDefault(); closeTab(activePath); return; }
+    if (e.code === 'KeyW' && !e.altKey && e.shiftKey && activePath) { e.preventDefault(); closeOtherTabs(activePath); return; }
+    if (e.code === 'KeyF' && !e.altKey && !workspaceMissing && (e.shiftKey || !inMonaco)) {
+      e.preventDefault(); setSearchOpen((v) => !v); return;
+    }
+    if (e.code === 'Backquote' && !e.altKey && !e.shiftKey) { e.preventDefault(); toggleTerm(); return; }
+    if (e.altKey && e.code === 'KeyC' && activePath) {
+      e.preventDefault(); copyText(e.shiftKey ? relOf(activePath) : activePath); return;
+    }
+    if (e.altKey && e.code === 'KeyR' && !e.shiftKey && activePath) { e.preventDefault(); revealPath(activePath); }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (chordTimerRef.current !== null) window.clearTimeout(chordTimerRef.current);
+    };
+  }, []);
 
   /** 标签页右键菜单：添加到 Paw 对话 / 关闭 / 复制路径 / 在文件管理器中显示 */
   const onTabContext = (e: React.MouseEvent, tab: IdeTab) => {
@@ -406,13 +802,12 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         { label: '添加到 Paw 对话', icon: <Plus size={13} />, hint: tab.name,
           onClick: () => void addEntryRef({ name: tab.name, path: tab.path, dir: false }) },
         { label: '关闭', hint: '⌘W', onClick: () => closeTab(tab.path) },
-        { label: '关闭其他', hint: '⌥⌘T', disabled: tabs.length <= 1, onClick: () => closeOtherTabs(tab.path) },
+        { label: '关闭其他', hint: '⇧⌘W', disabled: tabs.length <= 1, onClick: () => closeOtherTabs(tab.path) },
         { separator: true, label: '', onClick: () => {} },
         { label: '全部关闭', hint: '⌘K W', onClick: closeAllTabs },
-        { separator: true, label: '', onClick: () => {} },
-        { label: '复制路径', icon: <Copy size={13} />, hint: '⌥⌘C', onClick: () => copyText(tab.path) },
-        { label: '复制相对路径', icon: <Copy size={13} />, hint: '⌥⇧⌘C', onClick: () => copyText(relOf(tab.path)) },
-        { separator: true, label: '', onClick: () => {} },
+        { separator: true, label: '' },
+        ...buildCopyItems(tab.path, false, true),
+        { separator: true, label: '' },
         { label: revealItemLabel(), hint: '⌥⌘R', onClick: () => revealPath(tab.path) },
       ],
     });
@@ -470,8 +865,12 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             if (d) next.add(activePath!); else next.delete(activePath!);
             return next;
           })}
-          onSaved={(size) => setFile((f) => f ? { ...f, size } : f)}
+          onSaved={(size) => {
+            setFile((f) => f ? { ...f, size } : f);
+            if (activePath && isHtmlPreviewable(extOf(activePath))) onPreviewHtml?.(activePath, true);
+          }}
           onAddToChat={addEditorToChat}
+          reveal={reveal || undefined}
         />
       )}
     </div>
@@ -491,6 +890,19 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         <div className="ide-tree-head">
           <Folder size={14} />
           <span className="ide-tree-root" title={root}>{root.split(/[\\/]/).filter(Boolean).pop()}</span>
+          <Tips label="全局搜索代码（⇧⌘F）">
+            <button className={'ide-icon-btn' + (searchOpen ? ' active' : '')} aria-label="全局搜索代码"
+              disabled={workspaceMissing}
+              onClick={() => setSearchOpen((v) => !v)}><Search size={14} /></button>
+          </Tips>
+          <Tips label="新建文件">
+            <button className="ide-icon-btn" aria-label="新建文件" disabled={workspaceMissing}
+              onClick={() => setPending({ parent: root, dir: false })}><FilePlus2 size={14} /></button>
+          </Tips>
+          <Tips label="新建文件夹">
+            <button className="ide-icon-btn" aria-label="新建文件夹" disabled={workspaceMissing}
+              onClick={() => setPending({ parent: root, dir: true })}><FolderPlus size={14} /></button>
+          </Tips>
           <Tips label="刷新文件树">
             <button className="ide-icon-btn" aria-label="刷新文件树" onClick={() => void loadTree()}><RefreshCw size={14} /></button>
           </Tips>
@@ -498,22 +910,77 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             <button className="ide-icon-btn" aria-label="隐藏文件树" onClick={() => setTreeHidden(true)}><PanelLeftClose size={14} /></button>
           </Tips>
         </div>
-        <div className="ide-tree-body">
-          {treeErr && <div className="tree-loading">{treeErr}</div>}
-          {tree.map((e) => (
+        <div className="ide-tree-body" onContextMenu={(e) => {
+          if (workspaceMissing || (e.target as HTMLElement).closest('.tree-row')) return;
+          e.preventDefault();
+          setCtx({
+            x: e.clientX, y: e.clientY,
+            items: [
+              { label: '新建文件', icon: <FilePlus2 size={13} />, hint: 'README.md / Main.java / .gitignore',
+                onClick: () => setPending({ parent: root, dir: false }) },
+              { label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setPending({ parent: root, dir: true }) },
+              { separator: true, label: '', onClick: () => {} },
+              { label: '刷新文件树', icon: <RefreshCw size={13} />, onClick: () => void loadTree() },
+            ],
+          });
+        }}>
+          {workspaceMissing && (
+            <div className="ide-workspace-missing">
+              <FolderPlus size={28} strokeWidth={1.4} />
+              <strong>工作区不存在</strong>
+              <p>当前工作区目录已被移动或删除。</p>
+              <button onClick={() => void chooseWorkspace()}>新建工作区（文件夹）</button>
+            </div>
+          )}
+          {!workspaceMissing && treeErr && <div className="tree-loading">{treeErr}</div>}
+          {!workspaceMissing && pending?.parent === root && (
+            <div className="tree-new-row" style={{ paddingLeft: 20 }}>
+              <EntryInput placeholder={pending.dir ? '文件夹名称' : 'README.md / Main.java / App.vue / .gitignore'}
+                onCommit={(name) => createEntry(root, name, pending.dir)} onCancel={cancelCreate} />
+            </div>
+          )}
+          {!workspaceMissing && tree.map((e) => (
             <TreeNode key={e.path} entry={e} root={root} depth={0}
               activePath={activePath} changedPaths={changedPaths} reloadTick={treeReloadTick}
-              onOpen={openFile} onContext={onTreeContext} />
+              onOpen={openFile} onContext={onTreeContext}
+              pending={pending} renaming={renaming}
+              onCommitCreate={createEntry}
+              onCancelCreate={cancelCreate}
+              onCommitRename={renameEntry}
+              onCancelRename={cancelRename} />
           ))}
-          {!treeErr && tree.length === 0 && <div className="tree-loading">（空目录）</div>}
+          {!workspaceMissing && !treeErr && tree.length === 0 && <div className="tree-loading">空目录，右键新建文件或文件夹</div>}
         </div>
       </div>
       {!treeHidden && <div className="col-resizer in-ide" title="拖动调整文件树宽度（双击还原）" {...treeResize} />}
       <div className="ide-editor" ref={editorRef}>
+        {searchOpen && (
+          <div className="ide-search-panel">
+            <div className="ide-search-head">
+              <Search size={14} />
+              <input autoFocus value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setSearchOpen(false); }}
+                placeholder="在工作区搜索（正则，至少 2 个字符）" aria-label="工作区搜索" />
+              {searchQuery && <button className="ide-search-clear" aria-label="清空搜索" onClick={() => setSearchQuery('')}><X size={12} /></button>}
+              <button className="ide-search-close" aria-label="关闭搜索" onClick={() => setSearchOpen(false)}><X size={14} /></button>
+            </div>
+            <div className="ide-search-note">{searching ? '搜索中…' : searchNote || '输入关键词开始搜索'}</div>
+            <div className="ide-search-list">
+              {searchHits.map((h, i) => (
+                <button key={`${h.file}:${h.line}:${i}`} className="ide-search-hit"
+                  onClick={() => { void openFile(h.file, h.line); setSearchOpen(false); }}>
+                  <span className="ide-search-file">{relOf(h.file)}</span>
+                  <span className="ide-search-line">:{h.line}</span>
+                  <span className="ide-search-text">{h.text}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="ide-tabs">
           {tabs.map((t) => (
             <div key={t.path} className={'ide-tab' + (t.path === activePath ? ' active' : '') + (changedPaths.has(t.path) || dirtyPaths.has(t.path) ? ' changed' : '')}
-              onClick={() => { setActivePath(t.path); void getFsFile(root, t.path).then(setFile); }}
+              onClick={() => void openFile(t.path)}
               onContextMenu={(e) => onTabContext(e, t)} title={t.path}>
               <FileCode2 size={12} style={{ color: fileHue(extOf(t.name)) }} />
               <span>{t.name}</span>
@@ -563,7 +1030,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         ) : codePane}
         {/* 内置终端：真实 shell，命令全放开；占编辑区下方，高度可拖 */}
         {termOpen && (
-          <TerminalPanel cwd={root} height={termHeight} onResize={setTermHeight} onClose={toggleTerm} />
+          <TerminalPanel cwd={termCwd} createToken={termCreateToken} height={termHeight} onResize={setTermHeight} onClose={toggleTerm} />
         )}
         <div className="ide-statusbar">
           <span className="ide-status-path" title={activePath || root}>{activePath || root}</span>

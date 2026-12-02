@@ -60,7 +60,7 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace } from './fs-api.js';
 import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
@@ -258,6 +258,38 @@ app.delete('/api/fs/file', async (c) => {
   const { root, path: file } = await c.req.json() as { root?: string; path?: string };
   if (!root || !file) return c.json({ error: '缺少 root/path' }, 400);
   const r = await deleteWorkspaceFile(root, file);
+  return 'error' in r ? c.json(r, 400) : c.json(r);
+});
+// IDE 全局代码搜索：复用 search_content 工具，命中上限与 Agent 侧一致（200 条）
+app.get('/api/fs/search', async (c) => {
+  const root = c.req.query('root');
+  const q = (c.req.query('q') || '').trim();
+  if (!root) return c.json({ error: '缺少 root' }, 400);
+  if (q.length < 2) return c.json({ output: '' });
+  try {
+    const output = await searchWorkspace(root, q, c.req.query('glob') || undefined, c.req.raw.signal);
+    return c.json({ output });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+// IDE 文件树新建文件/文件夹
+app.post('/api/fs/create', async (c) => {
+  const body = await c.req.json().catch(() => null) as { root?: unknown; parent?: unknown; name?: unknown; dir?: unknown } | null;
+  if (!body || typeof body.root !== 'string' || !body.root || typeof body.name !== 'string' || !body.name) {
+    return c.json({ error: '缺少 root/name' }, 400);
+  }
+  const parent = typeof body.parent === 'string' && body.parent ? body.parent : '.';
+  const r = await createWorkspaceEntry(body.root, parent, body.name, body.dir === true);
+  return 'error' in r ? c.json(r, 400) : c.json(r);
+});
+// IDE 文件树重命名（同目录内）
+app.post('/api/fs/rename', async (c) => {
+  const body = await c.req.json().catch(() => null) as { root?: unknown; from?: unknown; name?: unknown } | null;
+  if (!body || typeof body.root !== 'string' || !body.root || typeof body.from !== 'string' || !body.from || typeof body.name !== 'string' || !body.name) {
+    return c.json({ error: '缺少 root/from/name' }, 400);
+  }
+  const r = await renameWorkspaceEntry(body.root, body.from, body.name);
   return 'error' in r ? c.json(r, 400) : c.json(r);
 });
 // Markdown 预览里的图片：返回真实字节 + 正确 MIME（路径同样限制在工作区内）

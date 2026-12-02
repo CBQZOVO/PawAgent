@@ -191,15 +191,20 @@ const themeObserver = new MutationObserver(() => {
 });
 themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-editor-theme'] });
 
+/** 已处理过的「在此打开终端」请求 token（模块级持久化，面板收起再展开不会漏建或重放） */
+let handledCreateToken = 0;
+
 /**
  * IDE 内置终端面板：真实交互式 shell（PTY），命令全放开、不做任何限制。
  * 多标签、可重连、随 GitHub 主题换色；收起面板不杀会话，展开原样接回。
  */
-export default function TerminalPanel({ cwd, onClose, height, onResize }: {
+export default function TerminalPanel({ cwd, onClose, height, onResize, createToken = 0 }: {
   cwd: string | null;
   onClose: () => void;
   height: number;
   onResize: (h: number) => void;
+  /** 递增即新开一个终端会话，用当前 cwd（文件树「在此打开终端」） */
+  createToken?: number;
 }) {
   const [, forceRender] = useState(0);
   const bump = useCallback(() => forceRender((n) => n + 1), []);
@@ -209,7 +214,19 @@ export default function TerminalPanel({ cwd, onClose, height, onResize }: {
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
 
-  useEffect(() => { void getTerminalInfo(cwd).then(setInfo); }, [cwd]);
+  useEffect(() => {
+    let cancelled = false;
+    void getTerminalInfo(cwd).then((v) => { if (!cancelled) setInfo(v); });
+    return () => { cancelled = true; };
+  }, [cwd]);
+
+  useEffect(() => {
+    if (createToken <= handledCreateToken) return;
+    handledCreateToken = createToken;
+    const s = createSession(cwdRef.current);
+    setActiveId(s.id);
+    bump();
+  }, [createToken, bump]);
 
   // 订阅会话状态变化（连接中/已连接/断开/错误消息）
   useEffect(() => {

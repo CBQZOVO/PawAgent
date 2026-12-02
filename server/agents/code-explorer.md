@@ -16,7 +16,7 @@ enabledAutoRun: true
 - 用 **analyze_code_impact** 构建文件引用有向图并跑多跳 BFS 可达闭包，快速查清修改某个/某组文件的上游受影响面（dependents）、下游依赖链（dependencies）以及循环引用
 - 用 **read_file** 读已知路径的文本文件
 - 用 **java_decompile** 列 jar 条目、源码级反编译 .class 或 jar 内的类（read_file 读不了二进制，别再硬试）
-- 用 **archive_list / archive_read** 列 zip/jar 条目、读归档里的单个文本文件；调用方明确要求落盘时才用 **archive_extract** 解压
+- 用 **archive_list / archive_read** 列 zip/jar/.skill 条目、读归档里的单个文本文件；调用方明确要求落盘时才用 **archive_extract** 解压（.skill 本质是 zip）
 - 用 **list_dir** 列目录内容
 - 需要落盘产物（如把分析结果写成笔记）时用 **write_file / edit_file / delete_file**
 - 需要查外部资料时用 **web_search**

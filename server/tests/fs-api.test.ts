@@ -1,10 +1,11 @@
 // IDE 文件服务测试：大目录搜索、大文件部分预览、路径越界防护。
 // 用临时目录造真实场景（不依赖用户工作区），运行：pnpm --filter @paw/server test
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, stat, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, deleteWorkspaceFile } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, deleteWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace } from '../src/fs-api.js';
+import { templateForFile } from '../src/tools/file-templates.js';
 
 let pass = 0;
 let total = 0;
@@ -177,6 +178,93 @@ try {
     } finally {
       if (prevHome === undefined) delete process.env.HOME;
       else process.env.HOME = prevHome;
+    }
+  });
+
+  await test('新建文件/文件夹、重命名与同名校验', async () => {
+    const created = await createWorkspaceEntry(root, '.', 'new-file.txt', false);
+    assert.ok(!('error' in created), JSON.stringify(created));
+    assert.equal(await readFile(created.path, 'utf8'), '');
+    const dir = await createWorkspaceEntry(root, '.', 'new-dir', true);
+    assert.ok(!('error' in dir), JSON.stringify(dir));
+    assert.ok((await stat(dir.path)).isDirectory());
+    assert.ok('error' in await createWorkspaceEntry(root, '.', 'new-file.txt', false));
+    const renamed = await renameWorkspaceEntry(root, created.path, 'renamed.txt');
+    assert.ok(!('error' in renamed), JSON.stringify(renamed));
+    assert.equal(renamed.path, path.join(root, 'renamed.txt'));
+    assert.ok('error' in await renameWorkspaceEntry(root, renamed.path, 'new-dir'));
+    assert.ok('error' in await createWorkspaceEntry(root, '.', '../escape.txt', false));
+  });
+
+  await test('工作区代码搜索复用 search_content', async () => {
+    await writeFile(path.join(root, 'search-me.ts'), 'const pawMarker = 1;\n');
+    const out = await searchWorkspace(root, 'pawMarker', '*.ts');
+    assert.match(out, /search-me\.ts:1: const pawMarker = 1;/);
+  });
+
+  await test('Java 包连续单子目录折叠为 com.xxx.xxx', async () => {
+    const base = path.join(root, 'src/main/java/com/inspures/demo');
+    await mkdir(path.join(base, 'api'), { recursive: true });
+    await mkdir(path.join(base, 'core'), { recursive: true });
+    await writeFile(path.join(base, 'api', 'Api.java'), 'class Api {}\n');
+    const r = await listTree(root, 'src/main/java/com');
+    assert.ok(!('error' in r), JSON.stringify(r));
+    if ('error' in r) return;
+    assert.equal(r.prefix, 'com.inspures.demo');
+    assert.deepEqual(r.entries.map((e) => e.name).sort(), ['api', 'core']);
+    assert.equal(r.listedRoot, base);
+  });
+
+  await test('新建文件模板覆盖 README/Java/Go/Vue/CI/gitignore', async () => {
+    assert.match(templateForFile('README.md'), /# 项目说明/);
+    assert.match(templateForFile('Demo.java'), /public class Demo/);
+    assert.match(templateForFile('main.go'), /package main/);
+    assert.match(templateForFile('App.vue'), /<script setup lang="ts">/);
+    assert.match(templateForFile('.gitlab-ci.yml'), /stages:/);
+    const ignore = templateForFile('.gitignore');
+    assert.match(ignore, /Java \/ Maven \/ Gradle/);
+    assert.match(ignore, /Go/);
+    assert.match(ignore, /Node \/ Vue/);
+    assert.match(ignore, /Python/);
+    const created = await createWorkspaceEntry(root, '.', 'Template.java', false);
+    assert.ok(!('error' in created), JSON.stringify(created));
+    assert.match(await readFile(created.path, 'utf8'), /public class Template/);
+    assert.match(templateForFile('My "Weird" Page.vue'), /<div class="My-Weird-Page">/);
+  });
+
+  await test('边界防护：拒绝重命名工作区根、允许仅改大小写、Java 折叠跳过 SKIP 且不折叠根', async () => {
+    assert.ok('error' in await renameWorkspaceEntry(root, '.', 'hacked'));
+    assert.ok('error' in await renameWorkspaceEntry(root, root, 'hacked'));
+    const f = await createWorkspaceEntry(root, '.', 'casefile.txt', false);
+    assert.ok(!('error' in f), JSON.stringify(f));
+    const reCased = await renameWorkspaceEntry(root, f.path, 'CaseFile.txt');
+    assert.ok(!('error' in reCased), JSON.stringify(reCased));
+    // 工作区根位于 src/main/java/org 下时，根目录列表不应被折叠
+    const nestedRoot = path.join(root, 'src/main/java/org');
+    await mkdir(path.join(nestedRoot, 'only/sub'), { recursive: true });
+    const rootList = await listTree(nestedRoot, '.');
+    assert.ok(!('error' in rootList), JSON.stringify(rootList));
+    if (!('error' in rootList)) {
+      assert.equal(rootList.prefix, undefined);
+      assert.deepEqual(rootList.entries.map((e) => e.name), ['only']);
+    }
+    // Java 包下只有 SKIP 目录（如 target）时不应折叠进包名
+    const pkgWithSkip = path.join(root, 'src/main/java/skipdemo');
+    await mkdir(path.join(pkgWithSkip, 'target'), { recursive: true });
+    const skipList = await listTree(root, 'src/main/java/skipdemo');
+    assert.ok(!('error' in skipList), JSON.stringify(skipList));
+    if (!('error' in skipList)) {
+      assert.equal(skipList.prefix, undefined);
+      assert.deepEqual(skipList.entries, []);
+    }
+    // 拒绝通过软链逃出工作区新建文件
+    const outside = await mkdtemp(path.join(tmpdir(), 'paw-outside-'));
+    const linkDir = path.join(root, 'escape-link');
+    try {
+      await symlink(outside, linkDir);
+      assert.ok('error' in await createWorkspaceEntry(root, linkDir, 'pwned.txt', false));
+    } finally {
+      await rm(outside, { recursive: true, force: true });
     }
   });
 
