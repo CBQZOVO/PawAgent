@@ -18,22 +18,28 @@ export default function ToolsPage({ initialTab = 'mcp', globalAllow, onRemoveGlo
   const [tab, setTab] = useState<ToolsTab>(initialTab);
   return (
     <div className="tools-page">
-      <div className="tools-tabs">
-        <button className={'tools-tab' + (tab === 'mcp' ? ' active' : '')} onClick={() => setTab('mcp')}>
-          <Plug size={15} /> MCP
-        </button>
-        <button className={'tools-tab' + (tab === 'skills' ? ' active' : '')} onClick={() => setTab('skills')}>
-          <Sparkles size={15} /> SKILL
-        </button>
-        <button className={'tools-tab' + (tab === 'plugins' ? ' active' : '')} onClick={() => setTab('plugins')}>
-          <Boxes size={15} /> 插件
-        </button>
-        <button className={'tools-tab' + (tab === 'connections' ? ' active' : '')} onClick={() => setTab('connections')}>
-          <Link2 size={15} /> 系统连接
-        </button>
-        <button className={'tools-tab' + (tab === 'permissions' ? ' active' : '')} onClick={() => setTab('permissions')}>
-          <ShieldCheck size={15} /> 全局许可
-        </button>
+      <div className="tools-nav">
+        <div className="tools-nav-head">
+          <strong>工具中心</strong>
+          <span>集中管理 MCP、技能、插件、系统连接与全局许可</span>
+        </div>
+        <div className="tools-nav-tabs">
+          <button className={'tools-nav-tab' + (tab === 'mcp' ? ' active' : '')} onClick={() => setTab('mcp')}>
+            <Plug size={15} /> MCP
+          </button>
+          <button className={'tools-nav-tab' + (tab === 'skills' ? ' active' : '')} onClick={() => setTab('skills')}>
+            <Sparkles size={15} /> SKILL
+          </button>
+          <button className={'tools-nav-tab' + (tab === 'plugins' ? ' active' : '')} onClick={() => setTab('plugins')}>
+            <Boxes size={15} /> 插件
+          </button>
+          <button className={'tools-nav-tab' + (tab === 'connections' ? ' active' : '')} onClick={() => setTab('connections')}>
+            <Link2 size={15} /> 系统连接
+          </button>
+          <button className={'tools-nav-tab' + (tab === 'permissions' ? ' active' : '')} onClick={() => setTab('permissions')}>
+            <ShieldCheck size={15} /> 全局许可
+          </button>
+        </div>
       </div>
       <div className="tools-body">
         <div style={{ display: tab === 'mcp' ? undefined : 'none' }}><McpPage /></div>

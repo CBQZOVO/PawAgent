@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, deleteWorkspaceFile, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames } from '../src/fs-api.js';
 import { templateForFile } from '../src/tools/file-templates.js';
 
 let pass = 0;
@@ -181,6 +181,25 @@ try {
     }
   });
 
+  await test('删除文件夹：整目录移入废纸篓，拒绝工作区根和越界路径', async () => {
+    const dir = path.join(root, 'delete-dir');
+    await mkdir(path.join(dir, 'sub'), { recursive: true });
+    await writeFile(path.join(dir, 'sub', 'a.txt'), 'a');
+    const prevHome = process.env.HOME;
+    process.env.HOME = path.join(root, 'fake-home');
+    try {
+      const ok = await deleteWorkspaceDir(root, './delete-dir');
+      assert.ok(!('error' in ok), JSON.stringify(ok));
+      assert.match(ok.message, /\.paw-trash/);
+      await assert.rejects(() => stat(dir));
+      assert.ok('error' in await deleteWorkspaceDir(root, '.'));
+      assert.ok('error' in await deleteWorkspaceDir(root, '../../../etc'));
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+  });
+
   await test('新建文件/文件夹、重命名与同名校验', async () => {
     const created = await createWorkspaceEntry(root, '.', 'new-file.txt', false);
     assert.ok(!('error' in created), JSON.stringify(created));
@@ -200,6 +219,14 @@ try {
     await writeFile(path.join(root, 'search-me.ts'), 'const pawMarker = 1;\n');
     const out = await searchWorkspace(root, 'pawMarker', '*.ts');
     assert.match(out, /search-me\.ts:1: const pawMarker = 1;/);
+  });
+
+  await test('工作区文件名搜索复用 search_file', async () => {
+    await mkdir(path.join(root, 'name-search'), { recursive: true });
+    await writeFile(path.join(root, 'name-search', 'UniqueFileName.txt'), 'x');
+    const out = await searchWorkspaceNames(root, 'UniqueFileName');
+    assert.match(out, /UniqueFileName\.txt$/m);
+    assert.doesNotMatch(out, /search-me\.ts/);
   });
 
   await test('Java 包连续单子目录折叠为 com.xxx.xxx', async () => {

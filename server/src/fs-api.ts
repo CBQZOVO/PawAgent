@@ -1,8 +1,9 @@
 // IDE 模式文件服务：目录树（懒加载单层）+ 读文件（带行号上限）。
 // 安全边界：所有路径必须落在指定工作区内（resolve 后前缀校验），防目录穿越。
 import type { Dirent } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename as fsRename, writeFile, stat, open } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename as fsRename, rm, writeFile, stat, open } from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { executeEditTool } from './tools/edit.js';
 import { executeFsTool } from './tools/fs.js';
 import { templateForFile } from './tools/file-templates.js';
@@ -195,6 +196,39 @@ export async function deleteWorkspaceFile(root: string, file: string): Promise<{
   } catch (e) { return { error: (e as Error).message }; }
 }
 
+/**
+ * IDE 文件树右键删除文件夹：整个目录移进 ~/.paw-trash，保留层级以便人工恢复。
+ * 工作区根本身不允许删；软链先 realpath 校验，防止删到工作区外的目标。
+ */
+export async function deleteWorkspaceDir(root: string, dir: string): Promise<{ ok: true; message: string } | { error: string }> {
+  const rootAbs = path.resolve(root);
+  const abs = insideRoot(root, dir);
+  if (!abs || abs === rootAbs) return { error: '路径越界或不能删除工作区根目录' };
+  const realRoot = await realpath(root).catch(() => rootAbs);
+  const realAbs = await realpath(abs).catch(() => null);
+  if (!realAbs || !insideRoot(realRoot, realAbs)) return { error: '路径越界' };
+  const s = await lstat(abs).catch(() => null);
+  if (!s) return { error: '文件夹不存在' };
+  if (!s.isDirectory()) return { error: '这不是文件夹' };
+  const trashRoot = path.join(os.homedir(), '.paw-trash');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const rel = abs.replace(/^([a-zA-Z]):[\\/]+/, '$1/').replace(/^[\\/]+/, '');
+  const dest = path.join(trashRoot, stamp, rel);
+  if (dest === abs || insideRoot(abs, dest)) return { error: '废纸篓目标与源目录重叠，已取消删除' };
+  try {
+    await mkdir(path.dirname(dest), { recursive: true });
+    try {
+      await fsRename(abs, dest);
+    } catch (e) {
+      // 跨盘符时 rename 会报 EXDEV：先整目录复制到废纸篓，确认成功后再删源
+      if ((e as NodeJS.ErrnoException)?.code !== 'EXDEV') throw e;
+      await cp(abs, dest, { recursive: true });
+      await rm(abs, { recursive: true, force: true });
+    }
+    return { ok: true, message: `已删除 ${abs}（移入废纸篓 ${dest}，可恢复）` };
+  } catch (e) { return { error: (e as Error).message }; }
+}
+
 function validEntryName(raw: string): string | null {
   const name = raw.trim();
   if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) return null;
@@ -261,6 +295,13 @@ export async function searchWorkspace(
   root: string, pattern: string, glob?: string, signal?: AbortSignal,
 ): Promise<string> {
   return executeFsTool('search_content', { pattern, path: root, glob }, root, signal);
+}
+
+/** IDE 全局文件名搜索：复用 search_file，输出每行一个绝对路径（与普通搜索面板同一入口） */
+export async function searchWorkspaceNames(
+  root: string, pattern: string, signal?: AbortSignal,
+): Promise<string> {
+  return executeFsTool('search_file', { pattern: `*${pattern}*`, path: root }, root, signal);
 }
 
 /**

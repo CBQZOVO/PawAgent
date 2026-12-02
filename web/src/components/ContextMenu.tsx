@@ -16,27 +16,26 @@ export interface CtxItem {
   children?: CtxItem[];
 }
 
-function SubMenu({ items, anchorRef, onClose }: {
+function SubMenu({ items, anchorRect, onClose }: {
   items: CtxItem[];
-  anchorRef: React.RefObject<HTMLDivElement | null>;
+  /** 触发时从事件目标同步测量，避免首次挂载时父组件 ref 尚未就绪 */
+  anchorRect: DOMRect;
   onClose: () => void;
 }) {
   const subRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: -9999, top: -9999 });
 
   useLayoutEffect(() => {
-    const anchor = anchorRef.current;
     const sub = subRef.current;
-    if (!anchor || !sub) return;
-    const ar = anchor.getBoundingClientRect();
+    if (!sub) return;
     const sr = sub.getBoundingClientRect();
-    const preferRight = ar.right + sr.width + 8 <= window.innerWidth;
+    const preferRight = anchorRect.right + sr.width + 8 <= window.innerWidth;
     const left = preferRight
-      ? ar.right - 4
-      : Math.max(8, ar.left - sr.width + 4);
-    const top = Math.max(8, Math.min(ar.top - 5, window.innerHeight - sr.height - 8));
+      ? anchorRect.right - 4
+      : Math.max(8, anchorRect.left - sr.width + 4);
+    const top = Math.max(8, Math.min(anchorRect.top - 5, window.innerHeight - sr.height - 8));
     setPos({ left, top });
-  }, [anchorRef, items]);
+  }, [anchorRect]);
 
   return (
     <div className="ctx-menu ctx-submenu" ref={subRef} style={{ left: pos.left, top: pos.top }} role="menu">
@@ -65,9 +64,8 @@ export default function ContextMenu({ x, y, items, onClose }: {
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const subAnchorRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ x, y });
-  const [openSub, setOpenSub] = useState<number | null>(null);
+  const [openSub, setOpenSub] = useState<{ index: number; rect: DOMRect } | null>(null);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -102,21 +100,21 @@ export default function ContextMenu({ x, y, items, onClose }: {
       {items.map((it, i) => {
         if (it.separator) return <div key={i} className="ctx-sep" role="separator" />;
         if (it.children && it.children.length > 0) {
-          const isOpen = openSub === i;
+          const active = openSub && openSub.index === i ? openSub : null;
+          const open = (rect: DOMRect) => setOpenSub({ index: i, rect });
           return (
             <div key={i} className="ctx-sub-wrap"
-              ref={isOpen ? subAnchorRef : undefined}
-              onMouseEnter={() => { if (!it.disabled) setOpenSub(i); }}
-              onMouseLeave={() => setOpenSub((cur) => (cur === i ? null : cur))}>
-              <button className={'ctx-item' + (isOpen ? ' sub-open' : '')} role="menuitem"
-                aria-haspopup="menu" aria-expanded={isOpen} disabled={it.disabled}
-                onClick={(e) => { e.stopPropagation(); if (!it.disabled) setOpenSub((cur) => (cur === i ? null : i)); }}>
+              onMouseEnter={(e) => { if (!it.disabled) open(e.currentTarget.getBoundingClientRect()); }}
+              onMouseLeave={() => setOpenSub((cur) => (cur?.index === i ? null : cur))}>
+              <button className={'ctx-item' + (active ? ' sub-open' : '')} role="menuitem"
+                aria-haspopup="menu" aria-expanded={!!active} disabled={it.disabled}
+                onClick={(e) => { e.stopPropagation(); if (!it.disabled) open(e.currentTarget.getBoundingClientRect()); }}>
                 {it.icon}
                 <span>{it.label}</span>
                 {it.hint && <span className="ctx-hint">{it.hint}</span>}
                 <ChevronRight size={13} className="ctx-sub-arrow" />
               </button>
-              {isOpen && <SubMenu items={it.children} anchorRef={subAnchorRef} onClose={onClose} />}
+              {active && <SubMenu items={it.children} anchorRect={active.rect} onClose={onClose} />}
             </div>
           );
         }

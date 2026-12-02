@@ -42,6 +42,7 @@ function applyEditorTheme(t: EditorTheme) {
 }
 
 interface SearchHit { file: string; line: number; text: string }
+type SearchMode = 'content' | 'files';
 
 /** 模块级自增 token：面板切换/重挂时也不会与 TerminalPanel 已处理的 token 撞车 */
 let nextTermReqToken = 0;
@@ -364,10 +365,12 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   // 文件树内联新建 / 重命名
   const [pending, setPending] = useState<{ parent: string; dir: boolean } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  // 全局代码搜索（复用服务端 search_content）
+  // 全局搜索：内容（search_content）/ 文件名（search_file）分开两个 tab
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchMode, setSearchMode] = useState<SearchMode>('content');
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchFiles, setSearchFiles] = useState<string[]>([]);
   const [searchNote, setSearchNote] = useState('');
   const [searching, setSearching] = useState(false);
   // 搜索结果跳行：附带目标 path，防止切到其他文件时误跳旧行号；tick 递增保证同一行可重复定位
@@ -410,6 +413,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     setRenaming(null);
     setReveal(null);
     setSearchHits([]);
+    setSearchFiles([]);
     setSearchNote('');
     setSearching(false);
   }, [loadTree]);
@@ -492,20 +496,17 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     void addEntryRef({ name: activePath.split(/[\\/]/).pop() || activePath, path: activePath, dir: false });
   }, [activePath, file, addCodeRef, addEntryRef]);
 
-  /** 右键删除文件：走服务端废纸篓，删完刷新树并关掉对应 tab */
+  /** 右键删除文件/文件夹：走服务端废纸篓，删完刷新树并关掉受影响的 tab */
   const deleteEntry = useCallback(async (entry: FsEntry) => {
-    if (entry.dir) return;
-    if (!window.confirm(`删除 ${entry.name}？文件会移入废纸篓，可恢复。`)) return;
-    const r = await deleteFsFile(root, entry.path);
+    const affected = (p: string) => p === entry.path || (entry.dir && isUnderDir(p, entry.path));
+    const what = entry.dir ? '文件夹及其内容' : '文件';
+    if (!window.confirm(`删除 ${entry.name}？${what}会移入废纸篓，可恢复。`)) return;
+    const r = await deleteFsFile(root, entry.path, entry.dir);
     if ('error' in r) { window.alert(`删除失败：${r.error}`); return; }
-    const remaining = tabs.filter((t) => t.path !== entry.path);
+    const remaining = tabs.filter((t) => !affected(t.path));
     setTabs(remaining);
-    setDirtyPaths((prev) => {
-      const next = new Set(prev);
-      next.delete(entry.path);
-      return next;
-    });
-    if (activePath === entry.path) {
+    setDirtyPaths((prev) => new Set([...prev].filter((p) => !affected(p))));
+    if (activePath && affected(activePath)) {
       const fallback = remaining[remaining.length - 1]?.path ?? null;
       setActivePath(fallback);
       if (fallback) void getFsFile(root, fallback).then(setFile);
@@ -548,26 +549,35 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     return true;
   }, [root, loadTree]);
 
-  const runSearch = useCallback(async (q: string) => {
+  const runSearch = useCallback(async (q: string, mode: SearchMode) => {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
-    if (q.trim().length < 2) { setSearching(false); setSearchHits([]); setSearchNote(''); return; }
+    setSearchHits([]);
+    setSearchFiles([]);
+    if (q.trim().length < 2) { setSearching(false); setSearchNote(''); return; }
     const ac = new AbortController();
     searchAbortRef.current = ac;
     setSearching(true);
-    const r = await searchWorkspaceFiles(root, q, undefined, ac.signal);
+    const r = await searchWorkspaceFiles(root, q, undefined, ac.signal, mode);
     if (ac.signal.aborted || r.aborted) return;
     setSearching(false);
-    if (r.error) { setSearchNote(r.error); setSearchHits([]); return; }
+    if (r.error) { setSearchNote(r.error); return; }
     const hits: SearchHit[] = [];
+    const files: string[] = [];
     const notes: string[] = [];
     for (const line of (r.output || '').split('\n')) {
-      const m = /^(.+?):(\d+): (.*)$/.exec(line);
-      if (m && Number(m[2]) > 0) hits.push({ file: m[1], line: Number(m[2]), text: m[3] });
-      else if (line.startsWith('…') || line.startsWith('没有命中') || line.startsWith('正则无效') || line.startsWith('路径不存在')) notes.push(line);
+      if (mode === 'files') {
+        if (/^(?:\/|[a-zA-Z]:\\)/.test(line)) files.push(line);
+        else if (line.startsWith('…') || line.startsWith('没有匹配的文件')) notes.push(line);
+      } else {
+        const m = /^(.+?):(\d+): (.*)$/.exec(line);
+        if (m && Number(m[2]) > 0) hits.push({ file: m[1], line: Number(m[2]), text: m[3] });
+        else if (line.startsWith('…') || line.startsWith('没有命中') || line.startsWith('正则无效') || line.startsWith('路径不存在')) notes.push(line);
+      }
     }
     setSearchHits(hits);
-    setSearchNote(notes.join(' ') || `${hits.length} 条结果`);
+    setSearchFiles(files);
+    setSearchNote(notes.join(' ') || `${(mode === 'files' ? files : hits).length} 条结果`);
   }, [root]);
 
   useEffect(() => {
@@ -577,14 +587,23 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
       setSearching(false);
       return;
     }
-    const t = setTimeout(() => void runSearch(searchQuery), 250);
+    const t = setTimeout(() => void runSearch(searchQuery, searchMode), 250);
     return () => clearTimeout(t);
-  }, [searchOpen, searchQuery, runSearch]);
+  }, [searchOpen, searchQuery, searchMode, runSearch]);
 
   const dirOf = useCallback((p: string) => {
     const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
     return i > 0 ? p.slice(0, i) : root;
   }, [root]);
+
+  /** 新建菜单：文件/文件夹收进二级菜单，parent 是新建条目的父目录 */
+  const buildNewItems = useCallback((parent: string, hint?: string): CtxItem[] => [{
+    label: '新建', icon: <Plus size={13} />, hint,
+    children: [
+      { label: '文件', icon: <FilePlus2 size={13} />, onClick: () => setPending({ parent, dir: false }) },
+      { label: '文件夹', icon: <FolderPlus size={13} />, onClick: () => setPending({ parent, dir: true }) },
+    ],
+  }], []);
 
   /** 生成复制路径菜单项：完整路径 / 相对工作区 / Java 包路径 + IDEA 全格式子菜单 */
   const buildCopyItems = useCallback((targetPath: string, isDir: boolean, withShortcuts = false): CtxItem[] => {
@@ -658,18 +677,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
         { separator: true, label: '' },
         ...buildCopyItems(entry.path, entry.dir),
         { separator: true, label: '' },
-        {
-          label: '新建文件',
-          icon: <FilePlus2 size={13} />,
-          hint: '当前目录',
-          onClick: () => setPending({ parent: entry.dir ? entry.path : dirOf(entry.path), dir: false }),
-        },
-        {
-          label: '新建文件夹',
-          icon: <FolderPlus size={13} />,
-          hint: '当前目录',
-          onClick: () => setPending({ parent: entry.dir ? entry.path : dirOf(entry.path), dir: true }),
-        },
+        ...buildNewItems(entry.dir ? entry.path : dirOf(entry.path), '当前目录'),
         {
           label: '重命名',
           icon: <Pencil size={13} />,
@@ -687,15 +695,15 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             localStorage.setItem(TERM_OPEN_KEY, '1');
           },
         },
-        ...(!entry.dir ? [{
-          label: '删除文件',
+        {
+          label: entry.dir ? '删除文件夹' : '删除文件',
           icon: <Trash2 size={13} />,
           hint: '移入废纸篓',
           onClick: () => void deleteEntry(entry),
-        }] : []),
+        },
       ],
     });
-  }, [addEntryRef, buildCopyItems, deleteEntry, dirOf]);
+  }, [addEntryRef, buildCopyItems, buildNewItems, deleteEntry, dirOf]);
 
   /** 代码区右键：有选中就给片段，没选中就给整个文件 */
   // Agent 改了正在看的文件 → 自动重载内容
@@ -916,9 +924,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
           setCtx({
             x: e.clientX, y: e.clientY,
             items: [
-              { label: '新建文件', icon: <FilePlus2 size={13} />, hint: 'README.md / Main.java / .gitignore',
-                onClick: () => setPending({ parent: root, dir: false }) },
-              { label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setPending({ parent: root, dir: true }) },
+              ...buildNewItems(root),
               { separator: true, label: '', onClick: () => {} },
               { label: '刷新文件树', icon: <RefreshCw size={13} />, onClick: () => void loadTree() },
             ],
@@ -960,20 +966,37 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
               <Search size={14} />
               <input autoFocus value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Escape') setSearchOpen(false); }}
-                placeholder="在工作区搜索（正则，至少 2 个字符）" aria-label="工作区搜索" />
+                placeholder={searchMode === 'files' ? '按文件名搜索（至少 2 个字符）' : '在工作区搜索内容（正则，至少 2 个字符）'}
+                aria-label="工作区搜索" />
               {searchQuery && <button className="ide-search-clear" aria-label="清空搜索" onClick={() => setSearchQuery('')}><X size={12} /></button>}
               <button className="ide-search-close" aria-label="关闭搜索" onClick={() => setSearchOpen(false)}><X size={14} /></button>
             </div>
+            <div className="ide-search-tabs" role="tablist">
+              <button role="tab" aria-selected={searchMode === 'files'}
+                className={'ide-search-tab' + (searchMode === 'files' ? ' active' : '')}
+                onClick={() => { setSearchMode('files'); setSearchHits([]); setSearchFiles([]); setSearchNote(''); }}>文件</button>
+              <button role="tab" aria-selected={searchMode === 'content'}
+                className={'ide-search-tab' + (searchMode === 'content' ? ' active' : '')}
+                onClick={() => { setSearchMode('content'); setSearchHits([]); setSearchFiles([]); setSearchNote(''); }}>内容</button>
+            </div>
             <div className="ide-search-note">{searching ? '搜索中…' : searchNote || '输入关键词开始搜索'}</div>
             <div className="ide-search-list">
-              {searchHits.map((h, i) => (
-                <button key={`${h.file}:${h.line}:${i}`} className="ide-search-hit"
-                  onClick={() => { void openFile(h.file, h.line); setSearchOpen(false); }}>
-                  <span className="ide-search-file">{relOf(h.file)}</span>
-                  <span className="ide-search-line">:{h.line}</span>
-                  <span className="ide-search-text">{h.text}</span>
-                </button>
-              ))}
+              {searchMode === 'files'
+                ? searchFiles.map((f) => (
+                  <button key={f} className="ide-search-hit ide-search-file-hit"
+                    onClick={() => { void openFile(f); setSearchOpen(false); }}>
+                    <FileCode2 size={13} style={{ color: fileHue(extOf(f)) }} />
+                    <span className="ide-search-file">{relOf(f)}</span>
+                  </button>
+                ))
+                : searchHits.map((h, i) => (
+                  <button key={`${h.file}:${h.line}:${i}`} className="ide-search-hit"
+                    onClick={() => { void openFile(h.file, h.line); setSearchOpen(false); }}>
+                    <span className="ide-search-file">{relOf(h.file)}</span>
+                    <span className="ide-search-line">:{h.line}</span>
+                    <span className="ide-search-text">{h.text}</span>
+                  </button>
+                ))}
             </div>
           </div>
         )}

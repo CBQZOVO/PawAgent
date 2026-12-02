@@ -1184,6 +1184,18 @@ button { font-family: inherit; cursor: pointer; }
 .tools-tab { display: inline-flex; align-items: center; gap: 7px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-secondary); padding: 14px 18px 12px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
 .tools-tab:hover { color: var(--brand); }
 .tools-tab.active { color: var(--brand); border-bottom-color: var(--brand); }
+/* 工具中心导航：卡片式 tab + 简短说明，和普通页签（记忆/定时任务）区分开 */
+.tools-nav { flex: 0 0 auto; padding: 18px 24px 0; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--soft), transparent); }
+.tools-nav-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+.tools-nav-head strong { font-size: 17px; color: var(--ink); }
+.tools-nav-head span { font-size: 13px; color: var(--text-secondary); }
+.tools-nav-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tools-nav-tab { display: inline-flex; align-items: center; gap: 7px; border: 1px solid transparent; border-bottom-color: transparent; background: none; color: var(--text-secondary); border-radius: 9px 9px 0 0; padding: 9px 14px; font: inherit; font-size: 14px; cursor: pointer; transform: translateY(1px); }
+.tools-nav-tab:hover { background: var(--soft); color: var(--brand); }
+.tools-nav-tab.active { background: #fff; border-color: var(--line); border-bottom-color: #fff; color: var(--brand); font-weight: 600; }
+.sidebar.collapsed + .main .tools-nav { padding-left: 56px; }
+.paw-mac .sidebar.collapsed + .main .tools-nav { padding-left: 24px; }
+.paw-mac .tools-nav-tab { -webkit-app-region: no-drag; }
 .tools-body { flex: 1; min-height: 0; display: flex; }
 .tools-body > div { flex: 1; min-width: 0; display: flex; }
 .tools-body .manage-page { flex: 1; }
@@ -1938,10 +1950,15 @@ body.paw-resizing, body.paw-resizing * { cursor: col-resize !important; user-sel
 .ide-search-head input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--gh-fg); font: inherit; font-size: 14px; }
 .ide-search-clear, .ide-search-close { border: 0; background: none; color: var(--gh-fg-muted); cursor: pointer; padding: 3px; display: flex; border-radius: 4px; }
 .ide-search-clear:hover, .ide-search-close:hover { color: var(--gh-link); background: var(--gh-list-active); }
+.ide-search-tabs { display: flex; gap: 18px; padding: 0 12px; border-bottom: 1px solid var(--gh-border); }
+.ide-search-tab { border: 0; border-bottom: 2px solid transparent; background: none; color: var(--gh-fg-muted); font: inherit; font-size: 13px; padding: 7px 2px; cursor: pointer; }
+.ide-search-tab:hover { color: var(--gh-fg); }
+.ide-search-tab.active { color: var(--gh-link); border-bottom-color: var(--gh-link); font-weight: 600; }
 .ide-search-note { padding: 6px 12px; color: var(--gh-fg-muted); font-size: 12px; border-bottom: 1px solid var(--gh-border); }
 .ide-search-list { overflow: auto; }
 .ide-search-hit { display: grid; grid-template-columns: minmax(120px, 260px) auto 1fr; gap: 8px; width: 100%; align-items: baseline; border: 0; border-bottom: 1px solid var(--gh-border-light, var(--gh-border)); background: none; color: var(--gh-fg); text-align: left; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
 .ide-search-hit:hover { background: var(--gh-list-active); }
+.ide-search-file-hit { grid-template-columns: 18px 1fr; align-items: center; }
 .ide-search-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gh-link); }
 .ide-search-line { color: var(--gh-fg-muted); font-variant-numeric: tabular-nums; }
 .ide-search-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--gh-fg-muted); }
@@ -2226,7 +2243,9 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 .paw-mac .modal-backdrop,
 .paw-mac .modal-backdrop *,
 .paw-mac .trace-backdrop,
-.paw-mac .trace-backdrop * { -webkit-app-region: no-drag; }
+.paw-mac .trace-backdrop *,
+.paw-mac .ctx-menu,
+.paw-mac .ctx-menu * { -webkit-app-region: no-drag; }
 
 /* ===== 网关 token 配置页（首次启动未配置时） ===== */
 .token-gate { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: linear-gradient(160deg, #f3f7fd 0%, #e8f0fa 100%); }

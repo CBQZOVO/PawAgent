@@ -40,8 +40,15 @@ export const APPROVAL_TIMEOUT_MS = 300_000;
 
 /** 全局许可只存工具名，且只作为新会话 allow 的默认值；不追溯已有会话 */
 const GLOBAL_PERMISSIONS_FILE = dataFile('permissions.json', LEGACY_DIRS);
-/** 高风险 Git 操作：无视会话白名单配置，始终弹确认卡逐次授权（显式拒绝仍生效） */
-const FORCE_ASK_TOOLS = new Set(['git_push', 'git_revert']);
+/** 高风险操作：无视会话白名单配置，始终弹确认卡逐次授权（显式拒绝仍生效）。
+ *  包含 Git 推送/回滚，以及 Docker/K8s 内置插件的所有写操作。 */
+const FORCE_ASK_TOOLS = new Set([
+  'git_push', 'git_revert',
+  'docker_container_manage', 'docker_image_manage', 'docker_network_manage',
+  'docker_volume_manage', 'docker_system_prune', 'docker_compose_manage',
+  'k8s_apply', 'k8s_delete', 'k8s_patch', 'k8s_exec', 'k8s_port_forward',
+  'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
+]);
 /** 这些工具无法静态判定副作用或属于高风险操作，服务端强过滤，不能进入全局白名单 */
 const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
 /** 这些工具不能通过 allow_session 常驻放行，确认卡上只给单次允许/拒绝 */
@@ -114,7 +121,7 @@ export function evaluateToolPermissionVerdict(
     return {
       effect: 'ask',
       matchedRuleId: 'forced-interactive-approval',
-      reason: '高风险 Git 操作必须逐次授权；会话权限配置不生效',
+      reason: '高风险操作必须逐次授权；会话权限配置不生效',
     };
   }
   const isReadOnlyShell = name === 'run_command'

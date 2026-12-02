@@ -13,6 +13,8 @@ import { webPlugin } from './web.js';
 import { memoryPlugin } from './memory.js';
 import { corePlugin } from './core.js';
 import { connectionsPlugin } from './connections.js';
+import { dockerPlugin } from './docker.js';
+import { k8sPlugin } from './k8s.js';
 import {
   getPluginsDir,
   loadExternalPluginsFromDir,
@@ -62,6 +64,8 @@ export const STANDARD_PLUGINS: PawPlugin<ServerToolExecCtx>[] = [
 /** 内置扩展插件 */
 export const EXTENSION_PLUGINS: PawPlugin<ServerToolExecCtx>[] = [
   connectionsPlugin,
+  dockerPlugin,
+  k8sPlugin,
 ];
 
 export const pawPlugins = new PluginRegistry<ServerToolExecCtx>()

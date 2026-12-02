@@ -589,26 +589,27 @@ export async function saveWorkspaceFile(root: string, file: string, content: str
   } catch { return { error: '网络错误' }; }
 }
 
-/** IDE 文件树右键删除：服务端限制在工作区内，文件移入 ~/.paw-trash 可恢复 */
-export async function deleteFsFile(root: string, file: string): Promise<{ ok: true; message: string } | { error: string }> {
+/** IDE 文件树右键删除：服务端限制在工作区内，文件/文件夹移入 ~/.paw-trash 可恢复 */
+export async function deleteFsFile(root: string, file: string, dir = false): Promise<{ ok: true; message: string } | { error: string }> {
   try {
     const r = await fetch('/api/fs/file', {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ root, path: file }),
+      body: JSON.stringify({ root, path: file, dir }),
     });
     return await r.json();
   } catch { return { error: '网络错误' }; }
 }
 
-/** IDE 全局代码搜索：直接展示 search_content 的 file:line:text 输出 */
+/** IDE 全局搜索：content 输出 file:line:text，files 输出每行一个绝对路径 */
 export async function searchWorkspaceFiles(
-  root: string, q: string, glob?: string, signal?: AbortSignal,
+  root: string, q: string, glob?: string, signal?: AbortSignal, mode: 'content' | 'files' = 'content',
 ): Promise<{ output?: string; error?: string; aborted?: boolean }> {
   try {
     const qs = glob ? `&glob=${encodeURIComponent(glob)}` : '';
+    const modeQs = mode === 'files' ? '&mode=files' : '';
     return await (await fetch(
-      `/api/fs/search?root=${encodeURIComponent(root)}&q=${encodeURIComponent(q)}${qs}`,
+      `/api/fs/search?root=${encodeURIComponent(root)}&q=${encodeURIComponent(q)}${qs}${modeQs}`,
       { cache: 'no-store', signal },
     )).json();
   } catch (e) {

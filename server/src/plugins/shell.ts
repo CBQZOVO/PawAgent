@@ -6,16 +6,18 @@ import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBa
 import { getWorkspaceRoot } from '../workspace.js';
 import type { ServerToolExecCtx } from './types.js';
 
-/** 跑前台命令：独立进程组 + 整组杀，避免停止后孙进程残留成孤儿 */
-function runShell(cmd: string, opts: {
+type RunOptions = {
   cwd: string;
   timeout: number;
   signal?: AbortSignal;
   onProgress?: (progress: ToolProgress) => void;
-}): Promise<{ stdout: string; stderr: string }> {
+};
+
+/** 跑前台命令：独立进程组 + 整组杀，避免停止后孙进程残留成孤儿 */
+function runProcess(file: string, args: string[] | null, opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, {
-      shell: true, cwd: opts.cwd, env: buildShellEnv(),
+    const child = spawn(file, args ?? [], {
+      shell: args === null, cwd: opts.cwd, env: buildShellEnv(),
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -85,6 +87,16 @@ function runShell(cmd: string, opts: {
     });
     child.on('close', (code) => finishWithCode(code));
   });
+}
+
+export function runShell(cmd: string, opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
+  return runProcess(cmd, null, opts);
+}
+
+/** 结构化插件工具用 argv 数组执行，避免把用户参数拼进 shell 造成命令注入 */
+export function runCli(argv: string[], opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
+  if (!argv.length) return Promise.reject(new Error('缺少可执行命令'));
+  return runProcess(argv[0], argv.slice(1), opts);
 }
 
 export const RUN_COMMAND_SCHEMA: ToolSchema = {

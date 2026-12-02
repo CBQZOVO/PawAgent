@@ -6,8 +6,11 @@ import { PluginRegistry } from '@paw/kernel';
 import {
   loadExternalPluginsFromDir,
   updatePluginConfigEntry,
+  getPluginInventory,
   type ServerToolExecCtx,
 } from '../src/plugins/index.js';
+import { dockerPlugin } from '../src/plugins/docker.js';
+import { k8sPlugin } from '../src/plugins/k8s.js';
 
 const root = await mkdtemp(path.join(tmpdir(), 'paw-ext-plugins-'));
 try {
@@ -122,7 +125,42 @@ try {
   assert.deepEqual(report2.disabled.map((p) => p.dir), ['demo-alpha']);
   assert.equal(reg.hasTool('alpha_ping'), false);
 
+  // 5. 内置 Docker/K8s 插件：别名背后的命令面、静态校验与写操作授权
+  const devopsCtx = { depth: 0, emit: () => {}, workspace: root } as ServerToolExecCtx;
+  const dockerNames = (dockerPlugin.tools || []).map((t) => t.schema.name);
+  const k8sNames = (k8sPlugin.tools || []).map((t) => t.schema.name);
+  for (const name of ['docker_container_query', 'docker_container_manage', 'docker_image_query',
+    'docker_image_manage', 'docker_network_manage', 'docker_volume_manage', 'docker_system_prune',
+    'docker_compose_query', 'docker_compose_manage', 'docker_validate']) {
+    assert.ok(dockerNames.includes(name), `缺少 ${name}`);
+  }
+  for (const name of ['k8s_get', 'k8s_describe', 'k8s_logs', 'k8s_events', 'k8s_config_query',
+    'k8s_rollout_query', 'k8s_validate', 'k8s_apply', 'k8s_delete', 'k8s_patch', 'k8s_exec',
+    'k8s_port_forward', 'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env']) {
+    assert.ok(k8sNames.includes(name), `缺少 ${name}`);
+  }
+  const readOnly = (dockerPlugin.tools || []).filter((t) => t.meta?.readOnly).map((t) => t.schema.name);
+  assert.ok(readOnly.includes('docker_container_query'));
+  assert.ok(!readOnly.includes('docker_compose_manage'));
+  const builtinNames = getPluginInventory().builtin.map((p) => p.name);
+  assert.ok(builtinNames.includes('docker') && builtinNames.includes('k8s'));
+
+  await writeFile(path.join(root, 'Dockerfile'), 'RUN echo bad\n');
+  await writeFile(path.join(root, 'bad.yaml'), 'metadata:\n  name: demo\n');
+  const dv = dockerPlugin.tools?.find((t) => t.schema.name === 'docker_validate');
+  const kv = k8sPlugin.tools?.find((t) => t.schema.name === 'k8s_validate');
+  assert.ok(dv && kv);
+  assert.match(await dv.execute({ file: 'Dockerfile' }, 'dv1', devopsCtx) as string, /第一条有效指令必须是 FROM/);
+  assert.match(await kv.execute({ file: 'bad.yaml' }, 'kv1', devopsCtx) as string, /缺少 apiVersion/);
+
+  const { evaluateToolPermissionVerdict } = await import('../src/agent/permission.js');
+  for (const name of ['docker_compose_manage', 'docker_system_prune', 'k8s_apply', 'k8s_delete']) {
+    const verdict = evaluateToolPermissionVerdict(name, {}, { mode: 'default', allow: [], deny: [] });
+    assert.equal(verdict.effect, 'ask', `${name} 在默认模式也必须走授权卡片`);
+  }
+
   console.log('✓ 外部插件动态加载、启停配置、热重载与容错隔离测试通过');
+  console.log('✓ Docker/K8s 内置插件命令覆盖、静态校验与写操作授权测试通过');
 } finally {
   await rm(root, { recursive: true, force: true });
 }
