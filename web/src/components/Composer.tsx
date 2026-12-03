@@ -483,17 +483,17 @@ export default function Composer({
             </div>
           )}
           <WorkspacePicker variant="chip" />
-          {onToggleBtw && (
-            <button
-              type="button"
-              className={'btw-toggle-chip' + (btwMode ? ' active' : '')}
-              onClick={onToggleBtw}
-              title="切换 /btw 只读旁路问答（不调工具、不写入主对话，主任务运行中也可随时问）"
-            >
-              /btw
-            </button>
-          )}
           <div className="composer-actions">
+            {onToggleBtw && (
+              <button
+                type="button"
+                className={'btw-toggle-chip' + (btwMode ? ' active' : '')}
+                onClick={onToggleBtw}
+                title="切换 /btw 只读旁路问答（不调工具、不写入主对话，主任务运行中也可随时问）"
+              >
+                /btw
+              </button>
+            )}
             <ContextMeter key={`${contextSessionId}/${contextTurn?.id ?? ''}`} sessionId={contextSessionId}
               turn={contextTurn} messages={contextMessages} live={contextReading}
               disabled={busy || compacting} onCompact={onCompact} onHandoff={onHandoff} />
