@@ -27,19 +27,27 @@ function git(args) {
   }
 }
 
-// 查找当前分支历史上最近的一个 v* tag（排除当前即将发布的 tag 本身）
+// 找历史链上离 HEAD 最近的 v* tag（排除当前即将发布的 tag 本身）。
+// 不能按 tag 创建时间挑：补打/强制推过的旧 tag 创建时间可能比新 tag 还晚。
 function findPrevTag(currentTag) {
-  const tags = git(['tag', '--merged', 'HEAD', '--list', 'v*', '--sort=-creatordate'])
+  const tags = git(['tag', '--merged', 'HEAD', '--list', 'v*'])
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s && s !== currentTag);
-  return tags[0] || '';
+  let best = '';
+  let bestCount = Infinity;
+  for (const tag of tags) {
+    const n = Number(git(['rev-list', '--count', `${tag}..HEAD`]) || '0');
+    if (n > 0 && n < bestCount) { best = tag; bestCount = n; }
+  }
+  return best;
 }
 
-// 按 Conventional Commits 分组上次 tag 到当前的提交
+// 按 Conventional Commits 分组上次 tag 到当前的提交。
+// 提交正文（%b）也要带出来：详细改动分类写在 body 里，只读标题会漏掉大半更新记录。
 function groupCommits(prevTag) {
   const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
-  const raw = git(['log', range, '--no-merges', '--pretty=format:%h\t%s']);
+  const raw = git(['log', range, '--no-merges', '--pretty=format:%h%x1f%s%x1f%b%x1e']);
   const groups = {
     feat: [],
     fix: [],
@@ -50,16 +58,22 @@ function groupCommits(prevTag) {
   };
   if (!raw) return groups;
 
-  for (const line of raw.split(/\r?\n/)) {
-    const [hash, subject] = line.split('\t');
+  for (const record of raw.split('\x1e')) {
+    const [hash, subject, body] = record.split('\x1f').map((x) => (x || '').trim());
     if (!hash || !subject) continue;
     const m = subject.match(/^(\w+)(?:\(([^)]+)\))?!?:\s*(.+)$/);
-    if (!m) {
-      groups.other.push(`- ${subject} (\`${hash}\`)`);
-      continue;
-    }
-    const [, type, scope, msg] = m;
-    const item = scope ? `- **${scope}**: ${msg} (\`${hash}\`)` : `- ${msg} (\`${hash}\`)`;
+    const head = m
+      ? (m[2] ? `- **${m[2]}**: ${m[3]} (\`${hash}\`)` : `- ${m[3]} (\`${hash}\`)`)
+      : `- ${subject} (\`${hash}\`)`;
+    // body 里的 "- xxx" 保留为二级要点；其它行原样缩进，忽略尾部的签名信息
+    const detail = (body || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !/^(signed-off-by|co-authored-by):/i.test(line))
+      .slice(0, 20)
+      .map((line) => `  ${line}`);
+    const item = detail.length ? [head, ...detail].join('\n') : head;
+    const type = m?.[1];
     if (type === 'feat') groups.feat.push(item);
     else if (type === 'fix') groups.fix.push(item);
     else if (type === 'perf' || type === 'refactor') groups.perf.push(item);
