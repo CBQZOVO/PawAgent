@@ -32,7 +32,7 @@ const {
 const { executeTodoWrite } = await import('../src/tools/todo.js');
 const { buildWorkspaceDepGraph, executeAnalyzeCodeImpact } = await import('../src/tools/dep-graph.js');
 const { createPawToolRuntime } = await import('../src/agent/loop.js');
-const { upsertSession, getSession, parseSessionPermission } = await import('../src/db.js');
+const { upsertSession, getSession, parseSessionPermission, updateSessionWorkspace } = await import('../src/db.js');
 
 try {
   // ---------------- 1. 会话分叉树与 LCA 跨分支切换 ----------------
@@ -368,6 +368,38 @@ try {
     );
     assert.match(cycleReport, /检测到循环引用/, '可达子图中的循环导包应被检出');
     console.log('✓ 4. 代码引用有向图与多跳 BFS 可达闭包分析通过');
+  }
+
+  // ---------------- 5. 验收：侧栏会话拖拽换工作区（来回拖） ----------------
+  {
+    const t = Date.now();
+    const base = {
+      id: 'drag-s',
+      title: '拖拽会话',
+      messages: [{ id: 'm1', role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }], ts: t }],
+      updatedAt: t,
+      workspace: '/ws/a',
+    };
+    upsertSession(base);
+    assert.equal(getSession('drag-s')?.workspace, '/ws/a', '创建时归属工作区 A');
+
+    // 拖到工作区 B：只改归属，消息正文原样保留
+    assert.equal(updateSessionWorkspace('drag-s', '/ws/b'), true);
+    const moved = getSession('drag-s');
+    assert.equal(moved?.workspace, '/ws/b');
+    assert.equal(moved?.messages.length, base.messages.length, '消息正文不受拖拽影响');
+
+    // 拖出工作区：降级为普通会话（workspace 清空）
+    assert.equal(updateSessionWorkspace('drag-s', null), true);
+    assert.equal(getSession('drag-s')?.workspace, undefined);
+
+    // 再拖回工作区 A（来回拖）
+    assert.equal(updateSessionWorkspace('drag-s', '/ws/a'), true);
+    assert.equal(getSession('drag-s')?.workspace, '/ws/a');
+
+    // 不存在的会话返回 false，不抛错
+    assert.equal(updateSessionWorkspace('missing-s', '/ws/a'), false);
+    console.log('✓ 5. 侧栏会话拖拽换工作区（A→B→普通→A）通过');
   }
 } finally {
   await rm(dataDir, { recursive: true, force: true }).catch(() => {});

@@ -1597,6 +1597,11 @@ button { font-family: inherit; cursor: pointer; }
    模式切换在对话区右上角的顶栏胶囊里，不占侧栏 */
 .side-ws-row { position: relative; }
 .side-ws-row .side-group-head { padding-right: 16px; }
+/* 会话拖拽落点：工作区行/最近任务区高亮（跟导航排序拖拽同款贴边线） */
+.session-item.dragging { opacity: .45; }
+.side-ws-row.drag-over .side-group-head,
+.side-label.drag-over,
+.session-list.drag-over { box-shadow: inset 0 2px 0 var(--brand); background: var(--brand-soft); }
 /* 当前工作区高亮：整行贴边（跟下面的会话行同宽），圆角在贴边时只会被裁成方的，索性去掉 */
 .side-ws-row.current .side-group-head { background: var(--brand-soft); color: var(--brand); }
 /* hover 操作组：透明底，图标直接浮在行右侧（参考 Qoder / WorkBuddy 行尾） */

@@ -291,6 +291,18 @@ export function updateSessionPermission(id: string, permission: SessionPermissio
   return clean;
 }
 
+/** 仅更新单个会话的 workspace 归属：侧栏拖拽换工作区 / 拖出工作区降级为普通会话用。
+ *  workspace=null 清掉归属。同样绝不碰 messages。返回 false = 会话不存在。 */
+export function updateSessionWorkspace(id: string, workspace: string | null): boolean {
+  const row = db.prepare('SELECT meta FROM sessions WHERE id=?').get(id) as { meta: string | null } | undefined;
+  if (!row) return false;
+  const meta = parseSessionMeta(row.meta);
+  if (workspace) meta.workspace = workspace;
+  else delete meta.workspace;
+  db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
+  return true;
+}
+
 export function upsertTurnTrace(sessionId: string, trace: TurnTrace): void {
   db.prepare(`INSERT INTO turn_traces(session_id, turn_id, at, data) VALUES(?, ?, ?, ?)
     ON CONFLICT(session_id, turn_id) DO UPDATE SET at=excluded.at, data=excluded.data`)

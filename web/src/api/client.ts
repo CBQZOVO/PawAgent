@@ -264,6 +264,19 @@ export async function updateSessionPermissionApi(
   return r.json() as Promise<{ ok: boolean; permission?: SessionPermission; error?: string }>;
 }
 
+/** 侧栏会话拖拽换归属：workspace=null 表示拖出工作区降级为普通会话，来回拖都走这一个接口 */
+export async function moveSessionApi(
+  sessionId: string,
+  workspace: string | null,
+): Promise<{ ok: boolean; workspace?: string | null; error?: string }> {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspace }),
+  });
+  return r.json() as Promise<{ ok: boolean; workspace?: string | null; error?: string }>;
+}
+
 /** 导出单个会话为 JSON 文件 */
 export function exportSessionUrl(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/export`;

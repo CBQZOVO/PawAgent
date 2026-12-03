@@ -20,7 +20,7 @@ import { reflectTurn } from './reflection.js';
 import {
   addContextSample, clearSessions, deleteSession, getContextReading, getContextSamples,
   getSession, getSessionUsage, listSessionSummaries, listTurnTraces, parseSessionPermission,
-  searchSessions, updateSessionPermission, upsertSession, upsertSessions, upsertTurnTrace,
+  searchSessions, updateSessionPermission, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
 } from './db.js';
 import { isConversationHistory, prepareSessionContext } from './agent/session-context.js';
 import { generateHandoffBrief } from './agent/handoff.js';
@@ -795,6 +795,16 @@ app.patch('/api/sessions/:id/permission', async (c) => {
   const updated = updateSessionPermission(id, clean);
   if (!updated) return c.json({ ok: false, error: '会话不存在' }, 404);
   return c.json({ ok: true, permission: updated, conflicts });
+});
+// 侧栏会话拖拽：移动到某个工作区（workspace=null 拖出工作区降级为普通会话）。
+// 只改 meta.workspace 归属，不碰消息正文，也不切换当前 IDE 工作区。
+app.patch('/api/sessions/:id/workspace', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ workspace?: string | null }>().catch(() => null);
+  const ws = typeof body?.workspace === 'string' ? body.workspace.trim() : null;
+  if (ws === '') return c.json({ ok: false, error: 'workspace 不能是空字符串' }, 400);
+  if (!updateSessionWorkspace(id, ws)) return c.json({ ok: false, error: '会话不存在' }, 404);
+  return c.json({ ok: true, workspace: ws });
 });
 /**
  * 从指定历史消息创建会话分叉（非破坏性）：

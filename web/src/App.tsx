@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
@@ -1397,6 +1397,23 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     }
   };
 
+  /** 侧栏会话拖拽：移动归属。workspace=null = 拖出工作区降级为普通会话，来回拖都走这一个 handler。
+   *  乐观更新（拖完立刻归组），失败回滚；服务端还没有这一行（新会话防抖落库前）等同成功。 */
+  const handleMoveSession = async (sid: string, workspace: string | null) => {
+    const s = sessions.find((x) => x.id === sid);
+    if (!s || (s.workspace ?? null) === workspace) return;
+    const prevWs = s.workspace;
+    setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, workspace: workspace ?? undefined } : x));
+    try {
+      const r = await moveSessionApi(sid, workspace);
+      if (r.ok || r.error === '会话不存在') return;
+      throw new Error(r.error || '移动会话失败');
+    } catch (e) {
+      setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, workspace: prevWs } : x));
+      setError((e as Error).message || '移动会话失败');
+    }
+  };
+
   const handleAllowGlobal = async () => {
     const ask = globalAllowAsk;
     if (!ask) return;
@@ -1795,6 +1812,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         onExportSession={handleExportSession}
         onImportSessions={(file) => void handleImportSessions(file)}
         onSetPermissionMode={(id, mode) => void handleSetPermissionMode(id, mode)}
+        onMoveSession={handleMoveSession}
         onRegenerateTitle={(id) => void regenerateTitle(id)}
         onProviderToggle={() => setProviderMenu((v) => !v)} onProviderClose={() => setProviderMenu(false)} onProviderSwitch={(p) => void switchProvider(p)}
         onSaveSearchKey={(type, key) => saveSearchKeyValue(type, key)}

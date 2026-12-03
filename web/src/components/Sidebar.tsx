@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, ChevronDown, Clock, Compass,
@@ -77,7 +77,7 @@ function pickGroupUnread(
 const RECENT_PREVIEW_COUNT = 5;
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
-  onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle,
+  onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, unreadFinished, toolsTab,
   pluginPages = [], activePluginPageKey = null, onOpenPluginPage,
@@ -99,6 +99,8 @@ function Sidebar({
   onImportSessions?: (file: File) => void;
   onSetPermissionMode?: (id: string, mode: SessionPermission['mode']) => void;
   onRegenerateTitle?: (id: string) => void;
+  /** 侧栏会话拖拽：拖到工作区分组头=移入该工作区；拖到「最近任务」=移出工作区降级为普通会话 */
+  onMoveSession?: (id: string, workspace: string | null) => void;
   onRemoveWorkspace: (root: string) => void;
   onProviderToggle: () => void;
   onProviderClose: () => void;
@@ -121,6 +123,10 @@ function Sidebar({
   const [navOrder, setNavOrder] = useState<string[]>(() => loadSavedNavOrder());
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  // 会话拖拽（与上面导航排序拖拽互不干扰）：sessionDragId=被拖的会话；
+  // sessionDragOver 是悬停中的落点 key（工作区路径或 'recent'），只在变化时 setState，避免 dragover 高频重渲染
+  const [sessionDragId, setSessionDragId] = useState<string | null>(null);
+  const [sessionDragOver, setSessionDragOver] = useState<string | null>(null);
   const [wsOpen, setWsOpen] = useState<Record<string, boolean>>({});
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [wsInfo, setWsInfo] = useState<WorkspaceInfo | null>(null);
@@ -351,6 +357,43 @@ function Sidebar({
     }
   };
   const wsShort = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-1)[0] || p;
+
+  // ---- 会话拖拽 ----
+  // 性能约束：dragover 每秒触发几十次，handler 里只在 key 变化时 setState；
+  // 拖拽期间不重建列表结构（复用现有渲染树），落点高亮靠两个小 state。
+  const sessionDragProps = (id: string) => ({
+    draggable: !!onMoveSession && !trimmedQuery,
+    onDragStart: (e: ReactDragEvent<HTMLDivElement>) => {
+      setSessionDragId(id);
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', id);
+    },
+    onDragEnd: () => { setSessionDragId(null); setSessionDragOver(null); },
+  });
+  /** 落点 handlers：target=工作区路径；null=「最近任务」（拖出工作区降级） */
+  const wsDropHandlers = (target: string | null) => {
+    const key = target ?? 'recent';
+    return {
+      onDragOver: (e: ReactDragEvent) => {
+        if (!sessionDragId) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (sessionDragOver !== key) setSessionDragOver(key);
+      },
+      onDragLeave: (e: ReactDragEvent) => {
+        if (sessionDragOver !== key) return;
+        // 移入子元素（会话行）也会触发 dragleave：relatedTarget 还在容器内就不清高亮
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+        setSessionDragOver(null);
+      },
+      onDrop: (e: ReactDragEvent) => {
+        e.preventDefault();
+        if (sessionDragId) onMoveSession?.(sessionDragId, target);
+        setSessionDragId(null);
+        setSessionDragOver(null);
+      },
+    };
+  };
   const renderSession = (s: Session, nested = false) => {
     const busy = runningIds.has(s.id);
     const unread = !busy ? unreadFinished?.get(s.id) : undefined;
@@ -359,7 +402,8 @@ function Sidebar({
     return (
       <div
         key={s.id}
-        className={'session-item' + (nested ? ' nested' : '') + (s.id === activeId ? ' active' : '') + (unread ? ' unread' : '')}
+        {...sessionDragProps(s.id)}
+        className={'session-item' + (nested ? ' nested' : '') + (s.id === activeId ? ' active' : '') + (unread ? ' unread' : '') + (sessionDragId === s.id ? ' dragging' : '')}
         onClick={() => onSelect(s.id)}
       >
         {!nested && <MessageSquare size={14} className="session-icon" />}
@@ -484,12 +528,13 @@ function Sidebar({
                 e.dataTransfer.setData('text/plain', item.key);
               }}
               onDragOver={(e) => {
+                if (sessionDragId) return; // 会话拖拽经过导航区时不高亮也不接受放置
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
                 if (dragOverKey !== item.key) setDragOverKey(item.key);
               }}
               onDragLeave={() => { if (dragOverKey === item.key) setDragOverKey(null); }}
-              onDrop={(e) => { e.preventDefault(); handleNavDrop(item.key); }}
+              onDrop={(e) => { e.preventDefault(); if (dragKey && !sessionDragId) handleNavDrop(item.key); }}
               onDragEnd={() => { setDragKey(null); setDragOverKey(null); }}
               className={
                 'side-automation'
@@ -554,12 +599,12 @@ function Sidebar({
           const wsUnread = !wsOpen[ws] ? pickGroupUnread(list, unreadFinished) : undefined;
           const key = `ws:${ws}`;
           return (
-            <div key={ws}>
-              <div className={'side-ws-row' + (current ? ' current' : '')}>
+            <div key={ws} {...wsDropHandlers(ws)}>
+              <div className={'side-ws-row' + (current ? ' current' : '') + (sessionDragOver === ws ? ' drag-over' : '')}>
                 <button
                   className="side-group-head"
                   onClick={() => switchWorkspace(ws)}
-                  title={current ? `${ws}（当前工作区）` : `${ws}\n点击切换工作区`}
+                  title={current ? `${ws}（当前工作区）\n把会话拖到这里可移入该工作区` : `${ws}\n点击切换工作区；把会话拖到这里可移入`}
                 >
                   <ChevronDown size={13} className={wsOpen[ws] ? '' : 'collapsed'} />
                   <Folder size={13} /> <span className="ws-folder-name">{wsShort(ws)}</span>
@@ -590,9 +635,11 @@ function Sidebar({
         })}
         {workspaceRoots.length === 0 && <div className="side-ws-empty">点 + 选一个工作区开始</div>}
 
-        <div className="side-label">最近任务</div>
-        <div className="session-list">
-          {recentSessions.length === 0 && <div className="side-empty">还没有对话</div>}
+        <div className={'side-label' + (sessionDragOver === 'recent' ? ' drag-over' : '')} {...wsDropHandlers(null)}>
+          <span>最近任务</span>
+        </div>
+        <div className={'session-list' + (sessionDragOver === 'recent' ? ' drag-over' : '')} {...wsDropHandlers(null)}>
+          {recentSessions.length === 0 && <div className="side-empty">还没有对话（把会话拖到这里可移出工作区）</div>}
           {(recentExpanded ? recentSessions : recentSessions.slice(0, RECENT_PREVIEW_COUNT)).map((s) => renderSession(s))}
           {recentSessions.length > RECENT_PREVIEW_COUNT && (() => {
             const hiddenUnread = !recentExpanded
