@@ -41,7 +41,7 @@ export default function Composer({
   contextSessionId, contextTurn, contextMessages, contextReading, selectedSkills, selectedConnection, onSelectConnection, focusRef,
   permissionMode, onSetPermissionMode,
   handoffDraft, onUpdateHandoffDraft, onClearHandoffDraft, onOpenHandoffSource, onCompact, onHandoff,
-  btwMode = false, onToggleBtw, btwState = null, onStopBtw, onCloseBtw,
+  btwMode = false, onToggleBtw, planArmed = false, onTogglePlan, btwState = null, onStopBtw, onCloseBtw,
   queuedMessages = [], onSteerQueued, onEditQueued, onDeleteQueued,
   onInput, onAddFiles, onRemoveFile, onSkillPaste, onRestoreAttachment,
   onToggleSkill, onClearSkills,
@@ -79,6 +79,8 @@ export default function Composer({
   onHandoff?: () => void;
   btwMode?: boolean;
   onToggleBtw?: () => void;
+  planArmed?: boolean;
+  onTogglePlan?: () => void;
   btwState?: BtwState | null;
   onStopBtw?: () => void;
   onCloseBtw?: () => void;
@@ -484,6 +486,17 @@ export default function Composer({
           )}
           <WorkspacePicker variant="chip" />
           <div className="composer-actions">
+            {onTogglePlan && (
+              <button
+                type="button"
+                className={'plan-arm-pill' + (planArmed ? ' active' : '')}
+                aria-pressed={planArmed}
+                onClick={onTogglePlan}
+                title="计划模式：点选后发送消息时生效，只读出方案不执行；发送后可再批准执行"
+              >
+                <Eye size={13} /> 计划{planArmed ? '（待发送）' : ''}
+              </button>
+            )}
             {onToggleBtw && (
               <button
                 type="button"

@@ -21,14 +21,15 @@ const PROMPT_TEMPLATE = `请给下面这段用户消息起一个简短标题。�
 
 /** 模型输出兜底清洗：去掉「标题：」前缀、引用符号和首尾标点 */
 function cleanTitle(s: string): string {
-  return s
+  const cleaned = s
     .replace(/[\r\n]+/g, ' ')
     .replace(/^标题[:：]?\s*/, '')
     .replace(/@"[^"]*"/g, '')
     .replace(/^[\s"'「『《]+|[\s"'」』》。！？!?]+$/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 24);
+    .trim();
+  // 按 Unicode 字符截，避免把 emoji 代理对切成半个字符
+  return Array.from(cleaned).slice(0, 24).join('');
 }
 
 /** 调一次模型生成标题。8 秒超时，超时直接放弃——标题不是关键路径。 */

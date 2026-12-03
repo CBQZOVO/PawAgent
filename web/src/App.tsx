@@ -46,7 +46,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 /** 会话标题：附件 chip 会被序列化成 @"文件名"，直接截原文会把这个符号漏进侧栏和顶栏。
  *  把引用还原成纯文件名（保留信息量），压掉多余空格再截 24 字。 */
 const titleFromText = (text: string): string =>
-  text.replace(/@"([^"]*)"/g, ' $1 ').replace(/\s+/g, ' ').trim().slice(0, 24) || '新会话';
+  Array.from(text.replace(/@"([^"]*)"/g, ' $1 ').replace(/\s+/g, ' ').trim()).slice(0, 24).join('') || '新会话';
 
 /** IDE 聊天列：默认 560px，最小 460px（气泡不被压扁），可拖到几乎整屏 */
 const CHAT_DEFAULT = 560;
@@ -93,6 +93,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [titleDraft, setTitleDraft] = useState('');
   const [titleGenerating, setTitleGenerating] = useState(false);
   const titleCancelRef = useRef(false);
+  // 同一会话的自动/手动标题生成共用一次请求，避免并发打两次 /api/title
+  const titleGenRef = useRef(new Map<string, Promise<string>>());
   // 「生成中」绑定到会话：切走会话后，旧会话的运行状态不会错画到当前会话上
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   // 后台会话运行结束后的未读标记（侧栏徽标，点进会话后自动清除）与右上角可点击浮层提示
@@ -117,6 +119,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [modelSearch, setModelSearch] = useState('');
   const [jumpTarget, setJumpTarget] = useState<{ sessionId: string; messageId: string; seq: number } | null>(null);
   const [btwMode, setBtwMode] = useState(false);
+  // 计划 pill 只是“待发送意图”，真正切 plan 模式在 send() 里做，避免误点就锁死只读
+  const [planArmed, setPlanArmed] = useState(false);
   const [btwState, setBtwState] = useState<BtwState | null>(null);
   const btwAbortRef = useRef<AbortController | null>(null);
   const [permissionAsks, setPermissionAsks] = useState<Map<string, PermissionAskItem[]>>(new Map());
@@ -641,19 +645,31 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     titleCancelRef.current = true;
     setTitleEditing(false);
   };
-  /** 从首条用户消息重新生成标题，只填进输入框，不直接保存——让人看一眼再定 */
-  const regenerateTitle = async () => {
-    const s = sessions.find((x) => x.id === activeId);
-    if (!s || titleGenerating) return;
+  /** 同一会话的标题生成 single-flight：自动兜底和手动重生成不会并发打两次模型 */
+  const requestTitle = (sid: string, text: string): Promise<string> => {
+    const pending = titleGenRef.current.get(sid);
+    if (pending) return pending;
+    const p = generateTitleApi(text, model).finally(() => { titleGenRef.current.delete(sid); });
+    titleGenRef.current.set(sid, p);
+    return p;
+  };
+
+  /** 从首条用户消息重新生成标题。顶栏入口只回填输入框；侧栏入口直接写回会话。 */
+  const regenerateTitle = async (sid?: string, previewOnly = false) => {
+    const target = sid || activeId;
+    const s = sessions.find((x) => x.id === target);
+    if (!s) return;
     // 列表里的会话是摘要态（messages 空），先按需拉正文，否则只能拿当前标题当输入
-    const full = await ensureLoaded(s.id);
+    const full = await ensureLoaded(target);
     const first = (full?.messages ?? s.messages).find((m) => m.role === 'user');
     const text = first ? messageText(first) : s.title;
     if (!text) return;
     setTitleGenerating(true);
     try {
-      const t = await generateTitleApi(text, model);
-      if (t) setTitleDraft(t);
+      const t = await requestTitle(target, text);
+      if (!t) return;
+      if (previewOnly) setTitleDraft(t);
+      else setSessions((prev) => prev.map((x) => x.id === target ? { ...x, title: t, updatedAt: Date.now() } : x));
     } finally {
       setTitleGenerating(false);
     }
@@ -998,7 +1014,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       // 只覆盖「还是兜底标题」的会话——用户在这期间手动改过就不动。
       if (isFirstMessage && source !== 'task' && !existingSession?.handoffFrom) {
         const fallback = titleFromText(effectiveText);
-        void generateTitleApi(effectiveText, mdl).then((t) => {
+        void requestTitle(targetId!, effectiveText).then((t) => {
           if (!t) return;
           setSessions((prev) => prev.map((s) => s.id === targetId && s.title === fallback ? { ...s, title: t } : s));
           setBgToasts((prev) => prev.map((toast) => toast.sessionId === targetId && toast.title === fallback ? { ...toast, title: t } : toast));
@@ -1450,8 +1466,20 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   };
 
   /** Enter 直接使用编辑器提交的最新文本。 */
-  const send = (override?: string) => {
-    const rawText = (override ?? input).trim();
+  const send = async (override?: string) => {
+    let rawText = (override ?? input).trim();
+    // /plan：只 arm pill；后面跟文字则去掉命令后按正常消息发出，发之前切到只读计划模式
+    if (rawText === '/plan') {
+      setPlanArmed((v) => !v);
+      setBtwMode(false);
+      setInput(''); inputRef.current = '';
+      return;
+    }
+    if (rawText.startsWith('/plan ')) {
+      rawText = rawText.slice('/plan '.length).trim();
+      setPlanArmed(true);
+      setBtwMode(false);
+    }
     // /btw 只读旁路问答：主会话忙碌时也允许直接并行提问，绝不入队、不进主对话
     const isBtwCmd = !attachments.length && (rawText === '/btw' || rawText.startsWith('/btw '));
     if (isBtwCmd || (btwMode && !attachments.length && rawText)) {
@@ -1464,9 +1492,15 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       }
       setInput('');
       inputRef.current = '';
+      setPlanArmed(false);
       void runBtw(q);
       focusRef.current?.focus();
       return;
+    }
+    if (planArmed || rawText.startsWith('/plan ')) {
+      if (activeId) await handleSetPermissionMode(activeId, 'plan');
+      else setDraftPermissionMode('plan');
+      setPlanArmed(false);
     }
     // 粘贴场景：文本里可能带 @skill:xxx（从 Paw 另一个对话复制来的），解析成真正技能
     const parsed = extractSkillRefs(rawText);
@@ -1477,7 +1511,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     const isExisting = !!activeId && sessions.some((s) => s.id === activeId);
     const lockKey = isExisting ? activeId : '__creating__';
     if (pendingCompactions.current.has(activeId)) return;
-    const isSlashCmd = !attachments.length && (rawText === '/compact' || rawText === '/handoff' || rawText.startsWith('/handoff '));
+    const isSlashCmd = !attachments.length && (rawText === '/compact' || rawText === '/handoff' || rawText.startsWith('/handoff ') || rawText === '/plan' || rawText.startsWith('/plan '));
     // 会话正在进行中：普通消息排入队列（斜杠命令不入队，避免当普通文本发给模型）
     if (isExisting && (runningIds.has(activeId) || dispatchingIdsRef.current.has(activeId))) {
       if (isSlashCmd) {
@@ -1761,6 +1795,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         onExportSession={handleExportSession}
         onImportSessions={(file) => void handleImportSessions(file)}
         onSetPermissionMode={(id, mode) => void handleSetPermissionMode(id, mode)}
+        onRegenerateTitle={(id) => void regenerateTitle(id)}
         onProviderToggle={() => setProviderMenu((v) => !v)} onProviderClose={() => setProviderMenu(false)} onProviderSwitch={(p) => void switchProvider(p)}
         onSaveSearchKey={(type, key) => saveSearchKeyValue(type, key)}
         gatewayBaseUrl={gatewayBaseUrl} onLogout={onLogout}
@@ -1838,7 +1873,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               <Tips label={titleGenerating ? '正在生成…' : '让模型重新起个标题'}>
                 <button className="topbar-icon" aria-label="重新生成标题" disabled={titleGenerating}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { void regenerateTitle(); }}>
+                  onClick={() => { void regenerateTitle(activeId, true); }}>
                   <Sparkles size={15} />
                 </button>
               </Tips>
@@ -2037,7 +2072,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           onCompact={() => void compact(activeId)}
           onHandoff={() => void handoff(activeId)}
           btwMode={btwMode}
-          onToggleBtw={() => setBtwMode((v) => !v)}
+          onToggleBtw={() => { setBtwMode((v) => !v); setPlanArmed(false); }}
+          planArmed={planArmed}
+          onTogglePlan={() => { setPlanArmed((v) => !v); setBtwMode(false); }}
           btwState={btwState}
           onStopBtw={() => { btwAbortRef.current?.abort(); }}
           onCloseBtw={() => { btwAbortRef.current?.abort(); setBtwState(null); }}

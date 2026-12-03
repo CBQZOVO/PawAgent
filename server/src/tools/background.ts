@@ -101,6 +101,20 @@ function findNvmNodeBin(): string | null {
   return path.join(versionsDir, wanted || versions[0], 'bin');
 }
 
+/** 把裸命令名解析成 PATH 中的绝对路径，避免在工作区目录里种一个同名可执行文件被优先执行。找不到时原样返回，保留 ENOENT 语义。 */
+export function resolveBin(name: string): string {
+  if (!name || path.isAbsolute(name) || name.includes('/') || name.includes('\\')) return name;
+  const dirs = [
+    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean),
+    ...EXTRA_PATH_DIRS,
+  ];
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try { if (existsSync(candidate)) return candidate; } catch { /* 忽略不可访问目录 */ }
+  }
+  return name;
+}
+
 export function buildShellEnv(): NodeJS.ProcessEnv {
   const isWin = process.platform === 'win32';
   const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';

@@ -36,6 +36,9 @@ jobs:
           node --check desktop/src/main.cjs
           pnpm typecheck
 
+      - name: 检查测试注册
+        run: pnpm check:tests
+
       - name: 运行测试
         run: pnpm test
 

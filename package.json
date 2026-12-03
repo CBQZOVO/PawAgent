@@ -9,6 +9,7 @@
     "dev:web": "pnpm --filter @paw/web dev",
     "build": "pnpm --filter @paw/web build",
     "typecheck": "pnpm -r typecheck",
+    "check:tests": "node scripts/check-tests-registered.mjs",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "desktop": "pnpm --filter @paw/desktop start",
     "rebuild-app": "bash desktop/scripts/rebuild-restart.sh",

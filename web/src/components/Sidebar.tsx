@@ -77,7 +77,7 @@ function pickGroupUnread(
 const RECENT_PREVIEW_COUNT = 5;
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
-  onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode,
+  onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, unreadFinished, toolsTab,
   pluginPages = [], activePluginPageKey = null, onOpenPluginPage,
@@ -98,6 +98,7 @@ function Sidebar({
   onExportSession?: (id: string) => void;
   onImportSessions?: (file: File) => void;
   onSetPermissionMode?: (id: string, mode: SessionPermission['mode']) => void;
+  onRegenerateTitle?: (id: string) => void;
   onRemoveWorkspace: (root: string) => void;
   onProviderToggle: () => void;
   onProviderClose: () => void;
@@ -394,6 +395,7 @@ function Sidebar({
               {menuItem('只读计划', <Eye size={15} />, () => onSetPermissionMode(s.id, 'plan'), false, mode === 'plan')}
             </>
           )}
+          {onRegenerateTitle && menuItem('重新生成标题', <Sparkles size={15} />, () => onRegenerateTitle(s.id))}
           {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
           {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
           {menuItem('删除会话', <Trash2 size={15} />, () => onDelete(s.id), true)}

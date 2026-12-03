@@ -1,6 +1,7 @@
 // Docker/K8s 内置插件共用：参数校验、工作区路径校验、子进程调用。
 // 所有 CLI 参数都走 argv 数组（不经 shell），避免用户参数拼进命令造成注入。
 import path from 'node:path';
+import { resolveBin } from '../tools/background.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import { runCli } from './shell.js';
 import type { ServerToolExecCtx } from './types.js';
@@ -47,7 +48,7 @@ export async function execCli(
 ): Promise<string> {
   const cwd = ctx.workspace || await getWorkspaceRoot() || process.cwd();
   try {
-    const { stdout, stderr } = await runCli(argv, {
+    const { stdout, stderr } = await runCli([resolveBin(argv[0]), ...argv.slice(1)], {
       cwd,
       timeout,
       signal: ctx.signal,

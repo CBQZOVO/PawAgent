@@ -32,6 +32,8 @@ function ExitTag({ j }: { j: BgJobView }) {
 export default function BackgroundTasks() {
   const [jobs, setJobs] = useState<BgJobView[]>([]);
   const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState<'all' | 'running' | 'done'>('all');
+  const [openId, setOpenId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const prevStatus = useRef<Map<string, string>>(new Map());
   const killing = useRef<Set<string>>(new Set());
@@ -80,6 +82,39 @@ export default function BackgroundTasks() {
       return (b.endedAt || 0) - (a.endedAt || 0);     // 结束的按完成时间倒序
     });
   const runningCount = visible.filter((j) => j.status === 'running').length;
+  const shown = visible.filter((j) => filter === 'all' || (filter === 'running' ? j.status === 'running' : j.status !== 'running'));
+  const renderRow = (j: typeof visible[number]) => (
+    <div className="bgtask-item" key={j.id}>
+      <div className="bgtask-row" onClick={() => setOpenId(openId === j.id ? null : j.id)}>
+        <JobState j={j} />
+        <div className="bgtask-main">
+          <span className="bgtask-cmd">{j.cmd}</span>
+          <span className="bgtask-meta">
+            {j.daemon && <span className="bgtask-tag">常驻</span>}
+            <span>{fmtDur((j.endedAt || now) - j.startedAt)}</span>
+            <ExitTag j={j} />
+          </span>
+        </div>
+        {j.status === 'running' && (
+          <button
+            className="bgtask-kill"
+            title="终止"
+            disabled={killing.current.has(j.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              killing.current.add(j.id);
+              void killBackgroundJob(j.id).finally(() => killing.current.delete(j.id));
+            }}
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+      {openId === j.id && (
+        <pre className="bgtask-detail">{`命令：${j.cmd}\n目录：${j.cwd}\n状态：${j.status}\n退出码：${j.exitCode ?? '—'}\n耗时：${fmtDur((j.endedAt || now) - j.startedAt)}`}</pre>
+      )}
+    </div>
+  );
 
   if (!visible.length) return null;
 
@@ -96,32 +131,24 @@ export default function BackgroundTasks() {
       {open && (
         <div className="bgtasks-menu">
           <div className="bgtasks-title">后台任务</div>
-          {visible.map((j) => (
-            <div className="bgtask-row" key={j.id} title={`${j.cmd}\n${j.cwd}`}>
-              <JobState j={j} />
-              <div className="bgtask-main">
-                <span className="bgtask-cmd">{j.cmd}</span>
-                <span className="bgtask-meta">
-                  {j.daemon && <span className="bgtask-tag">常驻</span>}
-                  <span>{fmtDur((j.endedAt || now) - j.startedAt)}</span>
-                  <ExitTag j={j} />
-                </span>
-              </div>
-              {j.status === 'running' && (
-                <button
-                  className="bgtask-kill"
-                  title="终止"
-                  disabled={killing.current.has(j.id)}
-                  onClick={() => {
-                    killing.current.add(j.id);
-                    void killBackgroundJob(j.id).finally(() => killing.current.delete(j.id));
-                  }}
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-          ))}
+          <div className="bgtasks-filter">
+            {([['all', '全部'], ['running', '运行中'], ['done', '已完成']] as const).map(([v, label]) => (
+              <button key={v} className={filter === v ? 'active' : ''} onClick={() => setFilter(v)}>{label}</button>
+            ))}
+          </div>
+          {filter !== 'done' && shown.some((j) => j.status === 'running') && (
+            <>
+              <div className="bgtasks-section">运行中</div>
+              {shown.filter((j) => j.status === 'running').map(renderRow)}
+            </>
+          )}
+          {filter !== 'running' && shown.some((j) => j.status !== 'running') && (
+            <>
+              <div className="bgtasks-section">最近完成</div>
+              {shown.filter((j) => j.status !== 'running').map(renderRow)}
+            </>
+          )}
+          {!shown.length && <div className="bgtasks-empty">没有符合条件的任务</div>}
         </div>
       )}
     </div>

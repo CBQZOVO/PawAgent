@@ -816,6 +816,7 @@ button { font-family: inherit; cursor: pointer; }
   color: var(--brand); border-color: color-mix(in srgb, var(--brand) 30%, var(--line));
 }
 .slash-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 13px; }
+.slash-hit { background: transparent; color: var(--brand); font-weight: 600; }
 .skill-source-tag {
   font-style: normal; font-size: 10.5px; font-weight: 500; margin-left: 6px;
   padding: 0 5px; border-radius: 999px;
@@ -1078,6 +1079,10 @@ button { font-family: inherit; cursor: pointer; }
 .task-form label { display: grid; gap: 4px; font-size: 14px; color: var(--text-regular); }
 .task-form input, .task-form textarea { border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; font-size: 15px; resize: vertical; }
 .task-list { display: grid; gap: 10px; margin-top: 14px; }
+.task-filter { display: flex; gap: 6px; margin-bottom: 4px; }
+.task-filter button { border: 1px solid var(--line); background: none; color: var(--text-secondary); font-size: 12px; padding: 4px 10px; border-radius: 7px; cursor: pointer; }
+.task-filter button:hover { background: var(--soft); }
+.task-filter button.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); font-weight: 600; }
 .task-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 .task-item-head { display: flex; align-items: center; gap: 8px; }
 .task-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); cursor: pointer; flex: 0 0 auto; }
@@ -1860,6 +1865,14 @@ body.paw-resizing, body.paw-resizing * { cursor: col-resize !important; user-sel
 }
 .bgtask-kill:hover { color: var(--danger); background: rgba(218, 54, 51, .1); }
 .bgtask-kill:disabled { opacity: .4; cursor: default; }
+.bgtasks-filter { display: flex; gap: 4px; padding: 0 8px 6px; }
+.bgtasks-filter button { border: 0; background: none; color: var(--text-secondary); font-size: 12px; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+.bgtasks-filter button:hover { background: var(--soft); }
+.bgtasks-filter button.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.bgtasks-section { font-size: 11px; color: var(--text-placeholder); padding: 5px 8px 2px; }
+.bgtasks-empty { font-size: 12px; color: var(--text-placeholder); padding: 10px 8px; text-align: center; }
+.bgtask-row { cursor: pointer; }
+.bgtask-detail { margin: 0 8px 6px; padding: 7px 9px; background: var(--soft); border-radius: 7px; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
 
 /* ================= IDE 布局 ================= */
 /* 对话区：最小 460px 保证气泡不被压扁；宽度可拖；字号与 Agent 模式完全一致 */
@@ -2990,6 +3003,14 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 }
 .btw-toggle-chip:hover { background: var(--soft); color: var(--ink); }
 .btw-toggle-chip.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
+.plan-arm-pill {
+  height: 26px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line);
+  background: transparent; color: var(--text-secondary); font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.plan-arm-pill:hover { background: var(--soft); color: var(--ink); }
+.plan-arm-pill.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
 .btw-card {
   margin-bottom: 8px; background: #F8FAFE; border: 1px solid #D5E4FF; border-radius: 12px;
   overflow: hidden; box-shadow: 0 2px 10px rgb(38 128 255 / 7%);

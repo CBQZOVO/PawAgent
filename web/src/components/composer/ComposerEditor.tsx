@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Attachment } from '@paw/shared';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { closeHistory, history, redo, undo } from 'prosemirror-history';
@@ -6,6 +6,15 @@ import { EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import 'prosemirror-view/style/prosemirror.css';
 import { extractSkillRefs } from '../../lib/skill-refs';
+import { CMD_PINYIN, fuzzyHas } from '../../lib/slash-search';
+
+function highlight(text: string, query: string): ReactNode {
+  const q = query.toLowerCase().trim();
+  if (!q) return text;
+  const at = text.toLowerCase().indexOf(q);
+  if (at < 0) return text;
+  return <>{text.slice(0, at)}<mark className="slash-hit">{text.slice(at, at + q.length)}</mark>{text.slice(at + q.length)}</>;
+}
 import { attachmentKey } from '../../lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from '../../lib/dnd-files';
 import AttachmentHoverArea from '../AttachmentHoverArea';
@@ -51,7 +60,9 @@ const SLASH_COMMANDS = [
   { cmd: '/compact', insert: '/compact', desc: '压缩当前会话上下文' },
   { cmd: '/handoff', insert: '/handoff ', desc: '提炼交接单并开启新会话（可附下一步目标）' },
   { cmd: '/btw', insert: '/btw ', desc: '只读旁路提问（不调工具、不入主会话）' },
+  { cmd: '/plan', insert: '/plan ', desc: '只读计划模式：本次发送只出方案不执行，发送后可批准执行' },
 ] as const;
+
 
 type SlashCandidate =
   | { kind: 'cmd'; key: string; cmd: string; insert: string; desc: string }
@@ -77,8 +88,12 @@ export default function ComposerEditor(props: ComposerEditorProps) {
     // 若用户已完整输入内置斜杠命令（如 /compact），除非存在同前缀技能 ID，否则直接放行回车执行内置命令
     const exactBuiltin = latest.current.compactCompletion && SLASH_COMMANDS.some((c) => c.cmd === text);
     if (latest.current.compactCompletion && !exactBuiltin) {
+      const q = text.slice(1);
       for (const c of SLASH_COMMANDS) {
-        if (c.cmd.startsWith(text)) {
+        const pin = CMD_PINYIN[c.cmd];
+        const haystack = [c.cmd, c.desc, pin?.py || '', pin?.initials || ''].join(' ');
+        // 中文描述、命令名、拼音和首字母都能命中；完全匹配优先排在前面
+        if (fuzzyHas(haystack, q)) {
           out.push({ kind: 'cmd', key: `cmd:${c.cmd}`, cmd: c.cmd, insert: c.insert, desc: c.desc });
         }
       }
@@ -325,13 +340,13 @@ export default function ComposerEditor(props: ComposerEditorProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { if (editor.current) complete(editor.current, c); }}
           >
-            <strong>{c.cmd}</strong>
+            <strong>{highlight(c.cmd, props.value.slice(1))}</strong>
             {c.kind === 'skill' && (
               <span className={'slash-tag' + (c.source === 'workspace' ? ' workspace' : '')}>
                 {c.source === 'workspace' ? '项目' : '技能'}
               </span>
             )}
-            <span className="slash-desc">{c.desc}</span>
+            <span className="slash-desc">{highlight(c.desc, props.value.slice(1))}</span>
           </button>
         ))}
       </div>

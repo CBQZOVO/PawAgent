@@ -3,6 +3,7 @@
 // Streamable HTTP 与 SSE（~/.paw/mcp.json）。
 // 用官方 @modelcontextprotocol/sdk，支持启动时连接、界面增删改与热重连。
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { buildShellEnv, killProcessTree, resolveBin } from './tools/background.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -41,6 +42,8 @@ interface RawServerCfg {
 interface ConnectedServer {
   name: string;
   client: Client;
+  /** stdio 子进程 pid：client.close() 超时后按进程组兜底清理 */
+  pid?: number;
   tools: Map<string, { schema: ToolSchema; originalName: string; readOnly: boolean }>;
 }
 
@@ -53,6 +56,8 @@ export interface McpServerView {
   target: string;
   toolCount: number;
   error?: string;
+  /** 401/Unauthorized：需要用户补全 OAuth/Authorization 才能连上 */
+  authRequired?: boolean;
   config: McpServerConfig;
 }
 
@@ -62,6 +67,8 @@ const serverViews = new Map<string, McpServerView>();
 const connectGeneration = new Map<string, number>();
 // 同一服务的并发失效只需重连一次，避免多条工具调用各自触发连接风暴
 const reconnecting = new Map<string, Promise<void>>();
+// 重连失败次数：连续失败时退避，避免多条工具调用把坏服务反复拉起
+const reconnectAttempts = new Map<string, number>();
 const prefix = (server: string, tool: string) => `${server}__${tool}`; // 命名空间，避免重名
 const MCP_CONNECT_TIMEOUT_MS = 20_000; // 单个服务建立连接与拉取工具列表的超时上限，防止死进程拖挂服务
 
@@ -173,13 +180,34 @@ async function loadConfigs(): Promise<Record<string, RawServerCfg>> {
   return out;
 }
 
+async function disconnectOne(s: ConnectedServer): Promise<void> {
+  // SDK 的 close() 自己会等 4s（stdin.end + SIGTERM + SIGKILL）；
+  // 这里只给它 1.2s，超时后按进程组兜底，避免退出时挂着一把坏 stdio server。
+  await Promise.race([
+    s.client.close().catch(() => {}),
+    new Promise<void>((r) => setTimeout(r, 1200)),
+  ]);
+  if (s.pid) {
+    killProcessTree(s.pid, 'SIGTERM');
+    await new Promise<void>((r) => setTimeout(r, 500));
+    killProcessTree(s.pid, 'SIGKILL');
+  }
+}
+
 async function disconnectServer(name: string): Promise<void> {
   connectGeneration.set(name, (connectGeneration.get(name) ?? 0) + 1);
   const matching = servers.filter((s) => s.name === name);
   for (let i = servers.length - 1; i >= 0; i--) {
     if (servers[i].name === name) servers.splice(i, 1);
   }
-  await Promise.all(matching.map((s) => s.client.close().catch(() => {})));
+  await Promise.all(matching.map(disconnectOne));
+}
+
+/** 进程退出前断开所有 MCP：stdio 子进程不能变成孤儿 */
+export async function disconnectAllMcp(): Promise<void> {
+  const all = [...servers];
+  servers.length = 0;
+  await Promise.all(all.map(disconnectOne));
 }
 
 function transportLabel(type: McpServerConfig['type']): McpServerView['transport'] {
@@ -209,6 +237,7 @@ async function connectOne(name: string, rawCfg: RawServerCfg): Promise<McpServer
   const client = new Client({ name: 'paw', version: '0.1.0' });
   try {
     const connectSignal = AbortSignal.timeout(MCP_CONNECT_TIMEOUT_MS);
+    let stdioPid: number | undefined;
     if (cfg.type === 'http') {
       const transport = new StreamableHTTPClientTransport(new URL(cfg.url!), {
         requestInit: cfg.headers ? { headers: cfg.headers } : undefined,
@@ -220,10 +249,14 @@ async function connectOne(name: string, rawCfg: RawServerCfg): Promise<McpServer
       });
       await client.connect(transport, { signal: connectSignal });
     } else {
+      const shellEnv = Object.fromEntries(
+        Object.entries(buildShellEnv()).filter(([, v]) => v !== undefined),
+      ) as Record<string, string>;
       const transport = new StdioClientTransport({
-        command: cfg.command!, args: cfg.args || [], env: cfg.env,
+        command: resolveBin(cfg.command!), args: cfg.args || [], env: { ...shellEnv, ...cfg.env },
       });
       await client.connect(transport, { signal: connectSignal });
+      stdioPid = transport.pid ?? undefined;
     }
     const listed = await client.listTools(undefined, { signal: AbortSignal.timeout(MCP_CONNECT_TIMEOUT_MS) });
     if (connectGeneration.get(name) !== myGen) {
@@ -244,7 +277,7 @@ async function connectOne(name: string, rawCfg: RawServerCfg): Promise<McpServer
         readOnly: annotations?.readOnlyHint === true,
       });
     }
-    servers.push({ name, client, tools });
+    servers.push({ name, client, tools, pid: stdioPid });
     view.status = 'connected';
     view.toolCount = tools.size;
     console.log(`  MCP ${name}: ${tools.size} 个工具`);
@@ -254,7 +287,10 @@ async function connectOne(name: string, rawCfg: RawServerCfg): Promise<McpServer
       return serverViews.get(name) ?? view;
     }
     view.status = 'failed';
-    view.error = (e as Error).message.slice(0, 200);
+    view.authRequired = isMcpAuthError(e);
+    view.error = view.authRequired
+      ? '需要 OAuth/认证：请在 MCP 配置里填写 headers.Authorization，或先完成服务端授权'
+      : (e as Error).message.slice(0, 200);
     console.warn(`  MCP ${name} 连接失败，跳过：${view.error}`);
   }
   return view;
@@ -467,6 +503,13 @@ export function isMcpToolReadOnly(name: string): boolean {
 const MCP_CALL_TIMEOUT_MS = 60_000;
 const MAX_MCP_OUTPUT_CHARS = 100_000;
 
+/** 识别“需要认证”：HTTP/SSE MCP server 常见 401 */
+export function isMcpAuthError(error: unknown): boolean {
+  const e = error as { message?: string; code?: number } | null;
+  const msg = e?.message || '';
+  return /\b401\b|unauthorized|invalid\s*token|token\s*expired/i.test(msg);
+}
+
 /** 识别“服务端 session 已失效”：不同 MCP server 的文案不一致，统一在这里兜底 */
 export function isMcpSessionStaleError(error: unknown): boolean {
   const e = error as { message?: string; code?: number } | null;
@@ -479,8 +522,17 @@ export function isMcpSessionStaleError(error: unknown): boolean {
 function reconnectMcpOnce(serverName: string): Promise<void> {
   let pending = reconnecting.get(serverName);
   if (!pending) {
-    pending = reconnectMcpServer(serverName)
-      .then(() => undefined)
+    const attempt = reconnectAttempts.get(serverName) || 0;
+    const delay = attempt === 0 ? 0 : Math.min(8000, 1000 * 2 ** Math.min(3, attempt)) + Math.random() * 250;
+    pending = (async () => {
+      await new Promise<void>((r) => setTimeout(r, delay));
+      await reconnectMcpServer(serverName);
+      reconnectAttempts.delete(serverName);
+    })()
+      .catch((e) => {
+        reconnectAttempts.set(serverName, Math.min(5, attempt + 1));
+        throw e;
+      })
       .finally(() => { reconnecting.delete(serverName); });
     reconnecting.set(serverName, pending);
   }
@@ -527,6 +579,14 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
       .filter((c) => c.type === 'text')
       .map((c) => c.text || '')
       .join('\n');
+    // MCP 规范里的结构化结果以前被静默丢弃；序列化后模型也能读到机器可读部分
+    const extra = (r as { structuredContent?: unknown; _meta?: unknown });
+    if (extra.structuredContent !== undefined) {
+      text += `${text ? '\n' : ''}[structuredContent]\n${JSON.stringify(extra.structuredContent)}`;
+    }
+    if (extra._meta && typeof extra._meta === 'object' && Object.keys(extra._meta as object).length) {
+      text += `${text ? '\n' : ''}[_meta]\n${JSON.stringify(extra._meta)}`;
+    }
     if (text.length > MAX_MCP_OUTPUT_CHARS) {
       text = text.slice(0, MAX_MCP_OUTPUT_CHARS) + `\n…[MCP 输出过大已截断，原始 ${text.length} 字符]`;
     }

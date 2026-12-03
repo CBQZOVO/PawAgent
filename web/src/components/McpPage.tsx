@@ -240,6 +240,7 @@ export default function McpPage() {
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formErr, setFormErr] = useState('');
+  const [trustAsk, setTrustAsk] = useState<{ name: string; config: McpServerConfig; originalName?: string } | null>(null);
   const [deletingName, setDeletingName] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState<string | null>(null);
 
@@ -324,37 +325,14 @@ export default function McpPage() {
     }
   };
 
-  const saveDraft = async () => {
-    if (!draft || saving) return;
+  const applySave = async (name: string, originalName: string | undefined, config: McpServerConfig) => {
     setFormErr('');
     setSaving(true);
     try {
-      const desc = draft.description.trim() || undefined;
-      const disabled = draft.disabled ? true : undefined;
-      const config: McpServerConfig = draft.type === 'stdio'
-        ? {
-          type: 'stdio',
-          command: draft.command.trim(),
-          args: draft.argsText.split('\n').map((s) => s.trim()).filter(Boolean),
-          env: rowsToRecord(draft.env),
-          description: desc,
-          disabled,
-        }
-        : {
-          type: draft.type,
-          url: draft.url.trim(),
-          headers: rowsToRecord(draft.headers),
-          description: desc,
-          disabled,
-        };
       const r = await fetch('/api/mcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: draft.name.trim(),
-          originalName: draft.originalName,
-          config,
-        }),
+        body: JSON.stringify({ name, originalName, config }),
       });
       const d = await r.json() as McpStatus & { ok?: boolean; error?: string };
       if (!r.ok || !d.ok) {
@@ -363,11 +341,40 @@ export default function McpPage() {
       }
       applyStatus(d);
       setDraft(null);
+      setTrustAsk(null);
     } catch (e) {
       setFormErr((e as Error).message || '保存失败');
     } finally {
       setSaving(false);
     }
+  };
+
+  const saveDraft = async () => {
+    if (!draft || saving) return;
+    const desc = draft.description.trim() || undefined;
+    const disabled = draft.disabled ? true : undefined;
+    const config: McpServerConfig = draft.type === 'stdio'
+      ? {
+        type: 'stdio',
+        command: draft.command.trim(),
+        args: draft.argsText.split('\n').map((s) => s.trim()).filter(Boolean),
+        env: rowsToRecord(draft.env),
+        description: desc,
+        disabled,
+      }
+      : {
+        type: draft.type,
+        url: draft.url.trim(),
+        headers: rowsToRecord(draft.headers),
+        description: desc,
+        disabled,
+      };
+    // stdio server 会在本机起进程：保存前明确展示启动目标，默认取消，避免误点后偷偷 spawn
+    if (config.type === 'stdio' && !trustAsk) {
+      setTrustAsk({ name: draft.name.trim(), originalName: draft.originalName, config });
+      return;
+    }
+    await applySave(draft.name.trim(), draft.originalName, config);
   };
 
   const confirmDelete = async () => {
@@ -782,6 +789,15 @@ export default function McpPage() {
         </div>
       )}
 
+      {trustAsk && (
+        <ConfirmDialog
+          title={`允许 Paw 启动本机进程「${trustAsk.name}」？`}
+          body={`启动命令：${[trustAsk.config.command, ...(trustAsk.config.args || [])].filter(Boolean).join(' ')}\n工作目录：继承 Paw 服务进程（不进入工作区）\n环境变量键：${Object.keys(trustAsk.config.env || {}).join(', ') || '无'}\n\n只有信任该 MCP server 的来源时才确认；它会以当前用户身份运行，并可能获得工具调用能力。`}
+          confirmText="信任并保存"
+          onCancel={() => setTrustAsk(null)}
+          onConfirm={() => void applySave(trustAsk.name, trustAsk.originalName, trustAsk.config)}
+        />
+      )}
       {deletingName && (
         <ConfirmDialog
           title={`删除 MCP 服务「${deletingName}」`}

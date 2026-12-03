@@ -53,6 +53,7 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
   embedded?: boolean;
 }) {
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [editing, setEditing] = useState<TaskForm | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [editBase, setEditBase] = useState<ScheduledTask | null>(null); // 编辑时的原任务（保留 createdAt/lastRun）
@@ -271,8 +272,13 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
             <>
               <button className="btn-primary" onClick={openNew}><Plus size={14} /> 新建任务</button>
               <div className="task-list">
+                <div className="task-filter">
+                  {([['all', '全部'], ['enabled', '已启用'], ['disabled', '已停用']] as const).map(([v, label]) => (
+                    <button key={v} className={statusFilter === v ? 'active' : ''} onClick={() => setStatusFilter(v)}>{label}</button>
+                  ))}
+                </div>
                 {tasks.length === 0 && <div className="side-empty">还没有定时任务</div>}
-                {tasks.map((t) => (
+                {tasks.filter((t) => statusFilter === 'all' || (statusFilter === 'enabled' ? t.enabled : !t.enabled)).map((t) => (
                   <div className="task-item" key={t.id}>
                     <div className="task-item-head">
                       <span className={'task-dot' + (t.enabled ? ' on' : '')} onClick={() => toggle(t)} title={t.enabled ? '停用' : '启用'} />

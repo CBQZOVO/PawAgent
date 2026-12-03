@@ -30,7 +30,7 @@ import { cancelPendingApprovals, createSessionAuthorizer, detectPermissionConfli
 import type { GatewayConfig } from './gateway/client.js';
 import { loadSkillContent, loadSkills, SKILLS_DIR } from './skills.js';
 import {
-  deleteMcpServer, importMcpServers, initMcp, mcpServerNames, mcpServerViews, mcpToolSchemas,
+  deleteMcpServer, disconnectAllMcp, importMcpServers, initMcp, mcpServerNames, mcpServerViews, mcpToolSchemas,
   reconnectMcpServer, reloadMcp, upsertMcpServer, type McpServerConfig,
 } from './mcp.js';
 import {
@@ -1690,7 +1690,11 @@ app.get('*', async (c) => {
 // 退出时杀掉后台命令 job 与静态预览服务，不留孤儿端口
 const shutdown = () => {
   killAllJobs();
-  void Promise.resolve(getStaticHtmlServer()?.close()).finally(() => process.exit(0));
+  // stdio MCP server 不给退出留孤儿进程：先断连，再关静态服务，最后退出
+  void disconnectAllMcp()
+    .catch(() => {})
+    .finally(() => Promise.resolve(getStaticHtmlServer()?.close()))
+    .finally(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
