@@ -461,7 +461,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   const addEntryRef = useCallback(async (entry: FsEntry) => {
     if (entry.dir) {
       const r = await getFsTree(root, entry.path);
-      if (r.error) return;
+      if (r.error) { window.alert(`添加到对话失败：${r.error}`); return; }
       const list = (r.entries || []).map((e) => (e.dir ? `${e.name}/` : e.name)).join('\n');
       const total = r.total ?? r.entries.length;
       const tail = r.truncated ? `\n…（共 ${total} 项，仅列出前 ${r.entries.length} 项）` : '';
@@ -475,7 +475,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
       return;
     }
     const f = await getFsFile(root, entry.path);
-    if (f.error) return;
+    if (f.error) { window.alert(`添加到对话失败：${f.error}`); return; }
     onAddRef({
       name: relOf(entry.path),
       content: f.content.slice(0, REF_MAX_CHARS),
@@ -487,7 +487,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
 
   /** 选中行 → 对话引用，名字带行号范围（`App.tsx:36-42`） */
   const addCodeRef = useCallback((start: number, end: number) => {
-    if (!file || file.error || !activePath) return;
+    if (!activePath) return;
+    if (!file || file.error) { window.alert(`添加到对话失败：${file?.error || '文件未加载'}`); return; }
     const text = file.content.split('\n').slice(start - 1, end).join('\n');
     onAddRef({
       name: `${relOf(activePath)}:${start}-${end}`,
