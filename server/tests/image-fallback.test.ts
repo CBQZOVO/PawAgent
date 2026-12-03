@@ -8,6 +8,8 @@ import type { Attachment, ChatMessage } from '@paw/shared';
 import { listSessionAttachments, nameKey, parseImageDataUrl, persistAttachments } from '../src/attachments.js';
 import { describeImage, resolveVisionModel } from '../src/vision.js';
 import { streamChat } from '../src/gateway/client.js';
+import { readImageReceipt } from '../src/plugins/image.js';
+import { composeChatMessages } from '../src/chat-input.js';
 
 let pass = 0;
 let total = 0;
@@ -202,6 +204,102 @@ await test('streamChat：模型调过工具后（数组末尾是 tool 消息）�
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+// ---------- 回归：多图请求里图片 part 没有标注，模型对不上 @image#N 对应哪张 ----------
+// （2026-12-03 会话 vu8bovak 实锤：两张截图都发到了，模型却整轮猜测 image#1/image#2 是哪张）
+await test('回归：多图请求里每个图片 part 前带 [图片N] 标注，顺序与 @image#N 一致', async () => {
+  const bodies: any[] = [];
+  const sse = 'data: {"choices":[{"delta":{"content":"ok"},"index":0}]}\n\ndata: [DONE]\n\n';
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  try {
+    const messages: ChatMessage[] = [{ role: 'user', content: '@image#1:/a.png 样式坏了 @image#2:/b.png 按钮调一下' }];
+    const cfg = { baseUrl: 'http://gw-img-label', apiKey: 'k', model: 'm' };
+    for await (const _ of streamChat(cfg, messages, [], ['data:image/png;base64,AAA', 'data:image/png;base64,BBB'])) { /* 消费完即可 */ }
+    const parts = bodies[0].messages[0].content;
+    const labels = parts.filter((p: any) => p.type === 'text' && /^\[图片\d+\]$/.test(p.text)).map((p: any) => p.text);
+    assert.deepEqual(labels, ['[图片1]', '[图片2]'], '每张图前有带序号的文本标注');
+    const urls = parts.filter((p: any) => p.type === 'image_url').map((p: any) => p.image_url.url);
+    assert.deepEqual(urls, ['data:image/png;base64,AAA', 'data:image/png;base64,BBB'], '图片顺序不变，标注与图片交替排列');
+    assert.equal(parts[0].type, 'text', '正文文本 part 仍在最前');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ---------- 验收 + 回归：图片绑定在所属消息上（带精确身份标签、不向网关泄漏内部字段、不被末尾合成 user 劫持） ----------
+await test('composeChatMessages + streamChat：用户多图与 read_image 桥接图各自就地序列化并带精确标签', async () => {
+  const bodies: any[] = [];
+  const sse = 'data: {"choices":[{"delta":{"content":"ok"},"index":0}]}\n\ndata: [DONE]\n\n';
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  try {
+    const composed = composeChatMessages({
+      messages: [{ role: 'user', content: '先看 @"b.png" 再看 @"a.png"' }],
+      skillBlocks: [],
+      attachments: [
+        { name: 'a.png', content: 'data:image/png;base64,AAA', size: 1, mime: 'image/png', kind: 'image', localPath: '/store/a.png' },
+        { name: 'b.png', content: 'data:image/png;base64,BBB', size: 1, mime: 'image/png', kind: 'image', localPath: '/store/b.png' },
+      ],
+      canSeeImages: true,
+    });
+    const messages: ChatMessage[] = [
+      ...composed.messages,
+      { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', name: 'read_image', arguments: '{"path":"/c.png"}' }] },
+      { role: 'tool', tool_call_id: 'tc1', content: readImageReceipt('c.png') },
+      {
+        role: 'user',
+        content: '[系统附加：工具返回画面]',
+        images: [{ url: 'data:image/png;base64,CCC', label: 'read_image: c.png' }],
+      },
+      // 模拟内核后续注入的合成提醒 user 消息：绝不能把前面的用户图或桥接图劫持到这里
+      { role: 'user', content: '你的任务清单还有 1 项没标完成' },
+    ];
+    const cfg = { baseUrl: 'http://gw-img-bound', apiKey: 'k', model: 'm' };
+    for await (const _ of streamChat(cfg, messages, [])) { /* 消费完即可 */ }
+
+    const sent = bodies[0].messages;
+    assert.equal(sent.length, 5);
+    assert.ok(sent.every((m: any) => !('images' in m)), '发往网关的 wire message 不得泄漏内部 images 字段');
+
+    // 原 user 消息按正文出现顺序带精确标签 [@image#1: b.png]、[@image#2: a.png]
+    const user0Parts = sent[0].content;
+    assert.ok(Array.isArray(user0Parts), '原 user 消息应序列化为多模态数组');
+    assert.deepEqual(
+      user0Parts.filter((p: any) => p.type === 'text').map((p: any) => p.text).slice(1),
+      ['[@image#1: b.png]', '[@image#2: a.png]'],
+    );
+    assert.deepEqual(
+      user0Parts.filter((p: any) => p.type === 'image_url').map((p: any) => p.image_url.url),
+      ['data:image/png;base64,BBB', 'data:image/png;base64,AAA'],
+    );
+
+    // read_image 桥接 user 消息紧随 tool 之后，带 [read_image: c.png] 标签
+    const bridgeParts = sent[3].content;
+    assert.ok(Array.isArray(bridgeParts), '桥接消息应序列化为多模态数组');
+    assert.equal(bridgeParts[1].text, '[read_image: c.png]');
+    assert.equal(bridgeParts[2].image_url.url, 'data:image/png;base64,CCC');
+
+    // 末尾合成 user 提醒保持纯文本，不劫持任何图片
+    assert.equal(typeof sent[4].content, 'string');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ---------- 回归：read_image 回执时序必须如实说明画面紧随其后呈现，不可误导模型"下一轮才可见" ----------
+await test('回归：read_image 回执写明画面紧随其后呈现、带清晰标签且无需重复调用', () => {
+  const receipt = readImageReceipt('a.png');
+  assert.match(receipt, /紧随本条工具结果之后/, '必须如实说明图片紧随其后已送达');
+  assert.ok(!/下一轮|现在看不到/.test(receipt), '不能误导模型以为当前请求还看不到图');
+  assert.match(receipt, /\[read_image: a\.png\]/, '带上与桥接图一致的标签便于模型对应');
+  assert.match(receipt, /无需重复|不要重复/, '必须明确不要重复调用 read_image');
+  assert.match(readImageReceipt('a.png', '\n\n用户特别关注：表格数字'), /用户特别关注：表格数字$/, 'focus 原样拼接在末尾');
 });
 
 // ---------- describeImage：思考模型空正文自动兜底、绝不静默返回空串 ----------

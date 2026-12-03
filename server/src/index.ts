@@ -61,7 +61,7 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal } from './fs-api.js';
 import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
@@ -279,6 +279,14 @@ app.get('/api/git/status', async (c) => {
   const root = c.req.query('root');
   if (!root) return c.json({ error: '缺少 root' }, 400);
   return c.json(await readGitStatus(root));
+});
+// IDE 编辑器 Diff 视图：取文件在 git HEAD 里的原文（整个文件未提交改动的对比基准）
+app.get('/api/git/original', async (c) => {
+  const root = c.req.query('root');
+  const file = c.req.query('path');
+  if (!root || !file) return c.json({ error: '缺少 root/path' }, 400);
+  const r = await readGitOriginal(root, file);
+  return 'error' in r ? c.json(r, 400) : c.json(r);
 });
 app.get('/api/fs/file', async (c) => {
   const root = c.req.query('root');
@@ -1455,8 +1463,8 @@ app.post('/api/chat', (c) => {
     }, 25_000) : null;
     keepalive?.unref?.();
     try {
+      // 本轮用户图片已由 composeChatMessages 带标签直接绑定在 composed.messages 的 user 消息上
       for await (const ev of runAgent({ ...cfg, model }, composed.messages, {
-        images: composed.imageUrls.length ? composed.imageUrls : undefined,
         signal: abortCtrl.signal,
         workspace,
         sessionId: body.sessionId,

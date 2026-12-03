@@ -1,10 +1,11 @@
 // ReAct 主循环内核：调模型 → 解析 tool_calls → 因果分批执行 → 裁剪回填 → 再调，直到收尾。
 // 零宿主耦合：模型流、工具运行时、持久化检查点、人设注入均通过 RunAgentParams 注入。
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   AgentEvent,
   ChatMessage,
   CheckpointStore,
+  MessageImage,
   StreamChatFn,
   TodoItem,
   ToolCall,
@@ -131,6 +132,36 @@ export interface RunAgentParams {
   drainSteering?: () => string[];
 }
 
+/** 对多模态图片 dataUrl 取摘要键，避免在去重 Map 里直接持有多份数 MB 字符串 */
+function imageDigest(url: string): string {
+  return createHash('sha256').update(url).digest('hex');
+}
+
+/** 兼容旧调用方传顶层 images[]：一次性绑定到初始最后一条 user 消息上，后续全程跟消息走，不再靠全局 lastUser 漂移 */
+function attachLegacyImages(input: ChatMessage[], images?: string[]): ChatMessage[] {
+  if (!images?.length || input.some((m) => m.images?.length)) return [...input];
+  const lastUser = input.map((m) => m.role).lastIndexOf('user');
+  if (lastUser < 0) return [...input];
+  const next = [...input];
+  next[lastUser] = {
+    ...next[lastUser],
+    images: images.map((url, k) => ({ url, label: `@image#${k + 1}` })),
+  };
+  return next;
+}
+
+/** 从当前消息列表重建「图片摘要 → 上下文标签」索引（初始加载与上下文压缩后共用） */
+function indexContextImages(messages: ChatMessage[]): Map<string, string> {
+  const seen = new Map<string, string>();
+  for (const m of messages) {
+    for (const img of m.images ?? []) {
+      const digest = imageDigest(img.url);
+      if (!seen.has(digest)) seen.set(digest, img.label || '已附图片');
+    }
+  }
+  return seen;
+}
+
 export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEvent> {
   const {
     streamChat,
@@ -159,10 +190,11 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   const runId = randomUUID();
   const usageTotal = { prompt: 0, completion: 0 };
 
+  const effectiveInput = attachLegacyImages(input, images);
   const pinned: ChatMessage | undefined = !systemOverride && systemPrompt
     ? { role: 'system', content: systemPrompt }
     : undefined;
-  let messages = pinned ? [pinned, ...input] : [...input];
+  let messages = pinned ? [pinned, ...effectiveInput] : [...effectiveInput];
   if (systemOverride) {
     messages.unshift({ role: 'system', content: systemOverride });
   }
@@ -204,8 +236,11 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   };
   let errorRounds = 0;
   let lastTodos: TodoItem[] = [];
-  /** 工具结果里附回来的图片，下一轮直接走多模态 image_url，不再 OCR 转文字 */
-  const toolImages: string[] = [];
+  /** 当前上下文中已存在的图片索引（sha256(dataUrl) → 已有标签）：
+   *  - 同一张图被重复 read_image 时不重复发图，而是直接把工具回执改写为指路文案；
+   *  - 发生上下文压缩折叠旧消息后自动重算，避免已释放的图片被误判为仍在上下文里。 */
+  let seenImages = indexContextImages(messages);
+  let totalDuplicateImageCalls = 0;
   let todoNudged = false;
   /** 整轮累计的完成性证据：写文件与验证输出都必须在当前 turn 内真实成功过 */
   let turnWrote = false;
@@ -219,15 +254,15 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     let answerText = '';
     let finish = '';
 
-    // 图片每一轮都带：以前只在第 0 轮发，模型一调工具，下一轮图片就从上下文里消失，
-    // 「先跑工具、再回头对着截图分析」必然扑空（2026-11-26 两条排查会话实锤）。
-    const roundImages = [...(images ?? []), ...toolImages];
-    const budgetOptions = { images: roundImages, signal, windowTokens };
+    // 所有多模态图片都绑定在所属 ChatMessage.images 上（用户图跟原 user 消息，read_image 图跟紧随其后的桥接 user 消息），
+    // 不再通过顶层 images 旁路回改旧消息，从而既跨轮保留画面，又保持历史前缀不变以命中 Prompt Cache。
+    const budgetOptions = { signal, windowTokens };
     const plan = round === 0 && store && sessionId && rawHistory && isConversationHistory(rawHistory)
-      ? await prepareSessionContext(streamChat, store, sessionId, rawHistory, input, pinned, toolSchemas, budgetOptions)
+      ? await prepareSessionContext(streamChat, store, sessionId, rawHistory, effectiveInput, pinned, toolSchemas, budgetOptions)
       : await compactMessages(streamChat, messages, toolSchemas, budgetOptions);
     if (signal?.aborted) return;
     messages = plan.messages;
+    if (plan.summary) seenImages = indexContextImages(messages);
     yield {
       type: 'context_usage',
       reading: { tokens: plan.insight.estimatedTokens, estimated: true, byCategory: plan.insight.byCategory },
@@ -238,7 +273,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       : messages;
     let usage: { prompt: number; completion: number } | undefined;
     try {
-      for await (const d of streamChat({ messages: wire, tools: toolSchemas, images: roundImages, signal, model })) {
+      for await (const d of streamChat({ messages: wire, tools: toolSchemas, signal, model })) {
         if (d.reasoning) {
           reasoningText += d.reasoning;
           yield { type: 'reasoning', delta: d.reasoning };
@@ -559,11 +594,48 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       return !!r && !r.isError && /(BUILD\s+SUCCESS|MAVEN_EXIT=0|Tests run:|\b\d+\/\d+\s+PASS\b)/i.test(r.content);
     })) turnVerified = true;
 
+    const roundBridgeImages: MessageImage[] = [];
+    const usedLabels = new Set(seenImages.values());
+    let roundDuplicateImageCalls = 0;
     for (const { call } of parsed) {
       const result = results.get(call.id) ?? { tool_call_id: call.id, content: '工具未返回结果', isError: true };
-      // read_image 这类工具直接回图片：下一轮作为多模态内容给模型，省掉一次 OCR 往返
-      if (result.images?.length) toolImages.push(...result.images);
       let historyContent = result.content;
+      // read_image 这类工具直接回图片：不回填改写旧 user 消息，而是去重后在本轮 tool 结果紧下方追加专用桥接 user 消息
+      if (result.images?.length) {
+        const newLabels: string[] = [];
+        const existingLabels: string[] = [];
+        for (const rawImg of result.images) {
+          const img: MessageImage = typeof rawImg === 'string' ? { url: rawImg } : rawImg;
+          const digest = imageDigest(img.url);
+          const existing = seenImages.get(digest);
+          if (existing) {
+            existingLabels.push(existing);
+            continue;
+          }
+          const baseLabel = img.label || `${call.name}#${seenImages.size + 1}`;
+          let label = baseLabel;
+          if (usedLabels.has(label)) {
+            let seq = 2;
+            while (usedLabels.has(`${baseLabel} (#${seq})`)) seq++;
+            label = `${baseLabel} (#${seq})`;
+          }
+          usedLabels.add(label);
+          seenImages.set(digest, label);
+          roundBridgeImages.push({ url: img.url, label });
+          newLabels.push(label);
+          if (img.label && label !== img.label) {
+            historyContent = historyContent.replace(`[${img.label}]`, `[${label}]`);
+          }
+        }
+        if (newLabels.length === 0 && existingLabels.length > 0) {
+          roundDuplicateImageCalls++;
+          const refs = [...new Set(existingLabels)].map((l) => `[${l}]`).join('、');
+          historyContent = `所请求的画面已在当前上下文中（见上方 ${refs}），无需重复调用 ${call.name}，请直接查看上方该图并继续。`;
+        } else if (existingLabels.length > 0) {
+          const refs = [...new Set(existingLabels)].map((l) => `[${l}]`).join('、');
+          historyContent += `\n（注：部分画面已在上方 ${refs} 中，未重复附加。）`;
+        }
+      }
       if (tools.formatHistoryResult) {
         historyContent = tools.formatHistoryResult(call.name, historyContent, roundReads);
       } else if (isPrunable(call.name)) {
@@ -581,6 +653,12 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
 
     const reminders: string[] = [];
     if (roundReminder) reminders.push(roundReminder);
+    if (roundDuplicateImageCalls > 0) {
+      totalDuplicateImageCalls += roundDuplicateImageCalls;
+      if (totalDuplicateImageCalls >= 2) {
+        reminders.push('你已多次重复读取上下文中已有的图片，请停止调用 read_image，直接基于上方已有画面继续。');
+      }
+    }
     const failedNames = [...new Set(parsed
       .filter((p) => {
         if (canAskUser && p.call.name === 'ask_user') return false;
@@ -614,6 +692,17 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       } else {
         messages.push({ role: 'user', content: reminders.join('\n') });
       }
+    }
+    if (roundBridgeImages.length) {
+      // 工具返回的新画面紧跟在本轮 tool 结果之后以独立 user 消息呈现：
+      // 1) 紧贴工具回执，避免模型在末尾找不到图而反复重调；
+      // 2) 只追加、不篡改前面消息，整段多轮历史保持 Prompt Cache 命中；
+      // 3) 兼容所有 OpenAI 协议网关（不依赖非标的 tool role image_url）。
+      messages.push({
+        role: 'user',
+        content: '[系统附加：以下为刚刚工具调用返回的原始图片画面，请直接查看画面并继续完成任务，无需重复调用 read_image]',
+        images: roundBridgeImages,
+      });
     }
   }
 

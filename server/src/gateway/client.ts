@@ -139,16 +139,21 @@ export async function* streamChat(
   images?: string[],   // 本轮上传图片的 data URL（OpenAI 多模态 image_url part）
   signal?: AbortSignal, // 客户端停止时中断上游模型请求
 ): AsyncGenerator<StreamDelta> {
-  // 本轮图片挂到**最后一条 user 消息**上。
-  // 不能只认「数组最后一条」：模型调过工具之后，数组末尾是 tool 消息，user 消息在中间——
-  // 按末尾判断，图片就会从第 1 轮起整体丢失。
-  const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+  // 图片优先跟各自所属的 user 消息走（ChatMessage.images），彻底避免：
+  // 1) read_image 往旧 user 消息回填破坏 Prompt Cache；
+  // 2) 内核插入 todo/护栏/插话等合成 user 消息时把原图整体劫持漂移。
+  // 仅当调用方仍使用旧的顶层 images[] 参数且消息上未绑定 images 时，回退挂到最后一条 user 消息。
+  const hasMessageImages = messages.some((m) => m.images?.length);
+  const lastUser = !hasMessageImages && images?.length
+    ? messages.map((m) => m.role).lastIndexOf('user')
+    : -1;
   // 回传历史里的 tool_calls 必须是 OpenAI 嵌套格式
   // {id,type:function,function:{name,arguments}}；shared 内部用平铺，发送前转换。
   const wireMessages = messages.map((m, i) => {
     if (m.role === 'assistant' && m.tool_calls?.length) {
+      const { images: _ignored, ...rest } = m;
       return {
-        ...m,
+        ...rest,
         tool_calls: m.tool_calls.map((tc) => ({
           id: tc.id,
           type: 'function',
@@ -158,14 +163,37 @@ export async function* streamChat(
     }
     // content 转成多模态数组，照 WorkBuddy 实测格式：
     // {type:"image_url", image_url:{url:"data:image/...;base64,..."}}
-    if (images?.length && m.role === 'user' && i === lastUser) {
+    if (m.role === 'user' && m.images?.length) {
+      const { images: msgImages, ...rest } = m;
       return {
-        ...m,
+        ...rest,
         content: [
           { type: 'text', text: m.content },
-          ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+          // 每张图前带精确身份标注（如 [@image#1: a.png] 或 [read_image: foo.png]），
+          // 既与正文里的 @image#N 一一对应，也让并发 read_image 的多张截图互不混淆。
+          ...msgImages.flatMap((img, k) => [
+            { type: 'text', text: `[${img.label || `图片${k + 1}`}]` },
+            { type: 'image_url', image_url: { url: img.url } },
+          ]),
         ],
       };
+    }
+    if (images?.length && m.role === 'user' && i === lastUser) {
+      const { images: _ignored, ...rest } = m;
+      return {
+        ...rest,
+        content: [
+          { type: 'text', text: m.content },
+          ...images.flatMap((url, k) => [
+            { type: 'text', text: `[图片${k + 1}]` },
+            { type: 'image_url', image_url: { url } },
+          ]),
+        ],
+      };
+    }
+    if (m.images !== undefined) {
+      const { images: _ignored, ...rest } = m;
+      return rest;
     }
     return m;
   });

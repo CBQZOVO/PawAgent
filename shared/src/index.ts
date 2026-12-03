@@ -4,6 +4,14 @@
 
 export const CONTEXT_WINDOW_TOKENS = 1_000_000;
 
+/** 附着在单条消息上的多模态图片（仅内存请求态携带，不落盘） */
+export interface MessageImage {
+  /** data:image/...;base64,... */
+  url: string;
+  /** 发给模型的明确标识，如 `@image#1: a.png` 或 `read_image: foo.png` */
+  label?: string;
+}
+
 /** 一条聊天消息（OpenAI chat 格式子集） */
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -11,6 +19,8 @@ export interface ChatMessage {
   tool_call_id?: string;
   tool_calls?: ToolCall[];
   reasoning_content?: string;
+  /** 绑定在本条消息上的多模态图片（跟消息走，不靠全局 lastUser 猜归属，也不落盘） */
+  images?: MessageImage[];
 }
 
 /** 模型发起的工具调用 */
@@ -35,8 +45,8 @@ export interface ToolSchema {
 export interface ToolResult {
   tool_call_id: string;
   content: string;
-  /** 工具返回的多模态图片（data URL）：下一轮由网关直接挂到 user message 的 image_url part */
-  images?: string[];
+  /** 工具返回的多模态图片（推荐带 label 的 MessageImage，也兼容旧的裸 data URL 字符串） */
+  images?: (string | MessageImage)[];
   isError?: boolean;
   /** 用户在严格权限模式下主动拒绝执行（不计入内核连续失败护栏） */
   rejectedByUser?: boolean;

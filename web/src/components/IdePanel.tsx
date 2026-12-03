@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, GitBranch, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
-import { createFsEntry, deleteFsFile, getFsFile, getFsTree, getGitStatus, pickWorkspaceFolder, renameFsEntry, searchWorkspaceFiles, setWorkspace, type FsEntry, type FsFile } from '../api/client';
+import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FileDiff, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, GitBranch, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
+import { createFsEntry, deleteFsFile, getFsFile, getFsTree, getGitOriginal, getGitStatus, pickWorkspaceFolder, renameFsEntry, searchWorkspaceFiles, setWorkspace, type FsEntry, type FsFile } from '../api/client';
 import { revealItemLabel, revealPath } from '../lib/desktop';
 import { buildEntryPathFormats } from '../lib/copy-paths';
 import { buildGitMarks, EMPTY_GIT_MARKS, type GitMark, type GitMarks } from '../lib/git-marks';
 import { extOf, fileHue } from '../lib/highlight';
 import { isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
+import { DiffEditor } from '@monaco-editor/react';
+import './../monaco-setup'; // 本地 worker + loader（必须在 DiffEditor 前加载）
 import MarkdownPreview from './MarkdownPreview';
 import ContextMenu, { type CtxItem } from './ContextMenu';
 import CodeEditor from './CodeEditor';
@@ -384,6 +386,22 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     return v === 'code' || v === 'split' ? v : 'preview';
   });
   const changeMdView = (v: MdView) => { setMdView(v); localStorage.setItem(MD_VIEW_KEY, v); };
+  // Diff 视图：当前标签与 git HEAD 的整个文件对比。对话里的变更卡片只有单次编辑的片段，
+  // 多轮改同一文件拼不出全貌——入口放在编辑器标签栏（仅 git 仓库内显示）
+  const [diffPath, setDiffPath] = useState<string | null>(null);
+  const [diffOriginal, setDiffOriginal] = useState<{ path: string; content: string } | null>(null);
+  const diffSeqRef = useRef(0);
+  const toggleDiff = async () => {
+    if (!activePath || !file || file.error) return;
+    if (diffPath === activePath) { setDiffPath(null); setDiffOriginal(null); return; }
+    const seq = ++diffSeqRef.current;
+    const p = activePath;
+    const r = await getGitOriginal(root, p);
+    // 序号守卫：等待期间切了文件/又点了一次，旧响应作废
+    if (seq !== diffSeqRef.current || 'error' in r) return;
+    setDiffOriginal({ path: p, content: r.content });
+    setDiffPath(p);
+  };
   // 内置终端：开关 + 高度都持久化；收起只隐藏视图，shell 会话保留
   const [termOpen, setTermOpen] = useState(() => localStorage.getItem(TERM_OPEN_KEY) === '1');
   const [termHeight, setTermHeight] = useState(() => storedWidth(TERM_H_KEY, TERM_DEFAULT_H, 140, 1200));
@@ -461,6 +479,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     setSearchFiles([]);
     setSearchNote('');
     setSearching(false);
+    setDiffPath(null);
+    setDiffOriginal(null);
   }, [loadTree]);
 
   // Agent 写/改/删文件后 App 会递增 reloadTick：重读根目录并让已展开目录跟着刷新，
@@ -926,6 +946,39 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   const mdHuge = md && (file?.content.length ?? 0) > 400_000;
   const view: MdView = md ? (mdHuge ? 'code' : mdView === 'split' && editorNarrow ? 'preview' : mdView) : 'code';
   const showPreview = view === 'preview' || view === 'split';
+  // Diff 视图只在当前标签开启时渲染；关闭标签/切走后 diffPath 留着，切回来不用重新拉
+  const diffOn = !!activePath && diffPath === activePath && diffOriginal?.path === activePath && hasFile;
+  const diffData = diffOn ? diffOriginal : null;
+  const diffPane = (
+    <div className="ide-code-pane">
+      {diffData && (
+        <div className="ide-diff">
+          <DiffEditor
+            original={diffData.content}
+            modified={file!.content}
+            language={monacoLang}
+            theme={editorTheme === 'dark' ? 'vs-dark' : 'vs'}
+            loading={<div className="ide-code-empty">Diff 加载中…</div>}
+            options={{
+              readOnly: true,
+              renderSideBySide: true,
+              minimap: { enabled: false },
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+              fontSize: 15,
+              lineHeight: 26,
+              diffWordWrap: 'off',
+              renderOverviewRuler: false,
+              padding: { top: 6, bottom: 18 },
+            }}
+          />
+        </div>
+      )}
+      {diffOn && (dirtyPaths.has(activePath!) || file?.truncated) && (
+        <div className="monaco-save-hint">以磁盘内容为准：未保存的编辑不参与对比</div>
+      )}
+    </div>
+  );
 
   const codePane = (
     <div className="ide-code-pane">
@@ -1105,8 +1158,16 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             </div>
           ))}
           {tabs.length === 0 && <span className="ide-tabs-hint">从左侧文件树点开文件</span>}
-          {/* 右侧常驻操作：Markdown 视图（仅 .md）+ 对话区收起/展开 */}
+          {/* 右侧常驻操作：Diff 视图（git 仓库内）+ Markdown 视图（仅 .md）+ 对话区收起/展开 */}
           <div className="ide-tabs-actions">
+            {hasFile && !rawPreview && gitBranch && (
+              <Tips label={diffOn ? '退出 diff 视图' : '与 git HEAD 比对：看整个文件的未提交改动'}>
+                <button className={'ide-icon-btn' + (diffOn ? ' active' : '')} aria-label="diff 视图"
+                  onClick={() => void toggleDiff()}>
+                  <FileDiff size={14} />
+                </button>
+              </Tips>
+            )}
             {md && (
               <div className="md-view-switch" role="group" aria-label="Markdown 视图">
                 <Tips label={mdHuge ? '文件过大，预览已禁用（用源码视图翻）' : '渲染预览'}>
@@ -1131,7 +1192,9 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             </Tips>
           </div>
         </div>
-        {view === 'split' ? (
+        {diffOn ? (
+          diffPane
+        ) : view === 'split' ? (
           <div className="ide-split">
             {codePane}
             <div className="ide-split-preview">
@@ -1156,6 +1219,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
               <span>{(file.size / 1024).toFixed(1)} KB</span>
               <span>{ext.toUpperCase() || 'TEXT'}</span>
               {!rawPreview && <span>UTF-8</span>}
+              {diffOn && <span className="ide-status-view">Diff·HEAD</span>}
               {md && <span className="ide-status-view">{view === 'preview' ? '预览' : view === 'split' ? '分栏' : '源码'}</span>}
             </>
           )}

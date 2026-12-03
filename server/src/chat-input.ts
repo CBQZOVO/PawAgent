@@ -2,7 +2,7 @@
 // 抽成纯函数的原因：原来三段内联代码各自「找最后一条 user 消息」，技能段写入后
 // 附件段又从原始 messages 重新复制，导致技能正文被覆盖丢失（用户却看到加载成功）。
 import { appendFileSync } from 'node:fs';
-import { formatHandoffBlock, type Attachment, type ChatMessage, type HandoffContext } from '@paw/shared';
+import { formatHandoffBlock, type Attachment, type ChatMessage, type HandoffContext, type MessageImage } from '@paw/shared';
 import { nameKey } from './attachments.js';
 
 export interface ComposeInput {
@@ -131,6 +131,7 @@ export function composeChatMessages(input: ComposeInput): ComposeResult {
   //    引用一律用落盘后的真实本机路径（图片另带 @image#N 编号，与 image part 顺序一一对应）；
   //    chip 可能夹在文字中间，只有原位替换位置才对；替换不掉的追加到末尾兜底。
   const imageUrls: string[] = [];
+  const messageImages: MessageImage[] = [];
   let imgIdx = 0;
   // 按文件名建队列：同一轮附带多张同名附件（如两张 image.png）时按出现顺序依次配对，不互相覆盖
   const byName = new Map<string, Attachment[]>();
@@ -140,10 +141,12 @@ export function composeChatMessages(input: ComposeInput): ComposeResult {
     else byName.set(a.name, [a]);
   }
   const used = new Set<Attachment>();
-  // 图片占位符 + image part 必须成对入列：编号就是 image part 的顺序
+  // 图片占位符 + image part 必须成对入列：编号与 label 均与正文中的 @image#N 严格一致
   const imageRef = (a: Attachment): string => {
+    const n = ++imgIdx;
     imageUrls.push(a.content); // data:image/...;base64,...
-    return `@image#${++imgIdx}:${a.localPath ?? a.name}`;
+    messageImages.push({ url: a.content, label: `@image#${n}: ${a.name}` });
+    return `@image#${n}:${a.localPath ?? a.name}`;
   };
   const fileRef = (a: Attachment): string => `@"${a.localPath ?? a.name}"\n${fileAttachmentBlock(a)}`;
   messages = withLastUser(messages, (c) => {
@@ -161,11 +164,19 @@ export function composeChatMessages(input: ComposeInput): ComposeResult {
     return `${inline}\n\n${tail}`;
   });
 
-  // 4. 非读图模型：把视觉模型识别的文字追加进正文，图片不再传 image_url part
+  // 4. 非读图模型：把视觉模型识别的文字追加进正文，图片不再传 image_url part；
+  //    读图模型：把带明确标签的图片直接挂到当前 user 消息上，后续全程跟消息走，绝不因合成提醒漂移。
   if (imageUrls.length && !input.canSeeImages && input.imageDescriptions?.length) {
     const descText = `\n\n[图片内容（由视觉模型识别）：\n${input.imageDescriptions.join('\n')}\n]`;
     messages = withLastUser(messages, (c) => c + descText);
     imageUrls.length = 0;
+    messageImages.length = 0;
+  } else if (messageImages.length && input.canSeeImages) {
+    const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+    if (lastUser >= 0) {
+      messages = [...messages];
+      messages[lastUser] = { ...messages[lastUser], images: messageImages };
+    }
   }
 
   // 调试：仅在显式开启 PAW_DEBUG=1 时将最终 content 落盘，避免默认同步写 /tmp 阻塞事件循环及暴露提示词

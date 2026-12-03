@@ -467,3 +467,32 @@ export async function readGitStatus(root: string): Promise<GitStatusResult> {
     return none;
   }
 }
+
+/**
+ * IDE 编辑器 Diff 视图的数据源：取文件在 git HEAD 里的原文，作为「整个文件未提交改动」的对比基准。
+ * 对话里的 FileChangeCard 只能看单次 edit 的片段 diff，多轮编辑同一文件时拼不出全貌；
+ * 这里统一以 HEAD 为基准——Agent 提交后的新一轮改动刚好就是本次会话改的东西。
+ * 未跟踪/新建的文件 HEAD 里没有：found:false，前端用空原文展示（整篇按新增）。
+ */
+export async function readGitOriginal(root: string, file: string): Promise<{ repo: boolean; found: boolean; content: string } | { error: string }> {
+  const abs = await insideRootReal(root, file);
+  if (!abs) return { error: '路径越界' };
+  const opts = { cwd: root, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: 8e6 };
+  try {
+    const top = (await execFileAsync('git', ['rev-parse', '--show-toplevel'], opts)).stdout.trim();
+    if (!top) return { repo: false, found: false, content: '' };
+    // git show 的路径相对仓库根；工作区可能是仓库的子目录（与 readGitStatus 同一套换算）
+    const rel = path.relative(top, abs);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { repo: true, found: false, content: '' };
+    try {
+      const content = (await execFileAsync('git', ['show', `HEAD:${rel}`], opts)).stdout;
+      return { repo: true, found: true, content };
+    } catch {
+      // HEAD 里没有这个文件：新文件或未跟踪。这是正常分支，不是错误
+      return { repo: true, found: false, content: '' };
+    }
+  } catch {
+    // 不是仓库 / git 不存在 / 超时：与 readGitStatus 一致按「无 git」处理
+    return { repo: false, found: false, content: '' };
+  }
+}

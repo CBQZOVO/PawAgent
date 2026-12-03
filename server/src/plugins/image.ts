@@ -19,7 +19,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 
 export const READ_IMAGE_SCHEMA: ToolSchema = {
   name: 'read_image',
-  description: '查看本地图片。视觉模型会直接收到画面本身（不做 OCR 转写）；非视觉模型返回详细的中文文字描述。Use it to re-view an image from earlier in this conversation (the @"..." reference already contains the real local path).',
+  description: '查看本地图片。视觉模型会直接收到画面本身（不做 OCR 转写）；非视觉模型返回详细的中文文字描述。注意：本轮用户消息中带 @image#N 的图片画面已直接附在当前消息里，不要对其重复调用 read_image；仅用于查看历史轮次的 @"..." 图片路径或工作区内的本地图片文件。',
   parameters: {
     type: 'object',
     properties: {
@@ -30,6 +30,14 @@ export const READ_IMAGE_SCHEMA: ToolSchema = {
     required: ['path'],
   },
 };
+
+/**
+ * read_image 回执文案。模型首次读到这条 tool 结果时，kernel 已在同一请求里把图片作为紧随其后的
+ * 多模态 user 桥接消息一并送达——必须如实告知模型画面就在下方、以明确标签呈现，避免误导模型以为还没看到图而反复重调。
+ */
+export function readImageReceipt(imageName: string, focus = '', label = `read_image: ${imageName}`): string {
+  return `已读取图片 ${imageName}，画面紧随本条工具结果之后以 [${label}] 呈现，请直接查看画面并继续，无需重复调用 read_image。${focus}`;
+}
 
 export const imagePlugin: PawPlugin<ServerToolExecCtx> = {
   name: 'image',
@@ -50,13 +58,15 @@ export const imagePlugin: PawPlugin<ServerToolExecCtx> = {
         const focus = typeof args.question === 'string' && args.question.trim()
           ? `\n\n用户特别关注：${args.question.trim()}`
           : '';
-        // 主模型本身就是视觉模型：图片下一轮直接作为 image_url part 发给它，
+        // 主模型本身就是视觉模型：图片作为带明确标签的多模态内容紧跟本轮 tool 结果送达，
         // 不再额外调一次视觉模型做 OCR 转写（省一次往返，画面细节也不丢）。
         if (canSeeImages(ctx.gateway.model)) {
+          const baseName = path.basename(abs);
+          const label = `read_image: ${baseName}`;
           return {
             tool_call_id: id,
-            content: `已把图片 ${path.basename(abs)} 作为画面直接附到本轮请求，请直接查看。${focus}`,
-            images: [dataUrl],
+            content: readImageReceipt(baseName, focus, label),
+            images: [{ url: dataUrl, label }],
           };
         }
         // 主模型看不到图：才退化为视觉模型转文字

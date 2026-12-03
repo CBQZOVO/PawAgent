@@ -2,12 +2,22 @@
 
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 1_000_000;
 
+/** 附着在单条消息上的多模态图片（仅内存请求态携带，不落盘） */
+export interface MessageImage {
+  /** data:image/...;base64,... */
+  url: string;
+  /** 发给模型的明确标识，如 `@image#1: a.png` 或 `read_image: foo.png` */
+  label?: string;
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   tool_call_id?: string;
   tool_calls?: ToolCall[];
   reasoning_content?: string;
+  /** 绑定在本条消息上的多模态图片（跟消息走，不靠全局 lastUser 猜归属，也不落盘） */
+  images?: MessageImage[];
 }
 
 export interface ToolCall {
@@ -29,8 +39,8 @@ export interface ToolSchema {
 export interface ToolResult {
   tool_call_id: string;
   content: string;
-  /** 工具直接返回的多模态图片（data URL），下一轮作为 image_url part 发给模型 */
-  images?: string[];
+  /** 工具直接返回的多模态图片（支持带 label 的 MessageImage，也兼容旧的裸 data URL 字符串） */
+  images?: (string | MessageImage)[];
   isError?: boolean;
   rejectedByUser?: boolean;
 }

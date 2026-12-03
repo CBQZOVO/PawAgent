@@ -2028,6 +2028,9 @@ body.paw-resizing, body.paw-resizing * { cursor: col-resize !important; user-sel
 /* Monaco 编辑器：铺满代码区，保留 I-beam 光标和原生选区 */
 .ide-monaco { flex: 1; min-height: 0; position: relative; background: var(--gh-bg); }
 .ide-monaco .monaco-editor { position: absolute; inset: 0; }
+/* Diff 视图（Monaco DiffEditor）：同样铺满代码区 */
+.ide-diff { flex: 1; min-height: 0; position: relative; background: var(--gh-bg); }
+.ide-diff .monaco-editor { position: absolute; inset: 0; }
 .monaco-save-hint {
   position: absolute; right: 18px; bottom: 14px; z-index: 5;
   font-size: 12.5px; color: var(--text-secondary); background: var(--gh-bg);

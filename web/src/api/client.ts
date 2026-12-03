@@ -611,6 +611,17 @@ export async function getGitStatus(root: string): Promise<GitStatus> {
   } catch { return { repo: false, branch: '', ahead: 0, behind: 0, files: [] }; }
 }
 
+/** IDE 编辑器 Diff 视图：文件在 git HEAD 里的原文；未跟踪文件 found:false（整篇当新增），非仓库 repo:false */
+export interface GitOriginal { repo: boolean; found: boolean; content: string }
+export async function getGitOriginal(root: string, file: string): Promise<GitOriginal | { error: string }> {
+  try {
+    return await (await fetch(
+      `/api/git/original?root=${encodeURIComponent(root)}&path=${encodeURIComponent(file)}`,
+      { cache: 'no-store' },
+    )).json();
+  } catch { return { error: '网络错误' }; }
+}
+
 export async function searchWorkspaceFiles(
   root: string, q: string, glob?: string, signal?: AbortSignal, mode: 'content' | 'files' = 'content',
 ): Promise<{ output?: string; error?: string; aborted?: boolean }> {

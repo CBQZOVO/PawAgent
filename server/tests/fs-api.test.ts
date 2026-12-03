@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, parseGitStatusPorcelain } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal, parseGitStatusPorcelain } from '../src/fs-api.js';
 import { templateForFile } from '../src/tools/file-templates.js';
 
 let pass = 0;
@@ -385,6 +385,53 @@ try {
       assert.equal((await readGitStatus(path.join(plain, 'missing'))).repo, false);
     } finally {
       await rm(plain, { recursive: true, force: true });
+    }
+  });
+
+  // 验收：IDE 编辑器 Diff 视图的主路径——已提交文件取到 HEAD 原文，Agent 改完仍对比 HEAD，
+  // 新文件整篇当新增，非仓库不报错。真实 git 仓库，不 mock。
+  await test('git 原文读取（Diff 视图数据源）：HEAD 原文 / 修改后仍取 HEAD / 未跟踪 found:false / 非仓库 / 路径越界', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'paw-git-original-'));
+    const git = (args: string[], cwd = repo) => new Promise<void>((resolve, reject) => {
+      execFile('git', args, {
+        cwd, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' },
+      }, (e, _so, se) => (e ? reject(new Error(String(se))) : resolve()));
+    });
+    try {
+      await mkdir(path.join(repo, 'sub'));
+      await writeFile(path.join(repo, 'a.txt'), 'v1\n');
+      await writeFile(path.join(repo, 'sub', 'nested.txt'), 'deep v1\n');
+      await git(['init', '-q']);
+      await git(['add', '-A']);
+      await git(['commit', '-q', '-m', 'init']);
+
+      const committed = await readGitOriginal(repo, 'a.txt');
+      assert.ok(!('error' in committed) && committed.repo && committed.found, '已提交文件在 HEAD 里');
+      assert.equal(committed.content, 'v1\n');
+
+      // Agent/用户改了文件：Diff 视图的基准仍是 HEAD，不是工作区当前内容
+      await writeFile(path.join(repo, 'a.txt'), 'v2\n');
+      const modified = await readGitOriginal(repo, 'a.txt');
+      assert.ok(!('error' in modified) && modified.found && modified.content === 'v1\n', '改动后仍返回 HEAD 原文');
+
+      // 工作区是仓库子目录：git show 的路径要换算回仓库根
+      const nested = await readGitOriginal(path.join(repo, 'sub'), 'nested.txt');
+      assert.ok(!('error' in nested) && nested.found && nested.content === 'deep v1\n', '子目录工作区路径换算正确');
+
+      // 未跟踪/新建文件：HEAD 里没有，前端拿空原文整篇当新增
+      await writeFile(path.join(repo, 'b.txt'), 'new\n');
+      const untracked = await readGitOriginal(repo, 'b.txt');
+      assert.ok(!('error' in untracked) && untracked.repo && !untracked.found && untracked.content === '');
+
+      // 非仓库 / 路径越界：明确报错或 repo:false，不抛异常
+      const plain = await mkdtemp(path.join(tmpdir(), 'paw-no-git-'));
+      try {
+        assert.equal((await readGitOriginal(plain, 'x.txt')).repo, false);
+      } finally { await rm(plain, { recursive: true, force: true }); }
+      await writeFile(path.join(root, 'outside.txt'), 'out\n');
+      assert.ok('error' in (await readGitOriginal(repo, '../outside.txt')), '越界路径拒绝');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
     }
   });
 

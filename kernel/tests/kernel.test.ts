@@ -7,7 +7,10 @@ import {
   parseToolArguments,
   detectUnsupportedClaim,
   detectReasoningLeak,
+  inspectContext,
+  compactMessages,
   type AgentEvent,
+  type ChatMessage,
   type StreamChatFn,
   type ToolRuntime,
 } from '../src/index.js';
@@ -442,6 +445,152 @@ assert.equal(rtRes.isError, false);
   assert.equal(sawGuard, true, '续跑轮必须看到系统校正指令');
   assert.equal(sawCorrection, true, '用户应看到可见的校正标记');
   assert.match(text, /实际未修改文件，也未跑过验证/);
+}
+
+// 8. 回归：read_image 新图就近追加桥接消息（不回改旧 user 消息以保 Prompt Cache），
+// 重复读取同一张图时去重并把 tool 回执改为显式指路，避免空转连调
+{
+  const U1 = 'data:image/png;base64,VXNlcg==';
+  const T1 = 'data:image/png;base64,VG9vbDE=';
+  const T2 = 'data:image/png;base64,VG9vbDI=';
+  const snapshotsByRound: ChatMessage[][] = [];
+  let round = 0;
+  const readStream: StreamChatFn = async function* ({ messages, images }) {
+    round++;
+    assert.equal(images, undefined, '图片已绑定到各自消息，不再走顶层 images 旁路');
+    snapshotsByRound.push(messages.map((m) => ({ ...m, images: m.images ? [...m.images] : undefined })));
+    if (round === 1) {
+      yield {
+        toolCalls: [
+          { index: 0, id: 'r1', name: 'read_image', arguments: '{"path":"/a.png"}' },
+          { index: 1, id: 'r2', name: 'read_image', arguments: '{"path":"/b.png"}' },
+          { index: 2, id: 'r3', name: 'read_image', arguments: '{"path":"/a_copy.png"}' },
+          { index: 3, id: 'r4', name: 'read_image', arguments: '{"path":"/user_img.png"}' },
+        ],
+      };
+      return;
+    }
+    if (round === 2) {
+      // 跨轮换个 question 重读同一张 /a.png（与 r1 同 dataUrl）
+      yield {
+        toolCalls: [
+          { index: 0, id: 'r5', name: 'read_image', arguments: '{"path":"/a.png","question":"再确认一下按钮"}' },
+        ],
+      };
+      return;
+    }
+    yield { content: '图都看到了', finishReason: 'stop' };
+  };
+  for await (const _ of runAgent({
+    streamChat: readStream,
+    model: 'mock-model',
+    tools: {
+      getSchemas: () => [{ name: 'read_image', description: 'read', parameters: { type: 'object', properties: {} } }],
+      execute: async (_n, _a, id) => {
+        if (id === 'r1') return { tool_call_id: id, content: '已读取 a.png', images: [{ url: T1, label: 'read_image: a.png' }], isError: false };
+        if (id === 'r2') return { tool_call_id: id, content: '已读取 b.png', images: [{ url: T2, label: 'read_image: b.png' }], isError: false };
+        if (id === 'r3') return { tool_call_id: id, content: '已读取 a_copy.png', images: [{ url: T1, label: 'read_image: a_copy.png' }], isError: false };
+        if (id === 'r4') return { tool_call_id: id, content: '已读取 user_img.png', images: [{ url: U1, label: 'read_image: user_img.png' }], isError: false };
+        return { tool_call_id: id, content: '已读取 a.png', images: [{ url: T1, label: 'read_image: a.png' }], isError: false };
+      },
+    },
+    input: [{ role: 'user', content: '看图' }],
+    images: [U1],
+  })) { /* 消费完即可 */ }
+
+  // 第 1 轮：初始用户图绑定在原始 user 消息上
+  assert.deepEqual(snapshotsByRound[0][0].images, [{ url: U1, label: '@image#1' }], '第 1 轮原 user 消息自带用户上传图');
+
+  // 第 2 轮：原始 user 消息前缀丝毫未改（保 Prompt Cache），新图在 tool 之后以独立桥接 user 消息呈现
+  const r2Msgs = snapshotsByRound[1];
+  assert.deepEqual(r2Msgs[0].images, [{ url: U1, label: '@image#1' }], '原 user 消息不被回填改写');
+  const bridge1 = r2Msgs[r2Msgs.length - 1];
+  assert.equal(bridge1.role, 'user', '新图应通过紧随 tool 之后的 user 桥接消息送达');
+  assert.deepEqual(
+    bridge1.images,
+    [
+      { url: T1, label: 'read_image: a.png' },
+      { url: T2, label: 'read_image: b.png' },
+    ],
+    '同一轮内重复的 T1 与已有用户图 U1 均不重复附加，且保留清晰标签',
+  );
+  const r3Tool = r2Msgs.find((m) => m.role === 'tool' && m.tool_call_id === 'r3');
+  const r4Tool = r2Msgs.find((m) => m.role === 'tool' && m.tool_call_id === 'r4');
+  assert.match(r3Tool?.content || '', /\[read_image: a\.png\]/, '重复图 tool 回执应明确指路到已有标签');
+  assert.match(r4Tool?.content || '', /\[@image#1\]/, '重复读用户已上传图时应指路到原用户图标签');
+
+  // 第 3 轮：跨轮换 question 重读 T1，不应再追加桥接消息，且触发重复读图提醒
+  const r3Msgs = snapshotsByRound[2];
+  const r5Tool = r3Msgs[r3Msgs.length - 1];
+  assert.equal(r5Tool.role, 'tool', '跨轮重复读图不应追加多余桥接 user 消息');
+  assert.match(r5Tool.content, /\[read_image: a\.png\]/, '跨轮重复读图仍应指路到已有标签');
+  assert.match(r5Tool.content, /停止调用 read_image/, '累计多次重复读图应注入显式停止提醒');
+}
+
+// 9. 回归：内核注入合成 user 提醒消息（todo 催办）后，原 user 消息上的图片不漂移
+{
+  const U1 = 'data:image/png;base64,U3BlYw==';
+  const snapshots: ChatMessage[][] = [];
+  let round = 0;
+  const todoStream: StreamChatFn = async function* ({ messages }) {
+    round++;
+    snapshots.push(messages.map((m) => ({ ...m, images: m.images ? [...m.images] : undefined })));
+    if (round === 1) {
+      yield {
+        toolCalls: [{
+          index: 0,
+          id: 'td1',
+          name: 'todo_write',
+          arguments: JSON.stringify({ todos: [{ content: '核对截图', status: 'in_progress' }] }),
+        }],
+      };
+      return;
+    }
+    if (round === 2) {
+      // 未标完成就尝试收尾，触发内核注入 todoNudged 合成 user 消息
+      yield { content: '先说一下进展', finishReason: 'stop' };
+      return;
+    }
+    yield { content: '已核对完成', finishReason: 'stop' };
+  };
+  for await (const _ of runAgent({
+    streamChat: todoStream,
+    model: 'mock-model',
+    tools: {
+      getSchemas: () => [{ name: 'todo_write', description: 'todo', parameters: { type: 'object', properties: {} } }],
+      execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'ok', isError: false }),
+    },
+    input: [{ role: 'user', content: '对照 @image#1:spec.png 改一下', images: [{ url: U1, label: '@image#1: spec.png' }] }],
+  })) { /* 消费完即可 */ }
+
+  assert.equal(round, 3, '应触发一次 todo 催办续跑');
+  const round3Msgs = snapshots[2];
+  assert.deepEqual(round3Msgs[0].images, [{ url: U1, label: '@image#1: spec.png' }], '原 user 消息上的图片保持原地不漂移');
+  assert.equal(round3Msgs[round3Msgs.length - 1].role, 'user', '末尾是内核注入的 todo 催办消息');
+  assert.equal(round3Msgs[round3Msgs.length - 1].images, undefined, '合成 user 提醒消息不应劫持原图');
+}
+
+// 10. 回归：上下文估算与压缩剥离消息内联 base64 图片（不撑爆文本 token，也不把 base64 喂进摘要请求）
+{
+  const bigBase64 = `data:image/png;base64,${'Z'.repeat(60_000)}`;
+  const msgs: ChatMessage[] = [
+    { role: 'user', content: '第一张图', images: [{ url: bigBase64, label: '@image#1: huge.png' }] },
+    { role: 'assistant', content: '这是一段足够长的助手回复文本，用来确保手动压缩能有效缩减 token。'.repeat(8) },
+    { role: 'user', content: '继续分析' },
+  ];
+  const insight = inspectContext(msgs, [], [], 20_000);
+  assert.equal(insight.byCategory.images, 1024, '消息内联图片按张计入 images 分项');
+  assert.ok(insight.byCategory.dialog < 500, `内联 base64 不应计入 dialog 文本 token（实测 ${insight.byCategory.dialog}）`);
+
+  let summaryPromptSeen = '';
+  const summaryStream: StreamChatFn = async function* ({ messages }) {
+    summaryPromptSeen += messages.map((m) => m.content).join('\n');
+    yield { content: '摘要：用户发过第一张图并要求继续分析', finishReason: 'stop' };
+  };
+  const compacted = await compactMessages(summaryStream, msgs, [], { manual: true, windowTokens: 20_000 });
+  assert.ok(compacted.summary, '手动压缩应成功产出摘要');
+  assert.ok(!summaryPromptSeen.includes('ZZZZZZ') && !summaryPromptSeen.includes('data:image/png;base64'), '压缩摘要请求里绝不能把 base64 数据序列化进去');
+  assert.equal(compacted.insight.byCategory.images, 0, '旧图所在消息被折叠进摘要后，图片 token 应同步释放');
 }
 
 console.log('✓ @paw/kernel standalone tests passed');

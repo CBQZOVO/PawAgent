@@ -24,15 +24,26 @@ function extractTagCost(text: string, openTag: string, closeTag: string, cost: n
   return Math.min(cost, Math.round(cost * (block / total)));
 }
 
+/** 估算文本 token 与生成压缩摘要时剥离内联 base64 图片，避免数 MB dataUrl 撑爆文本统计或混入摘要请求 */
+function withoutImages(message: ChatMessage): ChatMessage {
+  if (!message.images?.length) return message;
+  const { images: _images, ...rest } = message;
+  return rest;
+}
+
 export function inspectContext(
   messages: ChatMessage[],
   tools: ToolSchema[],
   images: string[] = [],
   windowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
 ) {
-  const byCategory = { system: 0, skills: 0, dialog: 0, toolResult: 0, agentTools: 0, mcp: 0, images: images.length * 1024 };
+  let messageImageCount = 0;
   for (const message of messages) {
-    const cost = tokens(JSON.stringify(message)) + 4 + (message.tool_calls?.length ?? 0) * 12;
+    if (message.images?.length) messageImageCount += message.images.length;
+  }
+  const byCategory = { system: 0, skills: 0, dialog: 0, toolResult: 0, agentTools: 0, mcp: 0, images: (messageImageCount + images.length) * 1024 };
+  for (const message of messages) {
+    const cost = tokens(JSON.stringify(withoutImages(message))) + 4 + (message.tool_calls?.length ?? 0) * 12;
     if (message.role === 'system') {
       // 技能清单是系统提示里的独立分项：按 <available_skills> 块的原文占比拆出，其余记系统提示
       const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
@@ -132,7 +143,7 @@ export async function compactMessages(
   const outputBudget = Math.min(1600, Math.floor(before.windowTokens / 6));
   const requestBudget = Math.min(before.thresholdTokens, before.windowTokens - outputBudget);
   let summary = '';
-  const records = history.map((message) => JSON.stringify(message)).join('\n');
+  const records = history.map((message) => JSON.stringify(withoutImages(message))).join('\n');
   let offset = 0;
   try {
     if (outputBudget < 32) throw new Error('上下文窗口太小，无法生成摘要');
