@@ -426,6 +426,15 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     setSearchNote('');
     setSearching(false);
   }, [loadTree]);
+
+  // Agent 写/改/删文件后 App 会递增 reloadTick：重读根目录并让已展开目录跟着刷新，
+  // 否则文件被删了树里还留着，点“添加到对话”只会报文件不存在。
+  const lastAgentReloadRef = useRef(reloadTick);
+  useEffect(() => {
+    if (lastAgentReloadRef.current === reloadTick) return;
+    lastAgentReloadRef.current = reloadTick;
+    void loadTree();
+  }, [reloadTick, loadTree]);
   useEffect(() => { setTermCwd(root); }, [root]);
   useEffect(() => () => { searchAbortRef.current?.abort(); }, []);
 
