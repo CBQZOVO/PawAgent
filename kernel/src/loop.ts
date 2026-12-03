@@ -60,6 +60,48 @@ function repeatReminder(toolName: string, count: number): string {
   return `重复调用提醒：工具 \`${toolName}\` 已经累计 ${count} 次使用同一份参数且期间没有任何状态推进。不要再这样调用它了——看最新结果，换动作、换参数，或者证据够了就直接收尾给结论。`;
 }
 
+/** 会真正改动文件的工具；run_command 虽然是 mutating，但不能拿来冒充「已改文件」的证据。 */
+const FILE_WRITE_TOOLS = new Set(['edit_file', 'write_file', 'delete_file', 'archive_extract']);
+
+export interface ClaimEvidence {
+  wrote: boolean;
+  verified: boolean;
+}
+
+/** 正文声称「已改文件 / 编译通过」但本轮没有对应工具证据时，返回不可信原因。 */
+export function detectUnsupportedClaim(text: string, evidence: ClaimEvidence): string[] {
+  const reasons: string[] = [];
+  const writeClaim = /(?:全|全部)?修(?:复|好)?了|改完了|已改完|已完成(?:修改|修复|改动|建表|部署)|已落盘|写好了/.test(text);
+  if (writeClaim && !evidence.wrote) reasons.push('声称已修改文件，但本轮没有任何成功的文件写入');
+  // 明确交接上一轮结果时不算本轮虚报，例如「上一步的状态交接一下：编译 BUILD SUCCESS」
+  const handoff = /交接一下|上一步的状态|上一轮的结果|上一轮已完成/.test(text);
+  const verifyClaim = /BUILD\s+SUCCESS/i.test(text)
+    || /编译[^。；\n]{0,12}(?:成功|通过|全过|都过)/.test(text)
+    || /自测[^。；\n]{0,12}(?:通过|全过|都过|PASS)/i.test(text)
+    || /验证全过/.test(text)
+    || /\b\d+\/\d+\s+PASS\b/i.test(text);
+  if (verifyClaim && !evidence.verified && !handoff) reasons.push('声称编译/自测通过，但本轮没有对应的成功输出');
+  return reasons;
+}
+
+/** 正文混入内部推演草稿时，返回不可信原因。只匹配明确的英文自言自语，避免误伤技术术语。 */
+export function detectReasoningLeak(text: string): string[] {
+  const leaked = /\bHmm,?\s+(?:wait|actually)/i.test(text)
+    || /\bLet me (?:look|check|see|think|re-?read)/i.test(text)
+    || /\bLooking at the cleaned-up text/i.test(text)
+    || /\bpass through\. Good\b/i.test(text)
+    || /此处原文乱码，译不出/.test(text)
+    || /^\|\s*thinking\s*\|/im.test(text);
+  return leaked ? ['正文混入了内部推演草稿或乱码'] : [];
+}
+
+function claimGuardReminder(reasons: string[], evidence: ClaimEvidence): string {
+  return `<system-reminder priority="highest">\n上一条正文已被系统判定不可信：${reasons.join('；')}。\n`
+    + `本轮工具记录：${evidence.wrote ? '有成功的文件写入' : '无成功的文件写入'}；${evidence.verified ? '有成功的编译/测试输出' : '无成功的编译/测试输出'}。\n`
+    + '那份正文已作废，不要重复其中的结论。只基于工具结果重说一遍：哪些已执行、哪些已验证、哪些没做，缺口是什么。'
+    + '不要道歉，不要写「抱歉」「我错了」，直接给更正后的事实。\n</system-reminder>';
+}
+
 export interface RunAgentParams {
   streamChat: StreamChatFn;
   model: string;
@@ -165,6 +207,10 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   /** 工具结果里附回来的图片，下一轮直接走多模态 image_url，不再 OCR 转文字 */
   const toolImages: string[] = [];
   let todoNudged = false;
+  /** 整轮累计的完成性证据：写文件与验证输出都必须在当前 turn 内真实成功过 */
+  let turnWrote = false;
+  let turnVerified = false;
+  let guardNudged = false;
 
   for (let round = 0; round < maxRounds; round++) {
     if (signal?.aborted) return;
@@ -258,6 +304,15 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       });
 
     if (calls.length === 0) {
+      const evidence: ClaimEvidence = { wrote: turnWrote, verified: turnVerified };
+      const guardReasons = [...detectReasoningLeak(answerText), ...detectUnsupportedClaim(answerText, evidence)];
+      if (guardReasons.length && !guardNudged && round < maxRounds - 1) {
+        guardNudged = true;
+        messages.push({ role: 'assistant', content: answerText, reasoning_content: reasoningText || undefined });
+        messages.push({ role: 'user', content: claimGuardReminder(guardReasons, evidence) });
+        yield { type: 'text', delta: '\n\n[系统校正：上一条回复中的不可信内容已作废，正在依据工具记录重述。]\n' };
+        continue;
+      }
       const unfinished = lastTodos.filter((t) => t.status !== 'completed');
       if (unfinished.length > 0 && !todoNudged && round < maxRounds - 1) {
         todoNudged = true;
@@ -498,6 +553,11 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       return !!r && !r.isError;
     });
     if (hasStateProgress) recentCallCounts.clear();
+    if (parsed.some((p) => FILE_WRITE_TOOLS.has(p.call.name) && !results.get(p.call.id)?.isError)) turnWrote = true;
+    if (parsed.some((p) => {
+      const r = results.get(p.call.id);
+      return !!r && !r.isError && /(BUILD\s+SUCCESS|MAVEN_EXIT=0|Tests run:|\b\d+\/\d+\s+PASS\b)/i.test(r.content);
+    })) turnVerified = true;
 
     for (const { call } of parsed) {
       const result = results.get(call.id) ?? { tool_call_id: call.id, content: '工具未返回结果', isError: true };

@@ -5,6 +5,8 @@ import {
   isConversationHistory,
   canonicalToolKey,
   parseToolArguments,
+  detectUnsupportedClaim,
+  detectReasoningLeak,
   type AgentEvent,
   type StreamChatFn,
   type ToolRuntime,
@@ -396,6 +398,50 @@ assert.equal(rtRes.isError, false);
   assert.match(subRes.content, /最终结论：发现 2 个边界问题/);
   assert.ok(!subRes.content.includes('我先检查一下工作区状态'), '不应把中间旁白混进最终结论');
   assert.match(doneSummary, /^最终结论：发现 2 个边界问题/, '前端 500 字摘要应直接展示最终结论');
+}
+
+// 7. 完成性声明护栏：无写入/验证证据时强制重述，有证据或将来时不误伤
+{
+  const claim = '4 个问题全修了，编译 + 自测都过 ✅';
+  assert.deepEqual(detectUnsupportedClaim(claim, { wrote: false, verified: false }).length, 2);
+  assert.deepEqual(detectUnsupportedClaim(claim, { wrote: true, verified: true }), []);
+  assert.deepEqual(detectUnsupportedClaim('改完编译 + 重跑自测', { wrote: false, verified: false }), [], '将来时不算完成声明');
+  assert.deepEqual(detectUnsupportedClaim('编译验证全过', { wrote: false, verified: false }).length, 1);
+  assert.deepEqual(detectUnsupportedClaim('编译验证全过', { wrote: false, verified: true }), []);
+  assert.deepEqual(detectUnsupportedClaim('把上一步的状态交接一下：编译 BUILD SUCCESS，11/11 PASS', { wrote: false, verified: false }), [], '交接上一轮结果不算本轮虚报');
+
+  assert.equal(detectReasoningLeak('pass through. Good.').length, 1);
+  assert.equal(detectReasoningLeak('Hmm, wait. The last paragraph got garbled.').length, 1);
+  assert.equal(detectReasoningLeak('编译 BUILD SUCCESS，12 个文件全扫。').length, 0, '正常技术表述不得误伤');
+
+  let round = 0;
+  let sawGuard = false;
+  let sawCorrection = false;
+  const guardStream: StreamChatFn = async function* ({ messages }) {
+    round++;
+    if (round === 1) {
+      yield { content: claim };
+      return;
+    }
+    sawGuard = messages.some((m) => typeof m.content === 'string' && m.content.includes('上一条正文已被系统判定不可信'));
+    yield { content: '实际未修改文件，也未跑过验证' };
+  };
+  let text = '';
+  for await (const ev of runAgent({
+    streamChat: guardStream,
+    model: 'demo-model',
+    tools: { getSchemas: () => [], execute: async () => ({ tool_call_id: '', content: '' }) },
+    input: [{ role: 'user', content: '检查算税代码' }],
+  })) {
+    if (ev.type === 'text') {
+      text += ev.delta;
+      if (ev.delta.includes('[系统校正')) sawCorrection = true;
+    }
+  }
+  assert.equal(round, 2, '虚报完成应触发续跑一轮');
+  assert.equal(sawGuard, true, '续跑轮必须看到系统校正指令');
+  assert.equal(sawCorrection, true, '用户应看到可见的校正标记');
+  assert.match(text, /实际未修改文件，也未跑过验证/);
 }
 
 console.log('✓ @paw/kernel standalone tests passed');
