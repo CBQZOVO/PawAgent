@@ -1950,6 +1950,38 @@ body.paw-resizing, body.paw-resizing * { cursor: col-resize !important; user-sel
 .tree-row.tree-kind-java .tree-folder { color: #cf222e; }
 .tree-name { overflow: hidden; text-overflow: ellipsis; }
 .tree-changed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gh-link); flex: 0 0 auto; margin-left: auto; margin-right: 6px; }
+/* Git 状态标注：颜色沿用 IDEA 的语义（修改黄 / 新增绿 / 未跟踪和删除红 / 重命名蓝 / 冲突紫）。
+   写在 .changed 之后，同一个文件既有 Agent 轮次点又有 Git 状态时以 Git 颜色为准，字母徽标负责说明具体状态。 */
+.git-modified, .git-dir-dirty { --git-c: #9a6700; }
+.git-added { --git-c: #1a7f37; }
+.git-untracked, .git-deleted { --git-c: #cf222e; }
+.git-renamed { --git-c: #0969da; }
+.git-conflict { --git-c: #8250df; }
+[data-editor-theme="dark"] .git-modified, [data-editor-theme="dark"] .git-dir-dirty { --git-c: #e3b341; }
+[data-editor-theme="dark"] .git-added { --git-c: #56d364; }
+[data-editor-theme="dark"] .git-untracked, [data-editor-theme="dark"] .git-deleted { --git-c: #ff7b72; }
+[data-editor-theme="dark"] .git-renamed { --git-c: #79c0ff; }
+[data-editor-theme="dark"] .git-conflict { --git-c: #d2a8ff; }
+.tree-row[class*=" git-"] .tree-name { color: var(--git-c); font-weight: 600; }
+.tree-git-badge {
+  flex: 0 0 auto; margin-left: auto; min-width: 16px; text-align: center;
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; line-height: 16px;
+  padding: 0 4px; border-radius: 4px;
+  color: var(--git-c, inherit); background: color-mix(in srgb, var(--git-c, currentColor) 14%, transparent);
+}
+.tree-git-badge.count { color: var(--gh-fg-muted); background: var(--gh-list-active); }
+.tree-git-badge + .tree-changed-dot { margin-left: 3px; }
+.ide-tab-git {
+  flex: 0 0 auto; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; line-height: 15px;
+  padding: 0 4px; border-radius: 4px;
+  color: var(--git-c); background: color-mix(in srgb, var(--git-c) 14%, transparent);
+}
+.ide-status-branch { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--gh-fg-muted); }
+.ide-status-branch-name { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-status-branch .up { color: #1a7f37; font-weight: 700; }
+.ide-status-branch .down { color: #9a6700; font-weight: 700; }
+[data-editor-theme="dark"] .ide-status-branch .up { color: #56d364; }
+[data-editor-theme="dark"] .ide-status-branch .down { color: #e3b341; }
 .tree-loading { color: var(--gh-fg-muted); font-size: 13.5px; padding: 5px 10px; }
 /* 大目录筛选：项数超上限时出现，否则后面的项永远点不到 */
 .tree-filter { display: flex; align-items: center; gap: 5px; padding: 4px 10px 4px 0; color: var(--gh-fg-muted); }

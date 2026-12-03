@@ -61,7 +61,7 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus } from './fs-api.js';
 import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
@@ -273,6 +273,12 @@ app.get('/api/fs/tree', async (c) => {
   const root = c.req.query('root');
   if (!root) return c.json({ error: '缺少 root' }, 400);
   return c.json(await listTree(root, c.req.query('path') || '.', c.req.query('q')));
+});
+// IDE 文件树的 Git 标注：只读 status（分支 + ahead/behind + 改动文件），不是仓库时返回 repo:false
+app.get('/api/git/status', async (c) => {
+  const root = c.req.query('root');
+  if (!root) return c.json({ error: '缺少 root' }, 400);
+  return c.json(await readGitStatus(root));
 });
 app.get('/api/fs/file', async (c) => {
   const root = c.req.query('root');

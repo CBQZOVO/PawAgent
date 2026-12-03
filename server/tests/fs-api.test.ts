@@ -1,10 +1,11 @@
 // IDE 文件服务测试：大目录搜索、大文件部分预览、路径越界防护。
 // 用临时目录造真实场景（不依赖用户工作区），运行：pnpm --filter @paw/server test
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, parseGitStatusPorcelain } from '../src/fs-api.js';
 import { templateForFile } from '../src/tools/file-templates.js';
 
 let pass = 0;
@@ -310,6 +311,80 @@ try {
       assert.equal(await readFile(secret, 'utf8'), 'outside-content');
     } finally {
       await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  await test('git status -z 解析：分支/ahead-behind、重命名、未跟踪目录、忽略项', () => {
+    const out = [
+      '## feature/x...origin/feature/x [ahead 2, behind 1]',
+      ' M src/a b.ts', 'A  new.ts', 'MM both.ts', '?? dir name/',
+      'R  new name', 'old name', '!! ignored.log', '',
+    ].join('\0');
+    const r = parseGitStatusPorcelain(out, (rel) => '/repo/' + rel);
+    assert.equal(r.branch, 'feature/x');
+    assert.equal(r.ahead, 2);
+    assert.equal(r.behind, 1);
+    assert.deepEqual(r.files.map((f) => [f.path.slice('/repo/'.length), f.status, f.staged, f.unstaged]), [
+      ['src/a b.ts', ' M', false, true],
+      ['new.ts', 'A ', true, false],
+      ['both.ts', 'MM', true, true],
+      ['dir name', '??', false, false],
+      ['new name', 'R ', true, false],
+    ], '重命名只留新路径、原路径被消费；忽略项不出现');
+  });
+
+  await test('Git 状态：真实仓库里的修改/新增/重命名/未跟踪，路径按传入的根目录拼', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'paw-git-status-'));
+    const git = (args: string[], cwd = repo) => new Promise<void>((resolve, reject) => {
+      execFile('git', args, {
+        cwd, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' },
+      }, (e, _so, se) => (e ? reject(new Error(String(se))) : resolve()));
+    });
+    try {
+      await mkdir(path.join(repo, 'sub'));
+      await writeFile(path.join(repo, 'tracked.txt'), 'v1\n');
+      await writeFile(path.join(repo, 'old.ts'), 'old\n');
+      await writeFile(path.join(repo, 'sub', 'f.txt'), 'v1\n');
+      await git(['init', '-q']);
+      await git(['add', '-A']);
+      await git(['commit', '-q', '-m', 'init']);
+      await writeFile(path.join(repo, 'tracked.txt'), 'v2\n');
+      await writeFile(path.join(repo, 'staged.txt'), 'new\n');
+      await git(['add', 'staged.txt']);
+      await git(['mv', 'old.ts', 'renamed.ts']);
+      await mkdir(path.join(repo, 'newdir'));
+      await writeFile(path.join(repo, 'newdir', 'x.ts'), 'x\n');
+
+      const st = await readGitStatus(repo);
+      assert.equal(st.repo, true);
+      assert.ok(st.branch.length > 0, '应带当前分支名');
+      const byName = new Map(st.files.map((f) => [path.basename(f.path), f]));
+      assert.equal(byName.get('tracked.txt')?.status, ' M');
+      assert.equal(byName.get('staged.txt')?.status, 'A ');
+      assert.equal(byName.get('renamed.ts')?.status, 'R ');
+      assert.ok(!byName.has('old.ts'), '重命名的原路径不应再出现');
+      assert.equal(byName.get('x.ts')?.status ?? byName.get('newdir')?.status, '??', '未跟踪目录内的文件或目录本身应有 ??');
+      for (const f of st.files) {
+        assert.ok(f.path.startsWith(repo + path.sep), `路径必须按传入的根目录拼：${f.path} 不在 ${repo} 下`);
+      }
+
+      // 根目录是仓库的子目录：路径仍以传入的子目录为基准，不能漏出仓库根的前缀
+      await writeFile(path.join(repo, 'sub', 'f.txt'), 'v2\n');
+      const sub = await readGitStatus(path.join(repo, 'sub'));
+      assert.equal(sub.repo, true);
+      assert.deepEqual(sub.files.map((f) => f.path), [path.join(repo, 'sub', 'f.txt')]);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  await test('Git 状态：不是仓库 / 目录不存在时返回 repo:false 而不是报错', async () => {
+    const plain = await mkdtemp(path.join(tmpdir(), 'paw-no-git-'));
+    try {
+      assert.equal((await readGitStatus(plain)).repo, false);
+      assert.equal((await readGitStatus(path.join(plain, 'missing'))).repo, false);
+    } finally {
+      await rm(plain, { recursive: true, force: true });
     }
   });
 

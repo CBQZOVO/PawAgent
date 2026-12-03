@@ -1,12 +1,15 @@
 // IDE 模式文件服务：目录树（懒加载单层）+ 读文件（带行号上限）。
 // 安全边界：所有路径必须落在指定工作区内（resolve 后前缀校验），防目录穿越。
+import { execFile } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename as fsRename, rm, writeFile, stat, open } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { promisify } from 'node:util';
 import { executeEditTool } from './tools/edit.js';
 import { executeFsTool } from './tools/fs.js';
 import { templateForFile } from './tools/file-templates.js';
+import { buildShellEnv } from './tools/background.js';
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt',
   'coverage', '__pycache__', '.venv', 'venv', 'target', '.idea', '.gradle', 'out', '.paw-trash']);
@@ -371,4 +374,96 @@ export async function readWorkspaceImage(root: string, file: string): Promise<
   if (!s.isFile()) return { error: '不是文件' };
   if (s.size > MAX_RAW_BYTES) return { error: '文件超过 64MB，浏览器无法预览' };
   try { return { mime, data: await readFile(real) }; } catch { return { error: '读取失败' }; }
+}
+
+// ---------------------------------------------------------------- Git 状态（只读）
+// 给 IDE 文件树标 M/U/A 用。只跑 `git status`，不带任何写操作；
+// 提交/推送仍只走 Agent 的 git_commit / git_push（后者强制授权），不在 IDE 里做一键按钮。
+export interface GitStatusFile { path: string; status: string; staged: boolean; unstaged: boolean }
+export interface GitStatusResult {
+  repo: boolean;
+  branch: string;
+  ahead: number;
+  behind: number;
+  files: GitStatusFile[];
+}
+
+const execFileAsync = promisify(execFile);
+const GIT_STATUS_TIMEOUT_MS = 8000;
+
+/**
+ * 解析 `git status --porcelain=v1 --branch -z`。
+ * 用 -z 而不是按行切：重命名是 `R  新路径\0旧路径\0`，非 ASCII / 含空格路径也不会被引号转义。
+ * toAbs 把「相对仓库根」的路径换成绝对路径——必须按文件树使用的根目录来拼，
+ * 不能直接用 rev-parse 的物理路径：macOS 上 /tmp 是 /private/tmp 的软链，拼出来会和树里的路径对不上。
+ */
+export function parseGitStatusPorcelain(out: string, toAbs: (rel: string) => string): Omit<GitStatusResult, 'repo'> {
+  const result = { branch: '', ahead: 0, behind: 0, files: [] as GitStatusFile[] };
+  const parts = out.split('\0');
+  let i = 0;
+  for (; i < parts.length; i++) {
+    const tok = parts[i];
+    if (!tok) continue;
+    if (!tok.startsWith('## ')) break;
+    const header = tok.slice(3);
+    result.branch = header.includes('...') ? header.slice(0, header.indexOf('...')) : header.replace(/ \[.*\]$/, '');
+    // 同时领先又落后时格式是 "[ahead 2, behind 1]"，behind 前面没有左括号
+    const ahead = /ahead (\d+)/.exec(header);
+    const behind = /behind (\d+)/.exec(header);
+    result.ahead = ahead ? Number(ahead[1]) : 0;
+    result.behind = behind ? Number(behind[1]) : 0;
+    i++;
+    break;
+  }
+  for (; i < parts.length; i++) {
+    // 每条是「XY␠路径」，XY 是暂存区/工作区两个状态位
+    const tok = parts[i];
+    if (tok.length < 4) continue;
+    const x = tok[0];
+    const y = tok[1];
+    let rel = tok.slice(3);
+    // 重命名/复制：条目本身是新路径，紧随其后的是原路径
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
+    // 被忽略的文件（--ignored 才会出现）不标注
+    if (x === '!' && y === '!') continue;
+    // 未跟踪目录带尾斜杠：去掉后标在目录自身上
+    if (rel.endsWith('/') || rel.endsWith('\\')) rel = rel.slice(0, -1);
+    if (!rel) continue;
+    // 未跟踪（??）两边都不算「有暂存/未暂存改动」，否则前端会把它当未暂存修改上色
+    result.files.push({
+      path: toAbs(rel),
+      status: x + y,
+      staged: x !== ' ' && x !== '?',
+      unstaged: y !== ' ' && y !== '?',
+    });
+  }
+  return result;
+}
+
+/** 工作区根目录的 Git 状态；不是仓库、git 不存在或超时都按「无标注」处理，不报错 */
+export async function readGitStatus(root: string): Promise<GitStatusResult> {
+  const none: GitStatusResult = { repo: false, branch: '', ahead: 0, behind: 0, files: [] };
+  if (!root) return none;
+  const opts = { cwd: root, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: 4e6 };
+  try {
+    const [status, toplevel, realRoot] = await Promise.all([
+      execFileAsync('git', ['status', '--porcelain=v1', '--branch', '-z'], opts),
+      execFileAsync('git', ['rev-parse', '--show-toplevel'], opts),
+      realpath(root),
+    ]);
+    const top = toplevel.stdout.trim();
+    if (!top) return none;
+    // 工作区可能是仓库的子目录。git 给的路径相对「仓库根」，先还原成仓库根下的绝对位置，
+    // 再换算成相对「工作区根」的位置接回去——这样得到的路径和文件树里的完全一致（保留传入根目录的写法）。
+    // 落在工作区之外的改动和文件树无关，直接滤掉，免得把仓库其它目录的状态也送到前端。
+    const topAbs = (rel: string) => path.resolve(top, rel);
+    const parsed = parseGitStatusPorcelain(status.stdout, (rel) => path.resolve(root, path.relative(realRoot, topAbs(rel))));
+    const inside = (abs: string) => {
+      const rel = path.relative(root, abs);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    return { repo: true, ...parsed, files: parsed.files.filter((f) => inside(f.path)) };
+  } catch {
+    return none;
+  }
 }

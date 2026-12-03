@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FilePlus2, Folder, FolderOpen, FolderPlus, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
-import { createFsEntry, deleteFsFile, getFsFile, getFsTree, pickWorkspaceFolder, renameFsEntry, searchWorkspaceFiles, setWorkspace, type FsEntry, type FsFile } from '../api/client';
+import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, GitBranch, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
+import { createFsEntry, deleteFsFile, getFsFile, getFsTree, getGitStatus, pickWorkspaceFolder, renameFsEntry, searchWorkspaceFiles, setWorkspace, type FsEntry, type FsFile } from '../api/client';
 import { revealItemLabel, revealPath } from '../lib/desktop';
 import { buildEntryPathFormats } from '../lib/copy-paths';
+import { buildGitMarks, EMPTY_GIT_MARKS, type GitMark, type GitMarks } from '../lib/git-marks';
 import { extOf, fileHue } from '../lib/highlight';
 import { isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
@@ -42,6 +43,9 @@ function applyEditorTheme(t: EditorTheme) {
 }
 
 interface SearchHit { file: string; line: number; text: string }
+
+/** 文件树内联新建的目标：只有「文件」「文件夹」需要自定义名称才走这里，具体类型直接落地 */
+interface PendingCreate { parent: string; dir: boolean }
 type SearchMode = 'content' | 'files';
 /** 右键/键盘打开菜单都需要的最小事件形状 */
 type CtxTrigger = { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void };
@@ -70,6 +74,12 @@ function fallbackCopy(text: string) {
     document.execCommand('copy');
     document.body.removeChild(ta);
   } catch { /* 剪贴板不可用时静默忽略 */ }
+}
+
+/** Git 状态字母徽标（文件树和标签页共用）：M 修改 / A 新增 / U 未跟踪 / R 重命名 / ! 冲突 */
+function GitLetter({ mark, className }: { mark: GitMark | undefined; className: string }) {
+  if (!mark) return null;
+  return <span className={`${className} ${mark.cls}`} title={`Git：${mark.title}`}>{mark.letter}</span>;
 }
 
 /** IDEA 风格目录标识：只在工作区内的 src 下给 main/test/resources/java 加小徽标 */
@@ -141,8 +151,10 @@ interface TreeNodeProps {
   onOpen: (path: string) => void;
   /** 右键：把条目抛给面板统一弹菜单（文件/文件夹都能引用到对话） */
   onContext: (e: CtxTrigger, entry: FsEntry) => void;
-  pending?: { parent: string; dir: boolean } | null;
+  pending?: PendingCreate | null;
   renaming?: string | null;
+  /** Git 状态标注：文件按路径取字母徽标，目录取内部改动数 */
+  gitMarks?: GitMarks;
   onCommitCreate?: (parent: string, name: string, dir: boolean) => Promise<boolean>;
   onCancelCreate?: () => void;
   onCommitRename?: (from: string, name: string) => Promise<boolean>;
@@ -154,7 +166,7 @@ interface TreeNodeProps {
  * memo 很关键：终端每帧输出、拖分割线、滚动都会让 IdePanel 重渲染，
  * 不 memo 的话几百个树节点跟着全部重建（含 icon 组件），点文件时明显卡顿。
  */
-const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, changedPaths, reloadTick, onOpen, onContext, pending, renaming, onCommitCreate, onCancelCreate, onCommitRename, onCancelRename }: TreeNodeProps) {
+const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, changedPaths, reloadTick, onOpen, onContext, pending, renaming, gitMarks, onCommitCreate, onCancelCreate, onCommitRename, onCancelRename }: TreeNodeProps) {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FsEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -220,12 +232,21 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
   const kind = entry.dir
     ? javaKind(entry.name, entry.path, root)
     : /^(pom\.xml|build\.gradle(\.kts)?)$/i.test(entry.name) ? { cls: 'maven', label: 'MVN' } : null;
+  // Git 标注：文件显示 M/A/U/R 等字母；目录显示内部改动数（折叠的包用真实最深目录去查）
+  const gitMark = entry.dir ? undefined : gitMarks?.marks.get(entry.path);
+  const gitCount = entry.dir ? gitMarks?.dirCounts.get(folded ? listedRoot : entry.path) ?? 0 : 0;
+  const gitCls = gitMark ? ` git-${gitMark.cls}` : gitCount ? ' git-dir-dirty' : '';
+  const gitBadge = gitMark
+    ? <GitLetter mark={gitMark} className="tree-git-badge" />
+    : gitCount
+      ? <span className="tree-git-badge count" title={`此文件夹内有 ${gitCount} 个 Git 改动`}>{gitCount}</span>
+      : null;
   const contextEntry = folded ? { ...entry, name: nodeName, path: listedRoot } : entry;
   const renameTarget = contextEntry.path;
   const renameInitial = folded ? baseName(listedRoot) : entry.name;
   const isRenaming = renaming === renameTarget;
   const rowCls = 'tree-row' + (activePath === entry.path ? ' active' : '') + (changed ? ' changed' : '')
-    + (folded ? ' tree-package-folded' : '') + (kind ? ` tree-kind-${kind.cls}` : '');
+    + (folded ? ' tree-package-folded' : '') + (kind ? ` tree-kind-${kind.cls}` : '') + gitCls;
   const rowIcons = (
     <>
       {entry.dir ? (
@@ -269,6 +290,7 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
         >
           {rowIcons}
           <span className="tree-name">{nodeName}</span>
+          {gitBadge}
           {changed && <span className="tree-changed-dot" title="Agent 本轮修改过" />}
         </button>
       )}
@@ -290,7 +312,7 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
           {loading && <div className="tree-loading" style={{ paddingLeft: 22 + depth * 14 }}>加载中…</div>}
           {wantsCreateHere && !loading && (
             <div className="tree-new-row" style={{ paddingLeft: 34 + depth * 14 }}>
-              <EntryInput placeholder={pending.dir ? '文件夹名称' : 'README.md / Main.java / App.vue / .gitignore'}
+              <EntryInput placeholder={pending.dir ? '文件夹名称' : '文件名称'}
                 onCommit={(name) => onCommitCreate?.(listedRoot, name, pending.dir)} onCancel={() => onCancelCreate?.()} />
             </div>
           )}
@@ -298,7 +320,7 @@ const TreeNode = memo(function TreeNode({ entry, root, depth, activePath, change
             <TreeNode key={c.path} entry={c} root={root} depth={depth + 1}
               activePath={activePath} changedPaths={changedPaths} reloadTick={reloadTick}
               onOpen={onOpen} onContext={onContext}
-              pending={pending} renaming={renaming}
+              pending={pending} renaming={renaming} gitMarks={gitMarks}
               onCommitCreate={onCommitCreate} onCancelCreate={onCancelCreate}
               onCommitRename={onCommitRename} onCancelRename={onCancelRename} />
           ))}
@@ -372,8 +394,11 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   // 右键菜单（文件树条目 / 代码选区）
   const [ctx, setCtx] = useState<{ x: number; y: number; items: CtxItem[] } | null>(null);
   // 文件树内联新建 / 重命名
-  const [pending, setPending] = useState<{ parent: string; dir: boolean } | null>(null);
+  const [pending, setPending] = useState<PendingCreate | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  // Git 标注：文件树 / 标签页的 M、U、A 徽标，以及状态栏的分支信息
+  const [gitMarks, setGitMarks] = useState<GitMarks>(EMPTY_GIT_MARKS);
+  const [gitBranch, setGitBranch] = useState<{ name: string; ahead: number; behind: number } | null>(null);
   // 全局搜索：内容（search_content）/ 文件名（search_file）分开两个 tab
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -400,7 +425,18 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     storeKey: 'paw-ide-tree', defaultWidth: TREE_DEFAULT,
   });
 
+  const gitStatusSeqRef = useRef(0);
+  /** 只读拉一次 git status；不是仓库 / 超时都清空标注，不弹错。序号守卫防止旧响应盖掉新的 */
+  const loadGitStatus = useCallback(async () => {
+    const seq = ++gitStatusSeqRef.current;
+    const s = await getGitStatus(root);
+    if (seq !== gitStatusSeqRef.current) return;
+    setGitMarks(s.repo ? buildGitMarks(s.files, root) : EMPTY_GIT_MARKS);
+    setGitBranch(s.repo && s.branch ? { name: s.branch, ahead: s.ahead, behind: s.behind } : null);
+  }, [root]);
+
   const loadTree = useCallback(async () => {
+    void loadGitStatus();
     const seq = ++treeLoadSeqRef.current;
     const r = await getFsTree(root, '.');
     if (seq !== treeLoadSeqRef.current) return;
@@ -410,7 +446,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     else if (missing) { setTreeErr(''); setTree([]); }
     else { setTreeErr(''); setTree(r.entries || []); }
     setTreeReloadTick((v) => v + 1);
-  }, [root]);
+  }, [root, loadGitStatus]);
 
   useEffect(() => {
     void loadTree();
@@ -436,6 +472,12 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     void loadTree();
   }, [reloadTick, loadTree]);
   useEffect(() => { setTermCwd(root); }, [root]);
+  // 终端里 commit / checkout / 切分支之后回到窗口：文件树标注要跟上，不必手动点刷新
+  useEffect(() => {
+    const onFocus = () => { void loadGitStatus(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadGitStatus]);
   useEffect(() => () => { searchAbortRef.current?.abort(); }, []);
 
   const chooseWorkspace = useCallback(async () => {
@@ -619,14 +661,28 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     return i > 0 ? p.slice(0, i) : root;
   }, [root]);
 
-  /** 新建菜单：文件/文件夹收进二级菜单，parent 是新建条目的父目录 */
-  const buildNewItems = useCallback((parent: string, hint?: string): CtxItem[] => [{
-    label: '新建', icon: <Plus size={13} />, hint,
-    children: [
-      { label: '文件', icon: <FilePlus2 size={13} />, onClick: () => setPending({ parent, dir: false }) },
-      { label: '文件夹', icon: <FolderPlus size={13} />, onClick: () => setPending({ parent, dir: true }) },
-    ],
-  }], []);
+  /**
+   * IDEA 式「新建」二级菜单。具体类型（README / Java 类 / …）点了直接用默认名落地，不再弹输入框；
+   * 只有「文件」「文件夹」需要自定义名称，才走内联输入。模板内容由服务端 templateForFile 按扩展名生成。
+   */
+  const buildNewItems = useCallback((parent: string, hint?: string): CtxItem[] => {
+    const direct = (name: string): CtxItem['onClick'] => () => { void createEntry(parent, name, false); };
+    return [{
+      label: '新建', icon: <Plus size={13} />, hint,
+      children: [
+        { label: '文件', icon: <FilePlus2 size={13} />, hint: '自定义名称', onClick: () => setPending({ parent, dir: false }) },
+        { label: '文件夹', icon: <FolderPlus size={13} />, onClick: () => setPending({ parent, dir: true }) },
+        { separator: true, label: '' },
+        { label: 'README.md', icon: <FileText size={13} />, hint: 'Markdown', onClick: direct('README.md') },
+        { label: 'Java 类', icon: <FileCode2 size={13} />, hint: 'Main.java', onClick: direct('Main.java') },
+        { label: 'Go 文件', icon: <FileCode2 size={13} />, hint: 'main.go', onClick: direct('main.go') },
+        { label: 'Vue 组件', icon: <FileCode2 size={13} />, hint: 'App.vue', onClick: direct('App.vue') },
+        { separator: true, label: '' },
+        { label: '.gitlab-ci.yml', icon: <FileText size={13} />, hint: 'GitLab CI', onClick: direct('.gitlab-ci.yml') },
+        { label: '.gitignore', icon: <FileText size={13} />, hint: '多语言全量模板', onClick: direct('.gitignore') },
+      ],
+    }];
+  }, [createEntry]);
 
   /** 生成复制路径菜单项：完整路径 / 相对工作区 / Java 包路径 + IDEA 全格式子菜单 */
   const buildCopyItems = useCallback((targetPath: string, isDir: boolean, withShortcuts = false): CtxItem[] => {
@@ -901,6 +957,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
           })}
           onSaved={(size) => {
             setFile((f) => f ? { ...f, size } : f);
+            void loadGitStatus();
             if (activePath && isHtmlPreviewable(extOf(activePath))) onPreviewHtml?.(activePath, true);
           }}
           onAddToChat={addEditorToChat}
@@ -967,7 +1024,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
           {!workspaceMissing && treeErr && <div className="tree-loading">{treeErr}</div>}
           {!workspaceMissing && pending?.parent === root && (
             <div className="tree-new-row" style={{ paddingLeft: 20 }}>
-              <EntryInput placeholder={pending.dir ? '文件夹名称' : 'README.md / Main.java / App.vue / .gitignore'}
+              <EntryInput placeholder={pending.dir ? '文件夹名称' : '文件名称'}
                 onCommit={(name) => createEntry(root, name, pending.dir)} onCancel={cancelCreate} />
             </div>
           )}
@@ -975,7 +1032,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             <TreeNode key={e.path} entry={e} root={root} depth={0}
               activePath={activePath} changedPaths={changedPaths} reloadTick={treeReloadTick}
               onOpen={openFile} onContext={onTreeContext}
-              pending={pending} renaming={renaming}
+              pending={pending} renaming={renaming} gitMarks={gitMarks}
               onCommitCreate={createEntry}
               onCancelCreate={cancelCreate}
               onCommitRename={renameEntry}
@@ -1042,6 +1099,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
               onContextMenu={(e) => onTabContext(e, t)} title={t.path}>
               <FileCode2 size={12} style={{ color: fileHue(extOf(t.name)) }} />
               <span>{t.name}</span>
+              <GitLetter mark={gitMarks.marks.get(t.path)} className="ide-tab-git" />
               {(changedPaths.has(t.path) || dirtyPaths.has(t.path)) && <span className="ide-tab-dot" />}
               <button className="ide-tab-close" onClick={(e) => { e.stopPropagation(); closeTab(t.path); }} title="关闭"><X size={11} /></button>
             </div>
@@ -1100,6 +1158,16 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
               {!rawPreview && <span>UTF-8</span>}
               {md && <span className="ide-status-view">{view === 'preview' ? '预览' : view === 'split' ? '分栏' : '源码'}</span>}
             </>
+          )}
+          {gitBranch && (
+            <span className="ide-status-branch" title={
+              `当前分支 ${gitBranch.name}` + (gitBranch.ahead ? `，领先远端 ${gitBranch.ahead} 个提交` : '') + (gitBranch.behind ? `，落后远端 ${gitBranch.behind} 个提交` : '')
+            }>
+              <GitBranch size={12} />
+              <span className="ide-status-branch-name">{gitBranch.name}</span>
+              {gitBranch.ahead > 0 && <span className="up">↑{gitBranch.ahead}</span>}
+              {gitBranch.behind > 0 && <span className="down">↓{gitBranch.behind}</span>}
+            </span>
           )}
           <Tips label={termOpen ? '收起终端（会话保留）' : '打开内置终端'}>
             <button className={'ide-term-btn' + (termOpen ? ' active' : '')} aria-label="切换终端" onClick={toggleTerm}>

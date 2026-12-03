@@ -602,6 +602,15 @@ export async function deleteFsFile(root: string, file: string, dir = false): Pro
 }
 
 /** IDE 全局搜索：content 输出 file:line:text，files 输出每行一个绝对路径 */
+// ===== IDE 文件树的 Git 标注：只读 status =====
+export interface GitStatusFile { path: string; status: string; staged: boolean; unstaged: boolean }
+export interface GitStatus { repo: boolean; branch: string; ahead: number; behind: number; files: GitStatusFile[] }
+export async function getGitStatus(root: string): Promise<GitStatus> {
+  try {
+    return await (await fetch(`/api/git/status?root=${encodeURIComponent(root)}`, { cache: 'no-store' })).json();
+  } catch { return { repo: false, branch: '', ahead: 0, behind: 0, files: [] }; }
+}
+
 export async function searchWorkspaceFiles(
   root: string, q: string, glob?: string, signal?: AbortSignal, mode: 'content' | 'files' = 'content',
 ): Promise<{ output?: string; error?: string; aborted?: boolean }> {
