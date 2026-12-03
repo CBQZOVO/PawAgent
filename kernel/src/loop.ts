@@ -162,6 +162,8 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   };
   let errorRounds = 0;
   let lastTodos: TodoItem[] = [];
+  /** 工具结果里附回来的图片，下一轮直接走多模态 image_url，不再 OCR 转文字 */
+  const toolImages: string[] = [];
   let todoNudged = false;
 
   for (let round = 0; round < maxRounds; round++) {
@@ -173,7 +175,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
 
     // 图片每一轮都带：以前只在第 0 轮发，模型一调工具，下一轮图片就从上下文里消失，
     // 「先跑工具、再回头对着截图分析」必然扑空（2026-11-26 两条排查会话实锤）。
-    const roundImages = images;
+    const roundImages = [...(images ?? []), ...toolImages];
     const budgetOptions = { images: roundImages, signal, windowTokens };
     const plan = round === 0 && store && sessionId && rawHistory && isConversationHistory(rawHistory)
       ? await prepareSessionContext(streamChat, store, sessionId, rawHistory, input, pinned, toolSchemas, budgetOptions)
@@ -499,6 +501,8 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
 
     for (const { call } of parsed) {
       const result = results.get(call.id) ?? { tool_call_id: call.id, content: '工具未返回结果', isError: true };
+      // read_image 这类工具直接回图片：下一轮作为多模态内容给模型，省掉一次 OCR 往返
+      if (result.images?.length) toolImages.push(...result.images);
       let historyContent = result.content;
       if (tools.formatHistoryResult) {
         historyContent = tools.formatHistoryResult(call.name, historyContent, roundReads);

@@ -7,6 +7,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
+import { canSeeImages } from '@paw/shared';
 import { resolveToolPath } from '../workspace.js';
 import { describeImage, READ_IMAGE_PROMPT } from '../vision.js';
 import type { ServerToolExecCtx } from './types.js';
@@ -18,7 +19,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 
 export const READ_IMAGE_SCHEMA: ToolSchema = {
   name: 'read_image',
-  description: 'Read a local image and get a detailed description in Chinese, including every visible piece of text. Use it to re-view an image from earlier in this conversation (the @"..." reference already contains the real local path), or any image you cannot see directly.',
+  description: '查看本地图片。视觉模型会直接收到画面本身（不做 OCR 转写）；非视觉模型返回详细的中文文字描述。Use it to re-view an image from earlier in this conversation (the @"..." reference already contains the real local path).',
   parameters: {
     type: 'object',
     properties: {
@@ -49,6 +50,16 @@ export const imagePlugin: PawPlugin<ServerToolExecCtx> = {
         const focus = typeof args.question === 'string' && args.question.trim()
           ? `\n\n用户特别关注：${args.question.trim()}`
           : '';
+        // 主模型本身就是视觉模型：图片下一轮直接作为 image_url part 发给它，
+        // 不再额外调一次视觉模型做 OCR 转写（省一次往返，画面细节也不丢）。
+        if (canSeeImages(ctx.gateway.model)) {
+          return {
+            tool_call_id: id,
+            content: `已把图片 ${path.basename(abs)} 作为画面直接附到本轮请求，请直接查看。${focus}`,
+            images: [dataUrl],
+          };
+        }
+        // 主模型看不到图：才退化为视觉模型转文字
         const started = Date.now();
         const progressTimer = setInterval(() => {
           ctx.emit({

@@ -29,6 +29,8 @@ export interface ToolSchema {
 export interface ToolResult {
   tool_call_id: string;
   content: string;
+  /** 工具直接返回的多模态图片（data URL），下一轮作为 image_url part 发给模型 */
+  images?: string[];
   isError?: boolean;
   rejectedByUser?: boolean;
 }

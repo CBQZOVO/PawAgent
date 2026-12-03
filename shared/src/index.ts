@@ -35,6 +35,8 @@ export interface ToolSchema {
 export interface ToolResult {
   tool_call_id: string;
   content: string;
+  /** 工具返回的多模态图片（data URL）：下一轮由网关直接挂到 user message 的 image_url part */
+  images?: string[];
   isError?: boolean;
   /** 用户在严格权限模式下主动拒绝执行（不计入内核连续失败护栏） */
   rejectedByUser?: boolean;
