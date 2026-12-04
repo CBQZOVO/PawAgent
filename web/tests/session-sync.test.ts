@@ -2,7 +2,8 @@
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
-import { applyEventsToMessage, applyToolDone, mergeSessions } from '../src/lib/session-sync.js';
+import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions } from '../src/lib/session-sync.js';
+import { loadSessionModels, resolveSessionModel, saveSessionModels } from '../src/lib/store.js';
 
 let pass = 0;
 const test = (label: string, fn: () => void) => {
@@ -138,6 +139,42 @@ test('widget_update 找不到块时静默忽略', () => {
   const init: ViewMessage = { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'hi' }], ts: 1 };
   const updated = applyEventsToMessage(init, [{ type: 'widget_update', id: 'ghost', data: 1 }]);
   assert.equal(updated.content.length, 1);
+});
+
+test('回归：重开会话要恢复该会话上次选的模型', () => {
+  const g = globalThis as unknown as { localStorage?: Storage };
+  const prev = g.localStorage;
+  const mem = new Map<string, string>();
+  g.localStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: (k) => { mem.delete(k); },
+  } as Storage;
+  try {
+    saveSessionModels({ s1: 'glm-4.7', s2: 'deepseek-v3' });
+    assert.deepEqual(loadSessionModels(), { s1: 'glm-4.7', s2: 'deepseek-v3' });
+    // 模型从网关列表里挑：记住的仍在用就恢复；已下线就回退，不让选择器挂空模型
+    assert.equal(resolveSessionModel(loadSessionModels().s1, ['glm-4.7', 'deepseek-v3'], 'deepseek-v3'), 'glm-4.7');
+    assert.equal(resolveSessionModel('retired-model', ['glm-4.7', 'deepseek-v3'], 'deepseek-v3'), 'deepseek-v3');
+  } finally {
+    if (prev) g.localStorage = prev;
+    else delete g.localStorage;
+  }
+});
+
+test('回归：权限卡插在触发它的工具块后面，不被后续工具顶到底部', () => {
+  const blocks = [
+    { id: 't1', name: '先写文件' },
+    { id: 't2', name: '待授权操作' },
+    { id: 't3', name: '后续查询' },
+  ];
+  const ordered = interleavePermissionAsks(blocks, [{ toolCallId: 't2', id: 'ask1' }]);
+  assert.deepEqual(ordered.map((x) => x.kind === 'block' ? x.block.name : `ASK:${x.asks.map((a) => a.id).join()}`), [
+    '先写文件', '待授权操作', 'ASK:ask1', '后续查询',
+  ]);
+  // 找不到对应工具块的卡仍要兜底显示，不能丢
+  const orphan = interleavePermissionAsks(blocks, [{ toolCallId: 'gone', id: 'ask2' }]);
+  assert.equal(orphan[orphan.length - 1].kind, 'asks');
 });
 
 console.log(`\n${pass} 通过`);

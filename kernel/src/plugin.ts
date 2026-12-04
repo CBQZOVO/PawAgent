@@ -19,6 +19,8 @@ export interface PluginContext {
 export interface PluginToolMeta {
   /** 无副作用、可与相邻只读调用并发执行（进入并发池） */
   readOnly?: boolean;
+  /** 按调用参数静态判定本次调用是否为无写入的只读子动作（如 docker pull、只读诊断 exec） */
+  isReadOnlyArgs?: (args: Record<string, unknown>) => boolean;
   /** 是否改变外部/工作区状态（成功执行后清空乒乓重复计数窗口）；支持按参数动态判定 */
   mutating?: boolean | ((args: Record<string, unknown>) => boolean);
   /** 大结果回填模型历史前自动三档裁剪 */
@@ -123,8 +125,10 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
     return out;
   }
 
-  isReadOnly(name: string): boolean {
-    return this.tools.get(name)?.meta?.readOnly === true;
+  isReadOnly(name: string, args: Record<string, unknown> = {}): boolean {
+    const meta = this.tools.get(name)?.meta;
+    if (!meta) return false;
+    return meta.readOnly === true || meta.isReadOnlyArgs?.(args) === true;
   }
 
   isMutating(name: string, args: Record<string, unknown>): boolean {
@@ -215,7 +219,7 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
         const res = await this.execute(name, args, toolCallId, execCtx);
         return res ?? { tool_call_id: toolCallId, content: `Unknown tool: ${name}`, isError: true };
       },
-      isReadOnly: (name) => this.isReadOnly(name),
+      isReadOnly: (name, args) => this.isReadOnly(name, args),
       isMutating: (name, args) => this.isMutating(name, args),
       isPrunable: (name) => this.isPrunable(name),
       formatHistoryResult: (name, content, roundReads) =>

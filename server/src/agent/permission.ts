@@ -1,10 +1,10 @@
-// 按会话工具权限鉴权与审批挂起管理：
-// 基于 @paw/kernel 的一阶谓词规则表（DEFAULT_PERMISSION_RULES）+ 全称谓词 Shell 只读验证器，
-// 支持 default / strict / plan 三种模式及权限配置冲突检查；run_command 保持三重会话放行护栏。
+// 按会话 + 工作区工具权限鉴权与审批挂起管理：
+// 基于 @paw/kernel 的一阶谓词规则表（DEFAULT_PERMISSION_RULES）+ 模式规则匹配 + 全称谓词 Shell 只读验证器，
+// 支持 default / strict / plan 三种模式、按工作区实时生效的细粒度规则（~/.paw/workspace-permissions.json）及冲突检查。
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { PermissionDecision, SessionPermission } from '@paw/shared';
+import type { PermissionDecision, SessionPermission, WorkspacePermission } from '@paw/shared';
 import {
   analyzeShellReadOnly,
   DEFAULT_PERMISSION_RULES,
@@ -12,7 +12,10 @@ import {
   evaluatePermissionPolicy,
   EXPLICIT_DENY_REASON,
   isSafeReadOnlyShellCommand,
+  matchesPermissionRules,
+  parsePermissionRule,
   PLAN_MODE_DENY_REASON,
+  recommendPermissionRule,
   verifyPolicyRuleTable,
   type PolicyVerdict,
   type ToolExecutionContext,
@@ -29,9 +32,14 @@ export {
   detectPermissionConflicts,
   EXPLICIT_DENY_REASON,
   isSafeReadOnlyShellCommand,
+  matchesPermissionRules,
+  parsePermissionRule,
   PLAN_MODE_DENY_REASON,
+  recommendPermissionRule,
   verifyPolicyRuleTable,
 };
+
+export const WORKSPACE_DENY_REASON = '该操作在当前工作区已被设为禁止';
 
 /** 内部控制类/纯展示工具不弹确认卡（subagent 内部工具执行会继承父会话 authorize） */
 const INTERNAL_SAFE_TOOLS = new Set(['todo_write', 'render_mermaid', 'ask_user', 'structured_output', 'subagent']);
@@ -40,8 +48,10 @@ export const APPROVAL_TIMEOUT_MS = 300_000;
 
 /** 全局许可只存工具名，且只作为新会话 allow 的默认值；不追溯已有会话 */
 const GLOBAL_PERMISSIONS_FILE = dataFile('permissions.json', LEGACY_DIRS);
-/** 高风险操作：无视会话白名单配置，始终弹确认卡逐次授权（显式拒绝仍生效）。
- *  包含 Git 推送/回滚，以及 Docker/K8s 内置插件的所有写操作。 */
+/** 工作区许可统一存 ~/.paw/workspace-permissions.json，按工作区绝对路径作 key，不污染项目仓库且对工作区内会话实时生效 */
+const WORKSPACE_PERMISSIONS_FILE = dataFile('workspace-permissions.json', LEGACY_DIRS);
+
+/** 默认高风险操作：未命中工作区显式 allow 规则且无法静态证明只读时，无视会话白名单逐次授权（显式拒绝仍生效）。 */
 const FORCE_ASK_TOOLS = new Set([
   'git_push', 'git_revert',
   'docker_container_manage', 'docker_image_manage', 'docker_network_manage',
@@ -49,10 +59,9 @@ const FORCE_ASK_TOOLS = new Set([
   'k8s_apply', 'k8s_delete', 'k8s_patch', 'k8s_exec', 'k8s_port_forward',
   'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
 ]);
-/** 这些工具无法静态判定副作用或属于高风险操作，服务端强过滤，不能进入全局白名单 */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
-/** 这些工具不能通过 allow_session 常驻放行，确认卡上只给单次允许/拒绝 */
-// call_api 的 method/path/connection 无法静态判定副作用，不能“本会话始终允许”
+/** 无法静态判定副作用的工具与 Git 推送/回滚不能进跨工作区全局白名单；按工作区放行请写入 workspace-permissions.json */
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api', 'git_push', 'git_revert']);
+/** 这些工具不能通过 allow_session 整工具常驻放行，确认卡上提供按工作区细粒度规则放行或单次允许 */
 const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
 
 export function sanitizeGlobalAllow(raw: unknown): string[] {
@@ -101,18 +110,181 @@ export function normalizePermission(raw?: SessionPermission): SessionPermission 
   return parseSessionPermission(raw) ?? defaultPermission();
 }
 
+export function normalizeWorkspacePermKey(workspace?: string | null): string | null {
+  const s = typeof workspace === 'string' ? workspace.trim() : '';
+  return s ? path.resolve(s) : null;
+}
+
+export function sanitizeWorkspaceRules(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const parsed = parsePermissionRule(item);
+    if (!parsed || out.includes(parsed.raw)) continue;
+    out.push(parsed.raw);
+  }
+  return out;
+}
+
+export function normalizeWorkspacePermission(raw?: unknown): WorkspacePermission {
+  if (!raw || typeof raw !== 'object') return { allow: [], deny: [] };
+  const r = raw as { allow?: unknown; deny?: unknown };
+  return {
+    allow: sanitizeWorkspaceRules(r.allow),
+    deny: sanitizeWorkspaceRules(r.deny),
+  };
+}
+
+let wsPermCache: { mtimeMs: number; size: number; map: Record<string, WorkspacePermission> } | null = null;
+
+export async function loadAllWorkspacePermissions(): Promise<Record<string, WorkspacePermission>> {
+  try {
+    const st = await stat(WORKSPACE_PERMISSIONS_FILE);
+    if (wsPermCache && wsPermCache.mtimeMs === st.mtimeMs && wsPermCache.size === st.size) {
+      return wsPermCache.map;
+    }
+    const raw = JSON.parse(await readFile(WORKSPACE_PERMISSIONS_FILE, 'utf-8')) as unknown;
+    const map: Record<string, WorkspacePermission> = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        const key = normalizeWorkspacePermKey(k);
+        if (!key) continue;
+        const norm = normalizeWorkspacePermission(v);
+        if (norm.allow.length || norm.deny.length) map[key] = norm;
+      }
+    }
+    wsPermCache = { mtimeMs: st.mtimeMs, size: st.size, map };
+    return map;
+  } catch {
+    wsPermCache = null;
+    return {};
+  }
+}
+
+export async function loadWorkspacePermission(workspace?: string | null): Promise<WorkspacePermission> {
+  const key = normalizeWorkspacePermKey(workspace);
+  if (!key) return { allow: [], deny: [] };
+  const map = await loadAllWorkspacePermissions();
+  const hit = map[key];
+  return hit ? { allow: [...hit.allow], deny: [...hit.deny] } : { allow: [], deny: [] };
+}
+
+let wsPermWriteChain: Promise<void> = Promise.resolve();
+let wsPermSeq = 0;
+
+async function mutateWorkspacePermissions<T>(
+  fn: (map: Record<string, WorkspacePermission>) => T,
+): Promise<T> {
+  let result!: T;
+  const run = async () => {
+    const current = { ...(await loadAllWorkspacePermissions()) };
+    result = fn(current);
+    const cleaned: Record<string, WorkspacePermission> = {};
+    for (const [k, v] of Object.entries(current)) {
+      const key = normalizeWorkspacePermKey(k);
+      if (!key) continue;
+      const norm = normalizeWorkspacePermission(v);
+      if (norm.allow.length || norm.deny.length) cleaned[key] = norm;
+    }
+    if (Object.keys(cleaned).length === 0) {
+      await unlink(WORKSPACE_PERMISSIONS_FILE).catch(() => {});
+      wsPermCache = null;
+      return;
+    }
+    await mkdir(path.dirname(WORKSPACE_PERMISSIONS_FILE), { recursive: true });
+    const tmp = `${WORKSPACE_PERMISSIONS_FILE}.${process.pid}.${++wsPermSeq}.tmp`;
+    await writeFile(tmp, JSON.stringify(cleaned, null, 2) + '\n', 'utf-8');
+    await rename(tmp, WORKSPACE_PERMISSIONS_FILE);
+    const st = await stat(WORKSPACE_PERMISSIONS_FILE).catch(() => null);
+    wsPermCache = st ? { mtimeMs: st.mtimeMs, size: st.size, map: cleaned } : null;
+  };
+  const next = wsPermWriteChain.then(run, run);
+  wsPermWriteChain = next.catch(() => {});
+  await next;
+  return result;
+}
+
+export async function saveWorkspacePermission(
+  workspace: string,
+  raw: { allow?: unknown; deny?: unknown },
+): Promise<WorkspacePermission> {
+  const key = normalizeWorkspacePermKey(workspace);
+  if (!key) throw new Error('工作区路径不能为空');
+  return mutateWorkspacePermissions((map) => {
+    const next = normalizeWorkspacePermission(raw);
+    if (next.allow.length || next.deny.length) map[key] = next;
+    else delete map[key];
+    return next;
+  });
+}
+
+export async function addWorkspacePermissionRule(
+  workspace: string,
+  kind: 'allow' | 'deny',
+  rawRule: string,
+): Promise<{ ok: boolean; rule?: string; permission: WorkspacePermission }> {
+  const key = normalizeWorkspacePermKey(workspace);
+  const parsed = parsePermissionRule(rawRule);
+  if (!key || !parsed) {
+    return { ok: false, permission: await loadWorkspacePermission(workspace) };
+  }
+  const permission = await mutateWorkspacePermissions((map) => {
+    const prev = map[key] ?? { allow: [], deny: [] };
+    const rule = parsed.raw;
+    const next: WorkspacePermission = kind === 'allow'
+      ? { allow: [...new Set([...prev.allow, rule])], deny: prev.deny.filter((r) => r !== rule) }
+      : { allow: prev.allow.filter((r) => r !== rule), deny: [...new Set([...prev.deny, rule])] };
+    if (next.allow.length || next.deny.length) map[key] = next;
+    else delete map[key];
+    return next;
+  });
+  return { ok: true, rule: parsed.raw, permission };
+}
+
 /**
  * 返回某次工具调用的完整权限裁决（含命中的规则 ID 与拒绝提示文案）。
- * 流程：收集当前工具的客观属性（是否内置安全、是否插件/MCP 只读、是否 GET 类 API、
- *       是否通过全称谓词检验的只读 Shell），交给 @paw/kernel 的声明式规则表统一裁决。
+ * 优先级（Fail-Closed）：
+ *   1. 工作区显式 deny（含 default 模式）
+ *   2. 非 plan 模式下且未命中会话 deny 时，工作区显式 allow 规则可直接放行（含高危工具及参数模式规则）
+ *   3. 未命中工作区放行的高风险写操作保持逐次确认（尊重会话显式 deny）
+ *   4. 其余走 @paw/kernel 声明式规则表（plan 只读护栏 > 会话规则 > 模式兜底）
  */
 export function evaluateToolPermissionVerdict(
   name: string,
   args: Record<string, unknown>,
   permission: SessionPermission,
+  workspacePermission?: WorkspacePermission,
 ): PolicyVerdict {
-  if (FORCE_ASK_TOOLS.has(name)) {
-    if (permission.deny.includes(name)) {
+  const wsAllow = workspacePermission?.allow ?? [];
+  const wsDeny = workspacePermission?.deny ?? [];
+  if (wsDeny.length > 0 && matchesPermissionRules(wsDeny, name, args, 'deny')) {
+    return {
+      effect: 'deny',
+      matchedRuleId: 'workspace-explicit-deny',
+      reason: WORKSPACE_DENY_REASON,
+    };
+  }
+
+  const isInternalSafe = INTERNAL_SAFE_TOOLS.has(name);
+  const isPluginReadOnly = pawPlugins.isReadOnly(name, args);
+  const isMcpReadOnly = isMcpToolReadOnly(name);
+  const isMutatingApi = name === 'call_api' ? pawPlugins.isMutating('call_api', args) : true;
+  const isReadOnlyShell = name === 'run_command'
+    && typeof args.cmd === 'string'
+    && isSafeReadOnlyShellCommand(args.cmd);
+
+  const inSessionDeny = matchesPermissionRules(permission.deny, name, args, 'deny');
+  if (permission.mode !== 'plan' && !inSessionDeny && wsAllow.length > 0
+    && matchesPermissionRules(wsAllow, name, args, 'allow')) {
+    return {
+      effect: 'allow',
+      matchedRuleId: 'workspace-rule-allow',
+    };
+  }
+
+  if (FORCE_ASK_TOOLS.has(name) && !isPluginReadOnly) {
+    if (inSessionDeny) {
       return {
         effect: 'deny',
         matchedRuleId: 'explicit-deny',
@@ -122,21 +294,18 @@ export function evaluateToolPermissionVerdict(
     return {
       effect: 'ask',
       matchedRuleId: 'forced-interactive-approval',
-      reason: '高风险操作必须逐次授权；会话权限配置不生效',
+      reason: '高风险操作默认需逐次授权；可按需加入当前工作区许可',
     };
   }
-  const isReadOnlyShell = name === 'run_command'
-    && typeof args.cmd === 'string'
-    && isSafeReadOnlyShellCommand(args.cmd);
 
   return evaluatePermissionPolicy({
     tool: name,
     args,
     permission,
-    isInternalSafe: INTERNAL_SAFE_TOOLS.has(name),
-    isPluginReadOnly: pawPlugins.isReadOnly(name),
-    isMcpReadOnly: isMcpToolReadOnly(name),
-    isMutatingApi: name === 'call_api' ? pawPlugins.isMutating('call_api', args) : true,
+    isInternalSafe,
+    isPluginReadOnly,
+    isMcpReadOnly,
+    isMutatingApi,
     isReadOnlyShell,
   });
 }
@@ -146,8 +315,9 @@ export function evaluateToolPermission(
   name: string,
   args: Record<string, unknown>,
   permission: SessionPermission,
+  workspacePermission?: WorkspacePermission,
 ): 'allow' | 'deny' | 'ask' {
-  return evaluateToolPermissionVerdict(name, args, permission).effect;
+  return evaluateToolPermissionVerdict(name, args, permission, workspacePermission).effect;
 }
 
 export function formatApprovalPrompt(name: string, args: Record<string, unknown>): { title: string; detail: string } {
@@ -215,6 +385,8 @@ interface PendingApproval {
   sessionId: string;
   turnId?: string;
   tool: string;
+  workspace?: string;
+  suggestedRule?: string;
   resolve: (decision: PermissionDecision, reason?: string) => void;
   timer: ReturnType<typeof setTimeout>;
   startedAt: number;
@@ -241,9 +413,13 @@ export function resolveApproval(
   if (!entry || entry.settled || entry.sessionId !== sessionId) {
     return { ok: false };
   }
-  // 双重护栏：run_command / git_push / git_revert 即使前端误传 allow_session 也降级为 allow_once
-  const effectiveDecision: PermissionDecision =
-    NO_SESSION_ALLOW_TOOLS.has(entry.tool) && decision === 'allow_session' ? 'allow_once' : decision;
+  // 双重护栏：不可整工具会话放行或缺少工作区上下文时自动降级为 allow_once
+  let effectiveDecision: PermissionDecision = decision;
+  if (NO_SESSION_ALLOW_TOOLS.has(entry.tool) && decision === 'allow_session') {
+    effectiveDecision = 'allow_once';
+  } else if (decision === 'allow_workspace' && (!entry.workspace || !entry.suggestedRule)) {
+    effectiveDecision = 'allow_once';
+  }
   entry.settled = true;
   clearTimeout(entry.timer);
   pendingApprovals.delete(id);
@@ -266,6 +442,7 @@ export function cancelPendingApprovals(sessionId?: string, reason = '已取消',
 export function createSessionAuthorizer(opts: {
   sessionId?: string;
   turnId?: string;
+  workspace?: string | null;
   permission?: SessionPermission;
   timeoutMs?: number;
   onWaitMs?: (ms: number, toolCallId: string) => void;
@@ -280,7 +457,9 @@ export function createSessionAuthorizer(opts: {
     toolCallId: string,
     ctx: ToolExecutionContext,
   ) => {
-    const verdict = evaluateToolPermissionVerdict(name, args, current);
+    const ws = normalizeWorkspacePermKey(opts.workspace ?? ctx.workspace);
+    const wsPerm = ws ? await loadWorkspacePermission(ws) : undefined;
+    const verdict = evaluateToolPermissionVerdict(name, args, current, wsPerm);
     if (verdict.effect === 'allow') return { decision: 'allow' as const };
     if (verdict.effect === 'deny') {
       return {
@@ -290,11 +469,13 @@ export function createSessionAuthorizer(opts: {
       };
     }
 
-    // 子代理或无人值守模式绝不弹确认卡，直接拒绝以防卡死或绕过 strict
+    // 子代理或无人值守模式绝不弹确认卡，直接拒绝以防卡死或绕过确认护栏
     if ((ctx.depth ?? 0) >= 1 || ctx.unattended) {
       return {
         decision: 'deny' as const,
-        reason: '当前会话已开启严格确认模式，子代理/后台任务不可自动执行写入操作',
+        reason: current.mode === 'strict'
+          ? '当前会话已开启严格确认模式，子代理/后台任务不可自动执行未授权的写入操作'
+          : '子代理/后台任务不可自动执行需人工确认的高风险操作（可先在工作区工具许可中显式放行）',
         rejectedByUser: true,
       };
     }
@@ -302,9 +483,12 @@ export function createSessionAuthorizer(opts: {
     const sid = opts.sessionId || ctx.sessionId || 'ephemeral';
     const approvalId = `${sid}:${opts.turnId || 'turn'}:${toolCallId}:${randomUUID().slice(0, 6)}`;
     const { title, detail } = formatApprovalPrompt(name, args);
+    const suggestedRule = ws ? recommendPermissionRule(name, args) : undefined;
     const options: PermissionDecision[] = NO_SESSION_ALLOW_TOOLS.has(name)
-      ? ['allow_once', 'deny', 'deny_session']
-      : ['allow_once', 'deny', 'allow_session', 'deny_session'];
+      ? (suggestedRule ? ['allow_once', 'allow_workspace', 'deny', 'deny_session'] : ['allow_once', 'deny', 'deny_session'])
+      : (suggestedRule
+          ? ['allow_once', 'allow_session', 'allow_workspace', 'deny', 'deny_session']
+          : ['allow_once', 'deny', 'allow_session', 'deny_session']);
 
     ctx.emit({
       type: 'permission_ask',
@@ -314,6 +498,8 @@ export function createSessionAuthorizer(opts: {
       title,
       detail,
       options,
+      ...(ws ? { workspace: ws } : {}),
+      ...(suggestedRule ? { suggestedRule } : {}),
     });
 
     const startedAt = Date.now();
@@ -346,6 +532,8 @@ export function createSessionAuthorizer(opts: {
         sessionId: sid,
         turnId: opts.turnId,
         tool: name,
+        workspace: ws ?? undefined,
+        suggestedRule,
         resolve: finish,
         timer,
         startedAt,
@@ -357,6 +545,13 @@ export function createSessionAuthorizer(opts: {
         ctx.signal?.addEventListener('abort', onAbort, { once: true });
       }
     });
+
+    if (decision === 'allow_workspace') {
+      if (ws && suggestedRule) {
+        await addWorkspacePermissionRule(ws, 'allow', suggestedRule);
+      }
+      return { decision: 'allow' as const };
+    }
 
     if (decision === 'allow_session' && name !== 'run_command') {
       const next: SessionPermission = {

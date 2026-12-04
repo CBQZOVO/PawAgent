@@ -315,6 +315,8 @@ const isReadOnlySegmentPredicate: Predicate<readonly string[]> = pred('isReadOnl
     return false;
   }
   if (SIMPLE_READONLY_BINS.has(bin)) return true;
+  // 子 Shell 进程内的目录切换无磁盘写入副作用，允许与后续只读/白名单命令串联（如 `cd server && pnpm test`）
+  if (bin === 'cd') return args.length <= 1;
 
   if (bin === 'rg') {
     // ripgrep 的 --pre 参数会执行外部预处理程序，必须拦截
@@ -373,6 +375,193 @@ export function isSafeReadOnlyShellCommand(cmd: string): boolean {
 }
 
 // ============================================================================
+// 第一部分补充：工具权限模式规则解析、通配匹配与细粒度规则推荐
+// ============================================================================
+// 支持两种向后兼容的字符串规则：
+//   1. 裸工具名：`write_file`、`git_push`、`docker_container_manage`
+//   2. 参数模式：`run_command(pnpm *)`、`docker_container_manage(exec:psql *)`、`call_api(crm:POST *)`
+// 其中 `run_command(spec)` 的放行严格复用上面的 `tokenizeShellSegments` + 全称量词：
+// 要求无重定向/子 Shell/命令替换，且管道/逻辑连接的每一段要么静态只读、要么命中 allow 模式，杜绝 `pnpm test && rm -rf` 绕过。
+
+export interface ParsedPermissionRule {
+  raw: string;
+  tool: string;
+  spec?: string;
+}
+
+const TOOL_RULE_NAME_RE = /^[A-Za-z0-9_.:-]+$/;
+const SCOPED_RULE_RE = /^([A-Za-z0-9_.:-]+)\((.+)\)$/;
+
+export function parsePermissionRule(raw: string): ParsedPermissionRule | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || /[\0\r\n]/.test(s)) return null;
+  if (TOOL_RULE_NAME_RE.test(s)) return { raw: s, tool: s };
+  const m = SCOPED_RULE_RE.exec(s);
+  if (!m) return null;
+  const tool = m[1];
+  const spec = m[2].trim();
+  if (!spec || spec.includes(')')) return null;
+  return { raw: `${tool}(${spec})`, tool, spec };
+}
+
+/**
+ * 边界感知通配匹配：
+ * - `*` 匹配全部；
+ * - 末尾 ` *`（空格加星号）既匹配零参数本身（如 `pnpm *` 命中 `pnpm`），又要求有后续字符时必须以空白分隔（防 `pnpm *` 误中 `pnpm_evil`）；
+ * - 其余位置的 `*` 匹配任意字符序列。
+ */
+export function matchRuleGlob(spec: string, value: string): boolean {
+  const s = spec.trim();
+  const v = value.trim();
+  if (s === '*') return true;
+  const TAIL_TOKEN = '\0SPACE_STAR\0';
+  const marked = s.endsWith(' *') ? `${s.slice(0, -2)}${TAIL_TOKEN}` : s;
+  const escaped = marked
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '.*')
+    .replace(TAIL_TOKEN, () => '(?:\\s.*|$)');
+  return new RegExp(`^${escaped}$`).test(v);
+}
+
+/** 提取非 Shell 工具调用的可匹配特征串（同时保留带前缀标准名与简写，方便手写与按钮生成共用） */
+export function getToolPermissionSubjects(tool: string, args: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  if (typeof args.action === 'string' && args.action.trim()) {
+    const act = args.action.trim();
+    out.push(`action:${act}`, act);
+  }
+  if (typeof args.command === 'string' && args.command.trim()) {
+    const extra = Array.isArray(args.args)
+      ? args.args.filter((v): v is string => typeof v === 'string' && !/[\0\r\n]/.test(v))
+      : [];
+    const full = [args.command.trim(), ...extra].join(' ').trim();
+    out.push(`exec:${full}`, full);
+  }
+  if (tool === 'call_api') {
+    const conn = typeof args.connection === 'string' ? args.connection.trim() : '';
+    const method = (typeof args.method === 'string' && args.method.trim() ? args.method.trim() : 'GET').toUpperCase();
+    const apiPath = typeof args.path === 'string' ? args.path.trim() : '';
+    const methodPath = apiPath ? `${method} ${apiPath}` : method;
+    if (conn) out.push(`${conn}:${methodPath}`, `${conn}:${method}`);
+    out.push(methodPath);
+  }
+  if (typeof args.path === 'string' && args.path.trim()) {
+    const p = args.path.trim();
+    out.push(`path:${p}`, p);
+  }
+  if (tool === 'git_push') {
+    const remote = typeof args.remote === 'string' && args.remote.trim() ? args.remote.trim() : 'origin';
+    const branch = typeof args.branch === 'string' ? args.branch.trim() : '';
+    out.push(branch ? `${remote} ${branch}` : remote, `remote:${remote}`);
+  }
+  return out;
+}
+
+/** 判断某次工具调用是否命中一组权限规则（allow 采用全称分段校验，deny 采用存在性保守拦截） */
+export function matchesPermissionRules(
+  rules: readonly string[],
+  tool: string,
+  args: Record<string, unknown>,
+  mode: 'allow' | 'deny',
+): boolean {
+  const matched: ParsedPermissionRule[] = [];
+  for (const r of rules) {
+    const parsed = parsePermissionRule(r);
+    if (parsed && parsed.tool === tool) matched.push(parsed);
+  }
+  if (!matched.length) return false;
+  if (matched.some((r) => !r.spec || r.spec === '*')) return true;
+
+  const specs = matched.map((r) => r.spec!);
+  if (tool === 'run_command') {
+    const cmd = typeof args.cmd === 'string' ? args.cmd.trim() : '';
+    if (!cmd) return false;
+    const tok = tokenizeShellSegments(cmd);
+    if (mode === 'deny') {
+      if (specs.some((s) => matchRuleGlob(s, cmd))) return true;
+      return tok.ok && tok.segments.some((seg) => specs.some((s) => matchRuleGlob(s, seg.join(' '))));
+    }
+    if (!tok.ok) return false;
+    return tok.segments.every(
+      (seg) => isReadOnlySegmentPredicate.test(seg) || specs.some((s) => matchRuleGlob(s, seg.join(' '))),
+    );
+  }
+
+  const subjects = getToolPermissionSubjects(tool, args);
+  return specs.some((s) => subjects.some((sub) => matchRuleGlob(s, sub)));
+}
+
+const EXACT_ONLY_BINS = new Set([
+  'sh', 'bash', 'zsh', 'ash', 'dash', 'sudo', 'su', 'eval', 'exec',
+  'rm', 'rmdir', 'mv', 'chmod', 'chown', 'kill', 'pkill', 'killall', 'dd',
+]);
+const SUBCOMMAND_SCOPED_BINS = new Set([
+  'git', 'docker', 'kubectl', 'helm', 'systemctl', 'brew', 'apt', 'apt-get',
+  'node', 'python', 'python3', 'deno', 'bun', 'tsx',
+]);
+/** 内联代码执行或任意容器命令转发参数：绝不能自动推荐成 `python3 -c *` / `docker exec *` 通配规则 */
+const UNSAFE_WILDCARD_SUBARGS = new Set([
+  '-c', '-e', '--eval', '-p', '--print', '--import', '--require', '-r',
+  'exec', 'run', 'eval',
+]);
+
+/** 为审批卡生成一键「本工作区允许」的细粒度推荐规则；含重定向/子 Shell 等不适合通配的场景返回 undefined */
+export function recommendPermissionRule(tool: string, args: Record<string, unknown>): string | undefined {
+  if (!TOOL_RULE_NAME_RE.test(tool)) return undefined;
+  if (tool === 'run_command') {
+    const cmd = typeof args.cmd === 'string' ? args.cmd.trim() : '';
+    const tok = tokenizeShellSegments(cmd);
+    if (!tok.ok) return undefined;
+    const mutSegs = tok.segments.filter((seg) => !isReadOnlySegmentPredicate.test(seg));
+    const targetSegs = mutSegs.length > 0 ? mutSegs : tok.segments;
+    const bin = targetSegs[0]?.[0];
+    if (!bin || /^[A-Za-z_][A-Za-z0-9_]*=/.test(bin) || /[*()]/.test(bin)) return undefined;
+    if (!targetSegs.every((seg) => seg[0] === bin)) return undefined;
+    if (EXACT_ONLY_BINS.has(bin)) {
+      if (targetSegs.length !== 1) return undefined;
+      const exact = targetSegs[0].join(' ');
+      return exact.length <= 60 && !/[*()]/.test(exact) ? `run_command(${exact})` : undefined;
+    }
+    if (SUBCOMMAND_SCOPED_BINS.has(bin)) {
+      const sub = targetSegs[0][1];
+      if (!sub) return `run_command(${bin} *)`;
+      if (UNSAFE_WILDCARD_SUBARGS.has(sub) || sub.startsWith('-c') || sub.startsWith('-e')) return undefined;
+      if (/[*()]/.test(sub) || !targetSegs.every((seg) => seg[1] === sub)) return undefined;
+      return `run_command(${bin} ${sub} *)`;
+    }
+    return `run_command(${bin} *)`;
+  }
+
+  const isDockerExec = (tool === 'docker_container_manage' || tool === 'docker_compose_manage') && args.action === 'exec';
+  if (isDockerExec || tool === 'k8s_exec') {
+    const command = typeof args.command === 'string' ? args.command.trim() : '';
+    const prefix = tool === 'k8s_exec' ? '' : 'exec:';
+    if (!command || /[\0\r\n*()]/.test(command)) return undefined;
+    const bin = command.split('/').pop() || command;
+    if (EXACT_ONLY_BINS.has(bin)) {
+      const extra = Array.isArray(args.args) ? args.args.filter((v): v is string => typeof v === 'string') : [];
+      const exact = [command, ...extra].join(' ').trim();
+      return exact.length <= 60 && !/[\0\r\n*()]/.test(exact) ? `${tool}(${prefix}${exact})` : undefined;
+    }
+    return `${tool}(${prefix}${command} *)`;
+  }
+
+  if (typeof args.action === 'string' && args.action.trim()) {
+    const act = args.action.trim();
+    return /[\0\r\n*()]/.test(act) ? undefined : `${tool}(action:${act})`;
+  }
+
+  if (tool === 'call_api') {
+    const conn = typeof args.connection === 'string' ? args.connection.trim() : '';
+    const method = (typeof args.method === 'string' && args.method.trim() ? args.method.trim() : 'GET').toUpperCase();
+    return conn && !/[\0\r\n*()]/.test(conn) ? `call_api(${conn}:${method} *)` : undefined;
+  }
+
+  return tool;
+}
+
+// ============================================================================
 // 第二部分：声明式权限规则表与形式化真值表冲突检验
 // ============================================================================
 
@@ -411,8 +600,17 @@ export interface PolicyVerdict {
 const pModeDefault = pred<PolicyEvalInput>('mode=default', (x) => x.permission.mode === 'default');
 const pModeStrict = pred<PolicyEvalInput>('mode=strict', (x) => x.permission.mode === 'strict');
 const pModePlan = pred<PolicyEvalInput>('mode=plan', (x) => x.permission.mode === 'plan');
-const pInDeny = pred<PolicyEvalInput>('tool∈deny', (x) => x.permission.deny.includes(x.tool));
-const pInAllow = pred<PolicyEvalInput>('tool∈allow', (x) => x.permission.allow.includes(x.tool));
+const pInDeny = pred<PolicyEvalInput>('tool∈deny', (x) => matchesPermissionRules(x.permission.deny, x.tool, x.args, 'deny'));
+const pInAllow = pred<PolicyEvalInput>('tool∈allow', (x) => matchesPermissionRules(x.permission.allow, x.tool, x.args, 'allow'));
+const pScopedShellAllow = pred<PolicyEvalInput>(
+  'scopedShell∈allow',
+  (x) => x.tool === 'run_command' && matchesPermissionRules(
+    x.permission.allow.filter((r) => r.trim() !== 'run_command' && r.trim() !== 'run_command(*)'),
+    x.tool,
+    x.args,
+    'allow',
+  ),
+);
 const pNotRunCommand = pred<PolicyEvalInput>('tool≠run_command', (x) => x.tool !== 'run_command');
 const pIsRunCommand = pred<PolicyEvalInput>('tool=run_command', (x) => x.tool === 'run_command');
 const pIsCallApi = pred<PolicyEvalInput>('tool=call_api', (x) => x.tool === 'call_api');
@@ -484,9 +682,9 @@ export const DEFAULT_PERMISSION_RULES: readonly PolicyRule[] = [
   },
   {
     id: 'strict-session-allow',
-    description: '严格模式下命中会话 allow 白名单的非 run_command 工具放行',
+    description: '严格模式下命中会话 allow 白名单的非裸 run_command 工具（或带模式的 run_command 规则）放行',
     priority: 50,
-    when: and(pModeStrict, pNotRunCommand, pInAllow),
+    when: and(pModeStrict, or(and(pNotRunCommand, pInAllow), and(pForegroundShell, pScopedShellAllow))),
     effect: 'allow',
   },
   {

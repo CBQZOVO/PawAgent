@@ -45,10 +45,15 @@ export interface ToolResult {
   rejectedByUser?: boolean;
 }
 
-export type PermissionDecision = 'allow_once' | 'deny' | 'allow_session' | 'deny_session';
+export type PermissionDecision = 'allow_once' | 'deny' | 'allow_session' | 'deny_session' | 'allow_workspace';
 
 export interface SessionPermission {
   mode: 'default' | 'strict' | 'plan';
+  allow: string[];
+  deny: string[];
+}
+
+export interface WorkspacePermission {
   allow: string[];
   deny: string[];
 }
@@ -110,6 +115,8 @@ export type AgentEvent =
       title: string;
       detail: string;
       options: PermissionDecision[];
+      workspace?: string;
+      suggestedRule?: string;
     }
   | { type: 'permission_updated'; permission: SessionPermission }
   | { type: 'permission_resolved'; id: string; status: 'timeout' | 'cancelled' }
@@ -251,6 +258,7 @@ export interface ToolExecutionContext {
   allowedTools?: string[];
   sessionId?: string;
   turnId?: string;
+  workspace?: string | null;
   unattended?: boolean;
   emit: (ev: AgentEvent) => void;
   parentMessages?: ChatMessage[];
@@ -267,7 +275,7 @@ export interface ToolRuntime {
     toolCallId: string,
     ctx: ToolExecutionContext,
   ): Promise<{ decision: 'allow' | 'deny'; reason?: string; rejectedByUser?: boolean }>;
-  isReadOnly?(name: string): boolean;
+  isReadOnly?(name: string, args?: Record<string, unknown>): boolean;
   isMutating?(name: string, args: Record<string, unknown>): boolean;
   isPrunable?(name: string): boolean;
   getResourceAccess?(name: string, args: Record<string, unknown>): {

@@ -179,3 +179,31 @@ export function mergeSessions(server: Session[], local: Session[], createdThisMo
   }
   return out;
 }
+
+/** 权限卡插回触发它的工具块后面；找不到工具块的旧数据兜底到末尾，不能丢。 */
+export type InterleavedAsk<B, A> = { kind: 'block'; block: B } | { kind: 'asks'; asks: A[] };
+
+export function interleavePermissionAsks<B extends { id: string }, A extends { toolCallId: string }>(
+  blocks: B[],
+  asks: A[],
+): InterleavedAsk<B, A>[] {
+  const byTool = new Map<string, A[]>();
+  for (const ask of asks) {
+    if (!ask.toolCallId) continue;
+    const cur = byTool.get(ask.toolCallId) ?? [];
+    cur.push(ask);
+    byTool.set(ask.toolCallId, cur);
+  }
+  const out: InterleavedAsk<B, A>[] = [];
+  for (const block of blocks) {
+    out.push({ kind: 'block', block });
+    const hit = byTool.get(block.id);
+    if (hit?.length) {
+      out.push({ kind: 'asks', asks: hit });
+      byTool.delete(block.id);
+    }
+  }
+  const orphans = [...byTool.values()].flat();
+  if (orphans.length) out.push({ kind: 'asks', asks: orphans });
+  return out;
+}

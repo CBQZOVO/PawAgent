@@ -138,13 +138,11 @@
 
 `run_command` 已有三重护栏：`evaluateToolPermission` 跳过 allow 命中、审批卡不给 `allow_session` 按钮、`resolveApproval` 二次降级（`permission.ts:28, 112-114, 169-171`）——本轮全部保留。
 
-### 4.2 全局「始终允许」（只对新会话生效）
+### 4.2 工作区细粒度许可（实时生效）与全局新会话默认许可
 
-- 新增 `GET /api/permissions/global`、`PUT /api/permissions/global`，body `{ allow: string[] }`，存于 `~/.paw/permissions.json`（沿用 `server/src/paths.ts:18-22` 的 `DATA_DIR`），只存工具名，无密钥，不设特殊权限位。**服务端强校验并过滤 `run_command` 与 `call_api`**，不依赖前端隐藏按钮作为唯一防线。
-- 审批卡新增按钮「所有新会话允许」（`run_command` 与 `call_api` **不显示**，理由同 §3.2 的不可静态判定），点击走 `ConfirmDialog` 二次确认后写入全局列表，同时加入当前会话的 `allow`。
-- 前端在启动及 Settings 修改时缓存全局 `allow` 列表，`createSession`（`web/src/hooks/useSessions.ts:162-181`）保持同步签名，新建会话时把缓存的全局列表合并进初始 `permission.allow`；**已有会话不追溯生效**，避免静默扩权。
-- Settings 增加「全局工具许可」只读列表 + 移除按钮；移除只影响之后新建的会话。
-- **不新增 `PermissionDecision`、不改 `evaluateToolPermission`**：全局列表只是新会话 `allow` 的默认值来源，这是本方案保持简单的关键。
+- **工作区级许可（主推荐）**：新增 `GET /api/permissions/workspace`、`PUT /api/permissions/workspace`，统一存于 `~/.paw/workspace-permissions.json`（按工作区绝对路径作 key，不污染项目目录，按 `mtime` 内存缓存）。支持裸工具名与 `工具名(参数模式)` 细粒度规则（如 `run_command(pnpm *)`、`docker_container_manage(exec:psql *)`、`docker_compose_manage(action:up)`、`call_api(conn:POST *)`、`git_push`），对该工作区下**已有会话与新会话实时生效**。优先级保持 Fail-Closed：`工作区/会话 deny` > `plan 只读模式拦截` > `内置/插件静态只读（含镜像 pull、port-forward、Pod→本地 cp、只读诊断 exec）` > `工作区显式 allow` > `高危默认逐次确认 / 模式兜底`。
+- **审批卡一键记住工作区规则**：服务端按本次工具调用自动推导细粒度安全规则 `suggestedRule`（`run_command` 复用 `tokenizeShellSegments` 分段词法校验，拒绝将重定向/命令替换推荐为通配），审批卡展示「本工作区允许 `<规则>`」，点击后通过 `allow_workspace` 原子写入并放行。
+- **全局新会话默认许可**：`GET /api/permissions/global`、`PUT /api/permissions/global` 存于 `~/.paw/permissions.json`，仅作为新建会话 `permission.allow` 的默认值来源（已有会话不追溯）；**服务端过滤 `run_command`、`call_api` 与 Git 推送/回滚**，高风险或参数相关的规则统一归口到工作区级许可管理。
 
 ### 4.3 MCP 只读声明与超时状态
 

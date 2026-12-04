@@ -238,6 +238,10 @@ assert.equal(rtRes.isError, false);
     evaluatePermissionPolicy,
     verifyPolicyRuleTable,
     DEFAULT_PERMISSION_RULES,
+    parsePermissionRule,
+    matchRuleGlob,
+    matchesPermissionRules,
+    recommendPermissionRule,
     topologicalLayers,
     scheduleToolBatches,
     bfsReachableClosure,
@@ -366,6 +370,46 @@ assert.equal(rtRes.isError, false);
     isMutatingApi: false,
     isReadOnlyShell: false,
   }).effect, 'allow');
+
+  // 5e. 模式规则语法、边界安全通配与分段 Shell 全称匹配
+  assert.deepEqual(parsePermissionRule(' write_file '), { raw: 'write_file', tool: 'write_file' });
+  assert.deepEqual(parsePermissionRule('run_command( pnpm * )'), { raw: 'run_command(pnpm *)', tool: 'run_command', spec: 'pnpm *' });
+  assert.equal(parsePermissionRule('run_command()'), null);
+  assert.equal(matchRuleGlob('pnpm *', 'pnpm'), true);
+  assert.equal(matchRuleGlob('pnpm *', 'pnpm --filter @paw/server test'), true);
+  assert.equal(matchRuleGlob('pnpm *', 'pnpm_evil'), false, '空格星号不得误匹配同前缀其它程序');
+  assert.equal(
+    matchesPermissionRules(['run_command(pnpm *)'], 'run_command', { cmd: 'git status && pnpm test' }, 'allow'),
+    true,
+    '只读段 + 命中模式段应整体放行',
+  );
+  assert.equal(
+    matchesPermissionRules(['run_command(pnpm *)'], 'run_command', { cmd: 'pnpm test && rm -rf dist' }, 'allow'),
+    false,
+    '串联未授权写命令段必须拦截',
+  );
+  assert.equal(
+    matchesPermissionRules(['run_command(pnpm *)'], 'run_command', { cmd: 'pnpm test > /tmp/out' }, 'allow'),
+    false,
+    '带重定向的命令不得被普通前缀规则自动放行',
+  );
+  assert.equal(
+    matchesPermissionRules(['run_command(pnpm *)'], 'run_command', { cmd: 'cd server && pnpm test' }, 'allow'),
+    true,
+    '回归：cd 切换子目录后串联白名单命令应放行',
+  );
+  assert.equal(recommendPermissionRule('run_command', { cmd: 'cd web && pnpm --filter @paw/web test' }), 'run_command(pnpm *)');
+  assert.equal(recommendPermissionRule('run_command', { cmd: 'python3 -c "import os"' }), undefined, '回归：内联代码执行参数不得推荐为通配规则');
+  assert.equal(recommendPermissionRule('run_command', { cmd: 'node -e "process.exit(0)"' }), undefined);
+  assert.equal(recommendPermissionRule('run_command', { cmd: 'docker exec db sh -c "ls"' }), undefined);
+  assert.equal(recommendPermissionRule('run_command', { cmd: 'pnpm --filter @paw/web test' }), 'run_command(pnpm *)');
+  assert.equal(recommendPermissionRule('run_command', { cmd: 'git commit -m "feat"' }), 'run_command(git commit *)');
+  assert.equal(
+    recommendPermissionRule('docker_container_manage', { action: 'exec', target: 'pg', command: 'psql', args: ['-c', 'SELECT 1'] }),
+    'docker_container_manage(exec:psql *)',
+  );
+  assert.equal(recommendPermissionRule('docker_container_manage', { action: 'restart', target: 'api' }), 'docker_container_manage(action:restart)');
+  assert.equal(recommendPermissionRule('call_api', { connection: 'crm-dev', method: 'post', path: '/v1/orders' }), 'call_api(crm-dev:POST *)');
 
   // 6. runSubagent：最终结论仅取最后一轮正文，不被中间探查旁白挤占 500 字摘要
   const { runSubagent } = await import('../src/subagent.js');

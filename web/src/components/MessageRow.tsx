@@ -4,6 +4,7 @@ import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
 import { extractSkillRefs } from '../lib/skill-refs';
+import { interleavePermissionAsks } from '../lib/session-sync';
 import { attachmentKey } from '../lib/attachments';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
@@ -297,6 +298,17 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
     }
     items.push({ block: b });
   }
+  // 权限卡按 toolCallId 插回触发它的工具块后面：否则同一轮后续正文/工具会把卡顶到整轮末尾。
+  // 找不到对应工具块的旧数据统一兜底到末尾，不能丢。
+  const permissionList = permissionAsks ?? [];
+  const canRenderAsks = !!onDecidePermission && permissionList.length > 0;
+  const renderAsks = (list: PermissionAskItem[], key: string) => (
+    <div className="perm-list" key={key}>
+      {list.map((a) => (
+        <PermissionCard key={`${a.id}-${a.failedAt || 0}`} ask={a} onDecide={onDecidePermission!} onAllowGlobal={onAllowGlobal} />
+      ))}
+    </div>
+  );
   return (
     <div className="row assistant-row" data-message-id={m.id}>
       {/* 新消息用 content 里的 reasoning 块按顺序穿插渲染；只有存量消息才回退到 m.reasoning */}
@@ -310,7 +322,9 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
           </button>
           {turnOpen && (
             <div className="turn-fold-body">
-              {head.map((b, i) => {
+              {interleavePermissionAsks(head.map((b, i) => ({ id: 'id' in b && typeof b.id === 'string' ? b.id : '', b, i })), permissionList).map((entry, idx) => {
+                if (entry.kind === 'asks') return canRenderAsks ? renderAsks(entry.asks, `hperm-${idx}`) : null;
+                const { b, i } = entry.block;
                 if (b.type === 'ask') {
                   return <AskCard key={`hask-${i}`} questions={b.questions} answer={b.answer}
                     onSubmit={onAnswerAsk ?? (() => {})} />;
@@ -332,7 +346,9 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
           )}
         </div>
       )}
-      {items.map((it, i) => {
+      {interleavePermissionAsks(items.map((it, i) => ({ id: 'id' in it.block && typeof it.block.id === 'string' ? it.block.id : '', it, i })), permissionList).map((entry, idx) => {
+        if (entry.kind === 'asks') return canRenderAsks ? renderAsks(entry.asks, `perm-${idx}`) : null;
+        const { it, i } = entry.block;
         if (it.fold) {
           const key = it.fold[0].id;
           const open = openFolds.has(key);
@@ -383,13 +399,6 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
           </div>
         );
       })}
-      {permissionAsks && permissionAsks.length > 0 && onDecidePermission && (
-        <div className="perm-list">
-          {permissionAsks.map((ask) => (
-            <PermissionCard key={`${ask.id}-${ask.failedAt || 0}`} ask={ask} onDecide={onDecidePermission} onAllowGlobal={onAllowGlobal} />
-          ))}
-        </div>
-      )}
       {!streaming && blocks.length > 0 && (
         <DeliverableCards
           m={m}

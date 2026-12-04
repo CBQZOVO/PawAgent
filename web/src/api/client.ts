@@ -1,5 +1,5 @@
 // SSE 客户端：POST /api/chat → 逐条 yield AgentEvent（类型来自 shared，前后端同一份契约）
-import { normalizeMessage, type AgentEvent, type Attachment, type ChatMessage, type ContextReading, type HandoffContext, type PermissionDecision, type Session, type SessionPermission, type SessionSearchResult, type SessionSummary, type SessionUsage, type TaskRun, type TurnTrace, type ViewMessage } from '@paw/shared';
+import { normalizeMessage, type AgentEvent, type Attachment, type ChatMessage, type ContextReading, type HandoffContext, type PermissionDecision, type Session, type SessionPermission, type SessionSearchResult, type SessionSummary, type SessionUsage, type TaskRun, type TurnTrace, type ViewMessage, type WorkspacePermission } from '@paw/shared';
 
 export interface StreamChatOptions {
   model?: string;
@@ -234,7 +234,7 @@ export async function approvePermissionApi(
   return r.json() as Promise<{ ok: boolean; decision?: PermissionDecision }>;
 }
 
-/** 全局工具许可：只影响之后新建的会话，服务端强过滤 run_command / call_api */
+/** 全局工具许可：只影响之后新建的会话，服务端强过滤高风险工具 */
 export async function getGlobalPermissions(): Promise<{ allow: string[] }> {
   const r = await fetch('/api/permissions/global');
   const d = await r.json() as { allow?: string[] };
@@ -249,6 +249,65 @@ export async function putGlobalPermissions(allow: string[]): Promise<{ ok: boole
   });
   const d = await r.json() as { ok?: boolean; allow?: string[] };
   return { ok: !!d.ok, allow: Array.isArray(d.allow) ? d.allow : [] };
+}
+
+export const WORKSPACE_PERMISSIONS_CHANGED = 'paw:workspace-permissions-changed';
+
+export async function getWorkspacePermissions(workspace?: string | null): Promise<{
+  workspace: string | null;
+  permission: WorkspacePermission;
+  workspaces: Record<string, WorkspacePermission>;
+}> {
+  const qs = workspace !== undefined ? `?workspace=${encodeURIComponent(workspace || '')}` : '';
+  const r = await fetch(`/api/permissions/workspace${qs}`);
+  const d = await r.json() as {
+    workspace?: string | null;
+    permission?: WorkspacePermission;
+    workspaces?: Record<string, WorkspacePermission>;
+  };
+  return {
+    workspace: typeof d.workspace === 'string' && d.workspace ? d.workspace : null,
+    permission: {
+      allow: Array.isArray(d.permission?.allow) ? d.permission!.allow : [],
+      deny: Array.isArray(d.permission?.deny) ? d.permission!.deny : [],
+    },
+    workspaces: d.workspaces && typeof d.workspaces === 'object' && d.workspaces ? d.workspaces : {},
+  };
+}
+
+export async function putWorkspacePermissions(
+  workspace: string,
+  permission: WorkspacePermission,
+): Promise<{
+  ok: boolean;
+  workspace?: string;
+  permission: WorkspacePermission;
+  workspaces: Record<string, WorkspacePermission>;
+}> {
+  const r = await fetch('/api/permissions/workspace', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspace, allow: permission.allow, deny: permission.deny }),
+  });
+  const d = await r.json() as {
+    ok?: boolean;
+    workspace?: string;
+    permission?: WorkspacePermission;
+    workspaces?: Record<string, WorkspacePermission>;
+  };
+  const out = {
+    ok: !!d.ok,
+    workspace: d.workspace,
+    permission: {
+      allow: Array.isArray(d.permission?.allow) ? d.permission!.allow : [],
+      deny: Array.isArray(d.permission?.deny) ? d.permission!.deny : [],
+    },
+    workspaces: d.workspaces && typeof d.workspaces === 'object' && d.workspaces ? d.workspaces : {},
+  };
+  if (out.ok && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(WORKSPACE_PERMISSIONS_CHANGED, { detail: { workspace: out.workspace } }));
+  }
+  return out;
 }
 
 /** 专用权限更新接口（只改 meta.permission，不碰 messages） */

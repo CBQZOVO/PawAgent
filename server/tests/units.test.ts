@@ -591,6 +591,17 @@ await atest('全局许可：过滤 run_command / call_api 与空值', async () =
   );
 });
 
+await atest('全局许可：手动添加普通工具能落盘，Git 推送仍被服务端过滤', async () => {
+  const { saveGlobalAllow, loadGlobalAllow } = await import('../src/agent/permission.js');
+  const prev = await loadGlobalAllow();
+  try {
+    assert.deepEqual(await saveGlobalAllow(['write_file', 'docker_container_manage', 'git_push']), ['write_file', 'docker_container_manage']);
+    assert.deepEqual(await loadGlobalAllow(), ['write_file', 'docker_container_manage']);
+  } finally {
+    await saveGlobalAllow(prev);
+  }
+});
+
 await atest('usage：只聚合带 usage 的 turn_traces，并累计总量', async () => {
   const { getSessionUsage, upsertTurnTrace } = await import('../src/db.js');
   const sid = 'paw-test-usage-session';
@@ -731,6 +742,126 @@ await atest('git_push/git_revert 无视会话白名单配置，强制逐次授�
     assert.equal(denied.effect, 'deny', `${name} in deny list must be denied`);
   }
   assert.deepEqual(sanitizeGlobalAllow(['read_file', 'git_push', 'git_revert', 'run_command']), ['read_file']);
+});
+
+await atest('回归：docker/k8s 低风险动作被整类当成高风险', async () => {
+  const { evaluateToolPermissionVerdict, sanitizeGlobalAllow } = await import('../src/agent/permission.js');
+  const modes = [
+    { mode: 'default' as const, allow: [], deny: [] },
+    { mode: 'strict' as const, allow: [], deny: [] },
+    { mode: 'plan' as const, allow: [], deny: [] },
+  ];
+  for (const permission of modes) {
+    assert.equal(evaluateToolPermissionVerdict('docker_image_manage', { action: 'pull' }, permission).effect, 'allow', `docker pull in ${permission.mode}`);
+    assert.equal(evaluateToolPermissionVerdict('k8s_port_forward', {}, permission).effect, 'allow', `port-forward in ${permission.mode}`);
+    assert.equal(evaluateToolPermissionVerdict('k8s_cp', { from: 'pod:/tmp/a', to: './a' }, permission).effect, 'allow', `pod→local cp in ${permission.mode}`);
+    // 排障常用的只读 exec：目录查看与 psql SELECT（截图里的场景）
+    assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'ls', args: ['-la', '/tmp'] }, permission).effect, 'allow', `docker exec ls in ${permission.mode}`);
+    assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'psql', args: ['-U', 'crmdev', '-d', 'crmdev', '-c', "select ordinal_position from information_schema.columns where table_name='t';"] }, permission).effect, 'allow', `docker exec psql SELECT in ${permission.mode}`);
+    assert.equal(evaluateToolPermissionVerdict('k8s_exec', { command: 'psql', args: ['-c', 'show search_path;'] }, permission).effect, 'allow', `k8s exec psql SHOW in ${permission.mode}`);
+  }
+  // 真写操作仍要逐次授权，即使会话已经把工具名加进 allow
+  assert.equal(evaluateToolPermissionVerdict('docker_image_manage', { action: 'prune' }, { mode: 'strict', allow: ['docker_image_manage'], deny: [] }).effect, 'ask');
+  assert.equal(evaluateToolPermissionVerdict('k8s_cp', { from: './a', to: 'pod:/tmp/a' }, { mode: 'strict', allow: ['k8s_cp'], deny: [] }).effect, 'ask');
+  // shell、任意脚本、写 SQL、非只读命令仍必须逐次授权
+  assert.equal(evaluateToolPermissionVerdict('k8s_exec', { command: 'sh', args: ['-c', 'rm -rf /'] }, { mode: 'default', allow: [], deny: [] }).effect, 'ask');
+  assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'psql', args: ['-c', 'delete from t'] }, { mode: 'strict', allow: ['docker_container_manage'], deny: [] }).effect, 'ask');
+  assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'mysql', args: ['-e', 'UPDATE t SET x=1'] }, { mode: 'strict', allow: ['docker_container_manage'], deny: [] }).effect, 'ask');
+  assert.equal(evaluateToolPermissionVerdict('k8s_exec', { command: 'python3', args: ['-c', 'pass'] }, { mode: 'default', allow: [], deny: [] }).effect, 'ask');
+  // 低风险 Docker/K8s 工具可以进入全局白名单，Git 推送/回滚仍禁止
+  assert.deepEqual(sanitizeGlobalAllow(['docker_image_manage', 'k8s_port_forward', 'git_push', 'run_command', 'write_file']), ['docker_image_manage', 'k8s_port_forward', 'write_file']);
+});
+
+await atest('工作区许可主路径：审批卡一键允许写入 workspace-permissions.json 并对同工作区所有会话实时生效', async () => {
+  const {
+    createSessionAuthorizer,
+    evaluateToolPermissionVerdict,
+    loadWorkspacePermission,
+    resolveApproval,
+    saveWorkspacePermission,
+    WORKSPACE_DENY_REASON,
+  } = await import('../src/agent/permission.js');
+  const wsPath = path.join(tmpdir(), `paw-ws-perm-${Date.now()}`);
+  try {
+    const emitted: import('@paw/shared').AgentEvent[] = [];
+    const authSession1 = createSessionAuthorizer({
+      sessionId: 'ws-perm-s1',
+      turnId: 't1',
+      workspace: wsPath,
+      permission: { mode: 'strict', allow: [], deny: [] },
+    });
+    const pending = authSession1(
+      'docker_container_manage',
+      { action: 'restart', target: 'crm-api' },
+      'tc-restart',
+      { depth: 0, emit: (ev) => emitted.push(ev) },
+    );
+    // 挂起等待审批，且卡片选项包含 allow_workspace 与细粒度推荐规则
+    await new Promise((r) => setTimeout(r, 10));
+    const askEv = emitted.find((e) => e.type === 'permission_ask');
+    assert.ok(askEv && askEv.type === 'permission_ask');
+    assert.ok(askEv.options.includes('allow_workspace'));
+    assert.equal(askEv.suggestedRule, 'docker_container_manage(action:restart)');
+
+    const resolved = resolveApproval('ws-perm-s1', askEv.id, 'allow_workspace');
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.effectiveDecision, 'allow_workspace');
+    assert.equal((await pending).decision, 'allow');
+
+    // 已持久化到 ~/.paw/workspace-permissions.json
+    const saved = await loadWorkspacePermission(wsPath);
+    assert.deepEqual(saved.allow, ['docker_container_manage(action:restart)']);
+
+    // 同一工作区下的另一个已有会话立即生效（无需新建会话、无需改代码）
+    const emitted2: import('@paw/shared').AgentEvent[] = [];
+    const authSession2 = createSessionAuthorizer({
+      sessionId: 'ws-perm-s2',
+      turnId: 't2',
+      workspace: wsPath,
+      permission: { mode: 'default', allow: [], deny: [] },
+    });
+    const autoAllowed = await authSession2(
+      'docker_container_manage',
+      { action: 'restart', target: 'crm-worker' },
+      'tc-restart-2',
+      { depth: 0, emit: (ev) => emitted2.push(ev) },
+    );
+    assert.equal(autoAllowed.decision, 'allow');
+    assert.equal(emitted2.length, 0, '命中的子动作不再弹审批卡');
+
+    // 未放行的其它高危动作（如 rm）仍继续拦截询问
+    assert.equal(
+      evaluateToolPermissionVerdict('docker_container_manage', { action: 'rm', target: 'crm-db' }, { mode: 'default', allow: [], deny: [] }, saved).effect,
+      'ask',
+    );
+
+    // 工作区显式规则也可按需放行 git_push / run_command 模式，但 plan 模式仍严禁写入，且工作区 deny 永远优先
+    await saveWorkspacePermission(wsPath, {
+      allow: ['git_push', 'run_command(pnpm *)', 'write_file'],
+      deny: ['run_command(pnpm publish *)'],
+    });
+    const wsCustom = await loadWorkspacePermission(wsPath);
+    assert.equal(evaluateToolPermissionVerdict('git_push', { remote: 'origin' }, { mode: 'default', allow: [], deny: [] }, wsCustom).effect, 'allow');
+    assert.equal(
+      evaluateToolPermissionVerdict('run_command', { cmd: 'git status && pnpm test' }, { mode: 'strict', allow: [], deny: [] }, wsCustom).effect,
+      'allow',
+    );
+    const deniedPublish = evaluateToolPermissionVerdict(
+      'run_command',
+      { cmd: 'pnpm publish --tag next' },
+      { mode: 'default', allow: [], deny: [] },
+      wsCustom,
+    );
+    assert.equal(deniedPublish.effect, 'deny');
+    assert.equal(deniedPublish.reason, WORKSPACE_DENY_REASON);
+    assert.equal(
+      evaluateToolPermissionVerdict('write_file', { path: 'a.ts', content: 'x' }, { mode: 'plan', allow: [], deny: [] }, wsCustom).effect,
+      'deny',
+      'plan 只读模式不得被工作区 allow 绕过',
+    );
+  } finally {
+    await saveWorkspacePermission(wsPath, { allow: [], deny: [] });
+  }
 });
 
 // ---------- 子代理二期：fork / 结构化校验 / 并行 ----------

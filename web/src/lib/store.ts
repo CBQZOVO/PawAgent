@@ -5,6 +5,8 @@ import { assistantHistoryMessages, formatHandoffBlock, messageText, normalizeMes
 export type { ToolView, ViewMessage, Session } from '@paw/shared';
 
 const KEY = 'paw.sessions.v1';
+/** 会话模型选择单独存：Session 是 SQLite 真相源，模型只是本地输入偏好，不值得为此扩服务端 schema */
+const MODEL_KEY = 'paw.session-models.v1';
 
 export function loadSessions(): Session[] {
   try {
@@ -39,6 +41,35 @@ export function saveSessions(sessions: Session[]): void {
   } catch {
     /* 超配额就算了，SQLite 才是真相源 */
   }
+}
+
+export function loadSessionModels(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(MODEL_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [id, model] of Object.entries(parsed)) {
+      if (typeof model === 'string' && model) out[id] = model;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSessionModels(models: Record<string, string>): void {
+  try {
+    localStorage.setItem(MODEL_KEY, JSON.stringify(models));
+  } catch {
+    /* 隐私模式/超配额就算了：下次只能用默认模型，不影响聊天 */
+  }
+}
+
+/** 网关模型列表会变：只恢复仍然可用的模型，否则沿用当前选择或兜底默认 */
+export function resolveSessionModel(saved: string | undefined, available: string[], fallback: string): string {
+  return saved && available.includes(saved) ? saved : fallback;
 }
 
 /** 最近几轮带工具调用的助手消息保留精简后的真实 tool_calls + tool 结果对 */

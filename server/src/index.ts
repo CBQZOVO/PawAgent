@@ -26,7 +26,11 @@ import { isConversationHistory, prepareSessionContext } from './agent/session-co
 import { generateHandoffBrief } from './agent/handoff.js';
 import { loadPersonaPrompt } from './persona.js';
 import { runAgent } from './agent/loop.js';
-import { cancelPendingApprovals, createSessionAuthorizer, detectPermissionConflicts, hasPendingApproval, loadGlobalAllow, resolveApproval, saveGlobalAllow } from './agent/permission.js';
+import {
+  cancelPendingApprovals, createSessionAuthorizer, detectPermissionConflicts, hasPendingApproval,
+  loadAllWorkspacePermissions, loadGlobalAllow, loadWorkspacePermission, normalizeWorkspacePermKey,
+  resolveApproval, saveGlobalAllow, saveWorkspacePermission,
+} from './agent/permission.js';
 import type { GatewayConfig } from './gateway/client.js';
 import { loadSkillContent, loadSkills, SKILLS_DIR } from './skills.js';
 import {
@@ -786,6 +790,22 @@ app.put('/api/permissions/global', async (c) => {
   const allow = await saveGlobalAllow(body?.allow);
   return c.json({ ok: true, allow });
 });
+app.get('/api/permissions/workspace', async (c) => {
+  const q = c.req.query('workspace');
+  const rawWs = q !== undefined ? (q.trim() || null) : await getWorkspaceRoot();
+  const ws = normalizeWorkspacePermKey(rawWs);
+  const workspaces = await loadAllWorkspacePermissions();
+  const permission = ws ? await loadWorkspacePermission(ws) : { allow: [], deny: [] };
+  return c.json({ workspace: ws, permission, workspaces });
+});
+app.put('/api/permissions/workspace', async (c) => {
+  const body = await c.req.json<{ workspace?: unknown; allow?: unknown; deny?: unknown }>().catch(() => null);
+  const ws = normalizeWorkspacePermKey(typeof body?.workspace === 'string' ? body.workspace : null);
+  if (!ws) return c.json({ ok: false, error: '缺少工作区路径' }, 400);
+  const permission = await saveWorkspacePermission(ws, { allow: body?.allow, deny: body?.deny });
+  const workspaces = await loadAllWorkspacePermissions();
+  return c.json({ ok: true, workspace: ws, permission, workspaces });
+});
 app.patch('/api/sessions/:id/permission', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.json<{ permission?: SessionPermission }>().catch(() => null);
@@ -1228,7 +1248,7 @@ app.post('/api/chat/approve', async (c) => {
   const sid = String(body?.sessionId || '').trim();
   const id = String(body?.id || '').trim();
   const decision = body?.decision;
-  if (!sid || !id || !decision || !['allow_once', 'deny', 'allow_session', 'deny_session'].includes(decision)) {
+  if (!sid || !id || !decision || !['allow_once', 'deny', 'allow_session', 'deny_session', 'allow_workspace'].includes(decision)) {
     return c.json({ ok: false, error: '参数无效' }, 400);
   }
   const r = resolveApproval(sid, id, decision);
@@ -1316,8 +1336,10 @@ app.post('/api/chat', (c) => {
     const model = body.model || cfg.model;
     // 本次运行的工作区在发起瞬间固定，整轮工具都用它——
     // 否则用户切走会话后，进行中的调用会落到新目录。
-    // undefined=旧客户端沿用当前工作区；null=明确不用。
-    const workspace = body.workspace === undefined ? await getWorkspaceRoot() : body.workspace;
+    // undefined=旧客户端优先沿用该会话记录的工作区，再回退全局当前工作区；null=明确不用。
+    const workspace = body.workspace === undefined
+      ? ((body.sessionId ? getSession(body.sessionId)?.workspace : undefined) ?? await getWorkspaceRoot())
+      : body.workspace;
 
     // 生图模型直出：gpt-image-* 不支持 chat 端点，用户选它就是要生图
     if (isImageModel(model)) {
@@ -1448,6 +1470,7 @@ app.post('/api/chat', (c) => {
     const authorize = createSessionAuthorizer({
       sessionId: body.sessionId,
       turnId: body.turnId,
+      workspace,
       permission: sessionPermission,
       onWaitMs: (ms, toolCallId) => {
         approvalWaitMs += ms;

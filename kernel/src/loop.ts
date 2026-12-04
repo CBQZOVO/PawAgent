@@ -217,7 +217,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
 
   const summarize = (name: string, args?: Record<string, unknown>, provided?: string) =>
     tools.summarizeCall ? tools.summarizeCall(name, args, provided) : (provided || name);
-  const isReadOnly = (name: string) => tools.isReadOnly?.(name) ?? false;
+  const isReadOnly = (name: string, args?: Record<string, unknown>) => tools.isReadOnly?.(name, args) ?? false;
   const isMutating = (name: string, args: Record<string, unknown>) => tools.isMutating?.(name, args) ?? false;
   const isPrunable = (name: string) => tools.isPrunable?.(name) ?? false;
 
@@ -469,7 +469,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     const classifyAccess = (name: string, args: Record<string, unknown>): ToolResourceAccess => {
       if (tools.getResourceAccess) return tools.getResourceAccess(name, args);
       if (name === 'subagent') return { lane: 'subagent', reads: ['*'], writes: [] };
-      if (isReadOnly(name)) return { lane: 'normal', reads: ['*'], writes: [] };
+      if (isReadOnly(name, args)) return { lane: 'normal', reads: ['*'], writes: [] };
       return { lane: 'normal', reads: ['*'], writes: ['*'] };
     };
     const scheduledBatches = scheduleToolBatches(runnableCalls, (p) => classifyAccess(p.call.name, p.args));

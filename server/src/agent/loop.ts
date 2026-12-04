@@ -117,7 +117,12 @@ export function createPawToolRuntime(
 ): ToolRuntime {
   return {
     getSchemas: () => getAllToolSchemas(opts.workspace, { hasParentSession: !!opts.parentSessionId }),
-    authorize: opts.authorize,
+    authorize: opts.authorize
+      ? (name, args, toolCallId, ctx) => opts.authorize!(name, args, toolCallId, {
+          ...ctx,
+          workspace: ctx.workspace ?? opts.workspace,
+        })
+      : undefined,
     execute: (name, args, toolCallId, ctx) => executeTool(name, args, toolCallId, {
       signal: ctx.signal,
       workspace: opts.workspace,
@@ -133,7 +138,7 @@ export function createPawToolRuntime(
       outputSchema: ctx.outputSchema,
       authorize: opts.authorize,
     }),
-    isReadOnly: (name) => pawPlugins.isReadOnly(name) || isMcpToolReadOnly(name),
+    isReadOnly: (name, args) => pawPlugins.isReadOnly(name, args) || isMcpToolReadOnly(name),
     isMutating: (name, args) => pawPlugins.isMutating(name, args),
     isPrunable: isPrunableTool,
     /**
@@ -163,7 +168,7 @@ export function createPawToolRuntime(
           ? { lane: 'normal', reads: ['*'], writes: [] }
           : { lane: 'normal', reads: ['*'], writes: ['*'] };
       }
-      if (pawPlugins.isReadOnly(name) || isMcpToolReadOnly(name) || (name === 'call_api' && !pawPlugins.isMutating('call_api', args))) {
+      if (pawPlugins.isReadOnly(name, args) || isMcpToolReadOnly(name) || (name === 'call_api' && !pawPlugins.isMutating('call_api', args))) {
         return { lane: 'normal', reads: ['*'], writes: [] };
       }
       return { lane: 'normal', reads: ['*'], writes: ['*'] };

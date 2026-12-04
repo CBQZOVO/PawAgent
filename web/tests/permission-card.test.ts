@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { PermissionDecision } from '@paw/shared';
 import PermissionCard, { type PermissionAskItem } from '../src/components/PermissionCard.js';
+import ToolsPage from '../src/components/ToolsPage.js';
 
 let pass = 0;
 const test = (label: string, fn: () => void) => {
@@ -30,15 +31,59 @@ const render = (tool: string, options: PermissionDecision[]) => renderToStaticMa
   onAllowGlobal: () => {},
 }));
 
-test('回归：高风险工具权限卡仍显示“所有新会话允许”，点了加不进全局许可', () => {
+const globalButton = (html: string) => html.match(/<button[^>]*>所有新会话允许<\/button>/)?.[0] ?? '';
+
+test('回归：高风险工具全局入口要可见但禁用并说明原因', () => {
   const highRiskOptions: PermissionDecision[] = ['allow_once', 'deny', 'deny_session'];
   for (const tool of ['git_push', 'git_revert', 'docker_container_manage', 'k8s_apply']) {
-    assert.ok(!render(tool, highRiskOptions).includes('所有新会话允许'), `${tool} 不应提供全局许可入口`);
+    const button = globalButton(render(tool, highRiskOptions));
+    assert.ok(button, `${tool} 应显示全局入口，不能静默消失`);
+    assert.match(button, /disabled/);
+    assert.match(button, /高风险工具必须逐次授权/);
   }
 });
 
 test('普通工具仍可从权限卡加入全局许可', () => {
-  assert.match(render('write_file', ['allow_once', 'deny', 'allow_session', 'deny_session']), /所有新会话允许/);
+  const button = globalButton(render('write_file', ['allow_once', 'deny', 'allow_session', 'deny_session']));
+  assert.ok(button);
+  assert.doesNotMatch(button, /disabled/);
 });
 
-console.log(`\n${pass}/2 permission-card tests passed`);
+test('高风险或终端工具在工作区会话中显示细粒度「本工作区允许」按钮且可点击', () => {
+  const html = renderToStaticMarkup(createElement(PermissionCard, {
+    ask: {
+      ...ask('docker_container_manage', ['allow_once', 'allow_workspace', 'deny', 'deny_session']),
+      workspace: '/tmp/demo-ws',
+      suggestedRule: 'docker_container_manage(exec:psql *)',
+    },
+    onDecide: () => {},
+    onAllowGlobal: () => {},
+  }));
+  const wsBtn = html.match(/<button[^>]*>本工作区允许 docker_container_manage\(exec:psql \*\)<\/button>/)?.[0] ?? '';
+  assert.ok(wsBtn, '应展示带细粒度推荐规则的本工作区允许按钮');
+  assert.doesNotMatch(wsBtn, /disabled/);
+});
+
+test('happy：权限许可页同时支持当前工作区细粒度规则与全局许可管理', () => {
+  const html = renderToStaticMarkup(createElement(ToolsPage, {
+    initialTab: 'permissions',
+    activeWorkspace: '/Users/demo/project',
+    initialWorkspaceMap: {
+      '/Users/demo/project': {
+        allow: ['run_command(pnpm *)'],
+        deny: ['git_push'],
+      },
+    },
+    globalAllow: ['write_file'],
+    onAddGlobal: async () => ({ ok: true, rejected: false }),
+    onRemoveGlobal: () => {},
+  }));
+  assert.match(html, /工作区工具许可（实时生效）/);
+  assert.match(html, /run_command\(pnpm \*\)/);
+  assert.match(html, /git_push/);
+  assert.match(html, /输入工具名/);
+  assert.match(html, /添加/);
+  assert.match(html, /write_file/);
+});
+
+console.log(`\n${pass}/4 permission-card tests passed`);

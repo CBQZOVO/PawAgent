@@ -2,7 +2,7 @@
 // 不提供简写；只读与写操作分开成工具，写操作由权限层强制逐次授权（FORCE_ASK_TOOLS）。
 import { readFile } from 'node:fs/promises';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
-import { checkPattern, execCli, optNum, optStr, reqStr, RESOURCE_RE, workspaceFile } from './devops-common.js';
+import { checkPattern, execCli, isReadOnlyExecArgs, isReadOnlyK8sCpArgs, optNum, optStr, reqStr, RESOURCE_RE, workspaceFile } from './devops-common.js';
 import type { ServerToolExecCtx } from './types.js';
 
 type Ctx = ServerToolExecCtx;
@@ -349,7 +349,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: schemas[10],
-      meta: { mutating: true },
+      meta: { mutating: (args) => !isReadOnlyExecArgs(args), isReadOnlyArgs: isReadOnlyExecArgs },
       execute: async (args, id, ctx) => {
         const argv = ['kubectl', 'exec', nm(args, 'pod', 'Pod 名'), ...nsArgs(args), '-i'];
         const container = optStr(args, 'container');
@@ -360,7 +360,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: schemas[11],
-      meta: { mutating: true },
+      meta: { mutating: false, isReadOnlyArgs: () => true },
       execute: async (args, id, ctx) => {
         const ports = checkPattern(reqStr(args, 'ports', '端口映射'), '端口映射', /^\d+:\d+$/);
         const argv = ['kubectl', 'port-forward', `${res(args)}/${nm(args)}`, ports, ...nsArgs(args)];
@@ -369,7 +369,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: schemas[12],
-      meta: { mutating: true },
+      meta: { mutating: (args) => !isReadOnlyK8sCpArgs(args), isReadOnlyArgs: isReadOnlyK8sCpArgs },
       execute: async (args, id, ctx) => {
         const from = checkPattern(reqStr(args, 'from', '源路径'), '源路径', COPY_PATH_RE);
         const to = checkPattern(reqStr(args, 'to', '目标路径'), '目标路径', COPY_PATH_RE);

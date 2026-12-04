@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
-import { checkPattern, execCli, NAME_RE, optNum, optStr, reqStr, workspaceFile } from './devops-common.js';
+import { checkPattern, execCli, isReadOnlyDockerManageArgs, NAME_RE, optNum, optStr, reqStr, workspaceFile } from './devops-common.js';
 import type { ServerToolExecCtx } from './types.js';
 
 type Ctx = ServerToolExecCtx;
@@ -222,7 +222,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: schemas[1],
-      meta: { mutating: true },
+      meta: { mutating: (args) => !isReadOnlyDockerManageArgs(args), isReadOnlyArgs: isReadOnlyDockerManageArgs },
       execute: async (args, id, ctx) => {
         const a = action(args, ['run', 'start', 'stop', 'restart', 'rm', 'exec', 'prune']);
         if (a === 'prune') return execCli(['docker', 'container', 'prune', '-f'], id, ctx as Ctx, 'docker_container_manage');
@@ -252,7 +252,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: schemas[3],
-      meta: { mutating: true },
+      meta: { mutating: (args) => args.action !== 'pull', isReadOnlyArgs: (args) => args.action === 'pull' },
       execute: async (args, id, ctx) => {
         const a = action(args, ['build', 'pull', 'push', 'tag', 'rm', 'prune']);
         const cwd = ctx.workspace || process.cwd();
@@ -341,7 +341,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: schemas[10],
-      meta: { mutating: true },
+      meta: { mutating: (args) => !isReadOnlyDockerManageArgs(args), isReadOnlyArgs: isReadOnlyDockerManageArgs },
       execute: async (args, id, ctx) => {
         const a = action(args, ['build', 'up', 'down', 'restart', 'rm', 'run', 'stop', 'start', 'kill', 'pull', 'exec']);
         const argv = composeBase(args, ctx as Ctx);

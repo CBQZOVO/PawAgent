@@ -52,10 +52,16 @@ export interface ToolResult {
   rejectedByUser?: boolean;
 }
 
-export type PermissionDecision = 'allow_once' | 'deny' | 'allow_session' | 'deny_session';
+export type PermissionDecision = 'allow_once' | 'deny' | 'allow_session' | 'deny_session' | 'allow_workspace';
 
 export interface SessionPermission {
   mode: 'default' | 'strict' | 'plan';
+  allow: string[];
+  deny: string[];
+}
+
+/** 按工作区持久化的工具权限规则（存于 ~/.paw/workspace-permissions.json，实时对工作区内会话生效） */
+export interface WorkspacePermission {
   allow: string[];
   deny: string[];
 }
@@ -178,6 +184,8 @@ export type AgentEvent =
       title: string;
       detail: string;
       options: PermissionDecision[];
+      workspace?: string;
+      suggestedRule?: string;
     }
   | { type: 'permission_updated'; permission: SessionPermission }
   // 审批不再等待用户：服务端超时或请求中断时同步前端卡片状态

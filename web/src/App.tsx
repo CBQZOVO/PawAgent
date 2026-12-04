@@ -3,13 +3,13 @@ import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCir
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
-  PLUGINS_CHANGED, WORKSPACE_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
+  PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
 import { clearAttachments } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
-import { toChatMessages } from './lib/store';
+import { loadSessionModels, resolveSessionModel, saveSessionModels, toChatMessages } from './lib/store';
 import { useAttachments } from './hooks/useAttachments';
 import { useSessions } from './hooks/useSessions';
 import Composer, { type BtwState, type QueuedMessage } from './components/Composer';
@@ -132,11 +132,32 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [traceView, setTraceView] = useState<{ trace: TurnTrace | null; loading: boolean } | null>(null);
   // 按会话隔离的输入草稿与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
   const draftsRef = useRef<Map<string, string>>(new Map());
-  const sessionModelsRef = useRef<Map<string, string>>(new Map());
+  // 模型选择要跨刷新保留：SQLite 不存输入偏好，单独落 localStorage，冷启动也能带回
+  const sessionModelsRef = useRef<Map<string, string>>(null as unknown as Map<string, string>);
+  if (!sessionModelsRef.current) sessionModelsRef.current = new Map(Object.entries(loadSessionModels()));
   const inputRef = useRef(input);
   inputRef.current = input;
   const modelRef = useRef(model);
   modelRef.current = model;
+  const persistSessionModels = () => saveSessionModels(Object.fromEntries(sessionModelsRef.current));
+  const rememberSessionModel = (id: string, mdl: string) => {
+    sessionModelsRef.current.set(id, mdl);
+    persistSessionModels();
+  };
+  const forgetSessionModel = (id: string) => {
+    sessionModelsRef.current.delete(id);
+    persistSessionModels();
+  };
+  /** 模型列表异步到达：列表没加载时不改，等 refreshModels 再补一次，避免先点会话后加载列表的竞态 */
+  const applySessionModel = (id: string, available: string[]) => {
+    if (!id) return;
+    const saved = sessionModelsRef.current.get(id);
+    const next = resolveSessionModel(saved, available, modelRef.current);
+    if (next !== modelRef.current) {
+      modelRef.current = next;
+      setModel(next);
+    }
+  };
   // 稳定引用：内联箭头会让 Sidebar 的 navItems useMemo 在每帧流式输出时失效
   const handleSidebarPage = useCallback((p: 'chat' | 'tools', tab?: ToolsTab) => {
     if (p === 'tools' && tab) setToolsTab(tab);
@@ -152,16 +173,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setSelectedConnection(null);
       if (cur) {
         draftsRef.current.set(cur, inputRef.current);
-        if (modelRef.current) sessionModelsRef.current.set(cur, modelRef.current);
+        if (modelRef.current) rememberSessionModel(cur, modelRef.current);
       }
       const draft = id ? (draftsRef.current.get(id) ?? '') : '';
       if (id) draftsRef.current.delete(id);
       if (inputRef.current !== draft) { inputRef.current = draft; setInput(draft); }
-      const savedModel = id ? sessionModelsRef.current.get(id) : undefined;
-      if (savedModel && savedModel !== modelRef.current && models.some((m) => m.id === savedModel)) {
-        modelRef.current = savedModel;
-        setModel(savedModel);
-      }
+      applySessionModel(id, models.map((m) => m.id));
     }
     currentSession.current = id;
     setActiveIdRaw(id);
@@ -491,7 +508,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         setModels(d.models);
         // 只从网关实际返回的列表里选：default 可能是本地配置的旧模型（没权限网关不返回它）
         const fallback = d.models.some((m) => m.id === d.default) ? d.default! : d.models[0].id;
-        setModel((prev) => d.models.some((m) => m.id === prev) ? prev : fallback);
+        if (!modelRef.current || !d.models.some((m) => m.id === modelRef.current)) {
+          modelRef.current = fallback;
+          setModel(fallback);
+        }
+        // 冷启动/先点会话后拉到列表：用该会话记住的模型覆盖默认；模型已下线则保持当前有效选择
+        applySessionModel(currentSession.current, d.models.map((m) => m.id));
       } else if (!d.error) {
         setModels([]);
       }
@@ -711,15 +733,18 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         targetId = createSession({ title: titleFromText(text), source, taskId, workspace: ws || undefined, permission: createdPermission });
         dispatchingIdsRef.current.delete('__creating__');
         dispatchingIdsRef.current.add(targetId);
-        if (mdl) sessionModelsRef.current.set(targetId, mdl);
+        if (mdl) rememberSessionModel(targetId, mdl);
         switchSession(targetId);
       } else {
         if (runningIds.has(sid!)) {
           dispatchingIdsRef.current.delete(sid!);
           return;
         }
-        // 工作区以用户当前看到的为准（切换会话时已自动跟随会话工作区）
-        ws = (await getWorkspace()).root ?? null;
+        // 当前激活会话跟随用户界面选中的工作区（含 Composer 工作区芯片切换）；
+        // 后台排队会话继续使用该会话自身绑定的工作区，避免切走查看其它会话时串工作区。
+        ws = sid === activeIdRef.current
+          ? ((await getWorkspace()).root ?? null)
+          : (existingSession?.workspace ?? null);
       }
     } catch (err) {
       dispatchingIdsRef.current.delete(lockKey);
@@ -741,6 +766,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     const history = toChatMessages([...base, userMsg]);
     setSessions((prev) => prev.map((s) => s.id === targetId ? {
       ...s,
+      workspace: ws || undefined,
       runId: runId ?? s.runId,
       title: s.messages.length === 0 && !s.handoffFrom ? titleFromText(effectiveText) : s.title,
       messages: [...s.messages, userMsg, assistantMsg],
@@ -817,6 +843,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             title: ev.title,
             detail: ev.detail,
             options: ev.options,
+            workspace: ev.workspace,
+            suggestedRule: ev.suggestedRule,
             status: 'pending',
           };
           setPermissionAsks((prev) => {
@@ -1251,7 +1279,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setHandoffDrafts((prev) => new Map(prev).set(newSid, res.handoff));
       if (res.inherited.model && models.some((m) => m.id === res.inherited.model)) {
         setModel(res.inherited.model);
-        sessionModelsRef.current.set(newSid, res.inherited.model);
+        rememberSessionModel(newSid, res.inherited.model);
       }
       setSelectedSkills(res.inherited.skillIds || []);
       setSelectedConnection(res.inherited.connectionCode || null);
@@ -1276,13 +1304,16 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   /** 跳转到关联会话（交接源 / 交接目标），内存没有时自动从 SQLite 按需拉取 */
   const openLinkedSession = async (targetSid: string) => {
     if (!targetSid) return;
-    if (!sessions.some((s) => s.id === targetSid)) {
+    let target = sessionsRef.current.find((s) => s.id === targetSid);
+    if (!target) {
       const full = await getSession(targetSid).catch(() => null);
       if (!full) { setError('目标会话不存在或已被删除'); return; }
+      target = full;
       setSessions((prev) => [full, ...prev]);
     }
     switchSession(targetSid);
     setPage('chat');
+    void setWorkspace(target.workspace ?? null);
     void ensureLoaded(targetSid);
   };
 
@@ -1404,12 +1435,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (!s || (s.workspace ?? null) === workspace) return;
     const prevWs = s.workspace;
     setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, workspace: workspace ?? undefined } : x));
+    if (sid === activeIdRef.current) void setWorkspace(workspace);
     try {
       const r = await moveSessionApi(sid, workspace);
       if (r.ok || r.error === '会话不存在') return;
       throw new Error(r.error || '移动会话失败');
     } catch (e) {
       setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, workspace: prevWs } : x));
+      if (sid === activeIdRef.current) void setWorkspace(prevWs ?? null);
       setError((e as Error).message || '移动会话失败');
     }
   };
@@ -1423,10 +1456,33 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       const res = await putGlobalPermissions([...new Set([...globalAllowRef.current, ask.tool])]);
       if (!res.ok) throw new Error('保存全局许可失败');
       setGlobalAllow(res.allow);
+      // 服务端是最终防线：被过滤说明该工具不允许全局放行，别假装成功还顺手放行当前卡
+      if (!res.allow.includes(ask.tool)) throw new Error(`「${ask.tool}」不支持加入全局许可`);
       // 同步放行当前挂起的审批卡，既立刻唤醒服务端 authorizer，又把该工具加入本会话 allow 并更新卡片状态
       await handleDecidePermission(ask.id, 'allow_session');
     } catch (e) {
       setError((e as Error).message || '设置全局许可失败');
+    }
+  };
+
+  /** 工具页手动添加：返回 rejected 让页面显示“不支持”，不用前端再维护一份高风险名单 */
+  const handleAddGlobal = async (tool: string): Promise<{ ok: boolean; rejected: boolean }> => {
+    const name = tool.trim();
+    if (!name) return { ok: false, rejected: false };
+    setError('');
+    try {
+      const res = await putGlobalPermissions([...new Set([...globalAllowRef.current, name])]);
+      if (!res.ok) {
+        setError('保存全局许可失败');
+        return { ok: false, rejected: false };
+      }
+      setGlobalAllow(res.allow);
+      const rejected = !res.allow.includes(name);
+      if (rejected) setError(`「${name}」不支持加入全局许可`);
+      return { ok: true, rejected };
+    } catch {
+      setError('保存全局许可失败');
+      return { ok: false, rejected: false };
     }
   };
 
@@ -1457,7 +1513,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setError('权限裁决提交失败，请重试');
       return;
     }
-    const status = decision === 'allow_once' || decision === 'allow_session' ? 'allowed' : 'denied';
+    const status = decision === 'allow_once' || decision === 'allow_session' || decision === 'allow_workspace'
+      ? 'allowed'
+      : 'denied';
+    if (decision === 'allow_workspace') {
+      window.dispatchEvent(new CustomEvent(WORKSPACE_PERMISSIONS_CHANGED, { detail: { workspace: target.workspace } }));
+    }
     setPermissionAsks((prev) => {
       const cur = prev.get(target!.messageId);
       if (!cur) return prev;
@@ -1752,13 +1813,16 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const returnFromSubagent = async () => {
     const id = active?.parentId || (active ? subagentReturnRef.current.get(active.id) : undefined);
     if (!id) return;
-    if (!sessions.some((s) => s.id === id)) {
+    let target = sessionsRef.current.find((s) => s.id === id);
+    if (!target) {
       const full = await getSession(id).catch(() => null);
       if (!full) { setError('主会话不存在或已被清理'); return; }
+      target = full;
       setSessions((prev) => [full, ...prev]);
     }
     switchSession(id);
     setPage('chat');
+    void setWorkspace(target.workspace ?? null);
     void ensureLoaded(id);
   };
 
@@ -1795,7 +1859,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           const ctrl = abortMap.current.get(id);
           if (ctrl) { ctrl.abort(); abortMap.current.delete(id); }
           draftsRef.current.delete(id);
-          sessionModelsRef.current.delete(id);
+          forgetSessionModel(id);
           setPermissionAsks((prev) => {
             const next = new Map(prev);
             for (const [msgId, asks] of next) if (asks.some((a) => a.sessionId === id)) next.delete(msgId);
@@ -1836,7 +1900,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       />
       <main className="main">
         {page === 'plugin' && activePluginPage ? <PluginPageView page={activePluginPage} /> :
-         page === 'tools' ? <ToolsPage initialTab={toolsTab} globalAllow={globalAllow} onRemoveGlobal={(tool) => void handleRemoveGlobal(tool)} /> :
+         page === 'tools' ? <ToolsPage initialTab={toolsTab} activeWorkspace={active?.workspace ?? ideRoot} globalAllow={globalAllow} onAddGlobal={handleAddGlobal} onRemoveGlobal={(tool) => void handleRemoveGlobal(tool)} /> :
          page === 'tasks' ? <TasksPage key={tasksTab} initialTab={tasksTab} onRunInChat={runTaskInChat}
            onOpenSession={(r: TaskRunWithName) => {
              const s = sessions.find((x) => x.runId === r.id);
@@ -2119,7 +2183,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             modelRef.current = id;
             setModel(id);
             // 模型选择按会话记忆：切回该会话时恢复，不把别的会话的选择带过来
-            if (currentSession.current) sessionModelsRef.current.set(currentSession.current, id);
+            if (currentSession.current) rememberSessionModel(currentSession.current, id);
             setModelMenu(false); setModelSearch('');
           }}
           queuedMessages={activeId ? (queues.get(activeId) || []) : []}

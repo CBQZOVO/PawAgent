@@ -11,6 +11,8 @@ export interface PermissionAskItem {
   title: string;
   detail: string;
   options: PermissionDecision[];
+  workspace?: string;
+  suggestedRule?: string;
   status: 'pending' | 'allowed' | 'denied' | 'cancelled' | 'timeout';
   decision?: PermissionDecision;
   /** 服务端裁决失败后用于强制重挂载、解锁按钮 */
@@ -20,6 +22,7 @@ export interface PermissionAskItem {
 const DECISION_LABELS: Record<PermissionDecision, { label: string; cls: string }> = {
   allow_once: { label: '允许本次', cls: 'perm-btn primary' },
   allow_session: { label: '本会话始终允许', cls: 'perm-btn secondary' },
+  allow_workspace: { label: '本工作区始终允许', cls: 'perm-btn workspace' },
   deny: { label: '拒绝', cls: 'perm-btn danger' },
   deny_session: { label: '本会话禁止', cls: 'perm-btn danger-ghost' },
 };
@@ -62,21 +65,33 @@ export default function PermissionCard({
       <pre className="perm-detail">{ask.detail}</pre>
       {pending && (
         <div className="perm-actions">
-          {ask.options.map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              className={DECISION_LABELS[opt].cls}
-              onClick={() => decide(opt)}
-            >
-              {DECISION_LABELS[opt].label}
-            </button>
-          ))}
-          {/* 全局许可不能弱于本会话允许：服务端已对高风险工具移除 allow_session，这里跟随服务端选项，避免点了却被静默过滤 */}
-          {onAllowGlobal && ask.options.includes('allow_session') && (
+          {ask.options.map((opt) => {
+            const isWs = opt === 'allow_workspace';
+            const label = isWs && ask.suggestedRule && ask.suggestedRule !== ask.tool
+              ? `本工作区允许 ${ask.suggestedRule}`
+              : DECISION_LABELS[opt].label;
+            const tip = isWs
+              ? `写入 ~/.paw/workspace-permissions.json（${ask.workspace || '当前工作区'}），对本工作区所有会话实时生效`
+              : undefined;
+            return (
+              <button
+                key={opt}
+                type="button"
+                className={DECISION_LABELS[opt].cls}
+                title={tip}
+                onClick={() => decide(opt)}
+              >
+                {label}
+              </button>
+            );
+          })}
+          {/* 高风险工具仍显示入口但禁用：静默消失会让人以为功能坏了，禁用+原因才能解释为何不能跨工作区全局放行 */}
+          {onAllowGlobal && (
             <button
               type="button"
               className="perm-btn global"
+              disabled={!ask.options.includes('allow_session')}
+              title={ask.options.includes('allow_session') ? undefined : '高风险工具必须逐次授权，跨工作区不能加入全局许可（可按工作区授权）'}
               onClick={() => onAllowGlobal?.(ask)}
             >
               所有新会话允许

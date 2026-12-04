@@ -43,6 +43,72 @@ export function workspaceFile(v: string, cwd: string, label = '文件'): string 
   return abs;
 }
 
+/** 容器/Pod 内排障常用只读命令；刻意不含 sh/bash/python/node 等解释器与可写文本工具。 */
+const READONLY_EXEC_BINS = new Set([
+  'pwd', 'ls', 'cat', 'head', 'tail', 'wc', 'stat', 'file', 'which', 'whoami', 'uname',
+  'basename', 'dirname', 'realpath', 'du', 'df', 'diff', 'nl', 'grep', 'egrep', 'fgrep', 'cut', 'tr', 'jq',
+  'ps', 'top', 'htop', 'free', 'uptime', 'hostname', 'id', 'date', 'env', 'printenv',
+  'ip', 'ifconfig', 'netstat', 'ss', 'ping', 'ping6', 'traceroute', 'nslookup', 'dig', 'lsof', 'mount', 'find',
+]);
+const SQL_CLIENT_BINS = new Set(['psql', 'mysql']);
+const READONLY_SQL = /^(?:select|show|describe|desc|explain|with)\b/i;
+
+function isReadOnlySql(sql: string): boolean {
+  const s = sql.trim();
+  return READONLY_SQL.test(s) && !s.replace(/;\s*$/, '').includes(';');
+}
+
+function isReadOnlySqlClientArgs(argv: string[]): boolean {
+  let sql = '';
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-c' || a === '--command' || a === '-e' || a === '--execute') {
+      sql = argv[++i] ?? '';
+      continue;
+    }
+    if (a === '-f' || a === '--file' || a.startsWith('\\') || /[;&|`<>$]/.test(a)) return false;
+  }
+  return !!sql && isReadOnlySql(sql);
+}
+
+/** 静态判定容器/Pod exec 参数是否为纯只读排障命令 */
+export function isReadOnlyExecArgs(args: Record<string, unknown>): boolean {
+  const command = typeof args.command === 'string' ? args.command.trim() : '';
+  if (!command || /[\0\r\n]/.test(command)) return false;
+  const extra = Array.isArray(args.args) ? args.args : [];
+  if (!extra.every((v): v is string => typeof v === 'string' && !/[\0\r\n]/.test(v))) return false;
+  const argv = [command, ...extra];
+  const bin = command.split('/').pop() ?? command;
+  if (SQL_CLIENT_BINS.has(bin)) return isReadOnlySqlClientArgs(argv.slice(1));
+  if (bin === 'curl') {
+    for (let i = 0; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === '-X' || a === '--request') {
+        const method = (argv[++i] ?? '').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') return false;
+      } else if (/^(-d|--data|--data-binary|--json|-o|--output|-O|--remote-name|-T|--upload-file|-F|--form)$/.test(a)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (bin === 'find' && argv.slice(1).some((a) => /^(-exec|-execdir|-ok|-okdir|-delete|-fprint|-fprint0|-fprintf|-fls)$/.test(a))) {
+    return false;
+  }
+  return READONLY_EXEC_BINS.has(bin);
+}
+
+export function isReadOnlyDockerManageArgs(args: Record<string, unknown>): boolean {
+  return args.action === 'pull' || (args.action === 'exec' && isReadOnlyExecArgs(args));
+}
+
+/** kubectl cp 源为 pod:path 且目标为本地路径时集群侧只读 */
+export function isReadOnlyK8sCpArgs(args: Record<string, unknown>): boolean {
+  const from = typeof args.from === 'string' ? args.from.trim() : '';
+  const to = typeof args.to === 'string' ? args.to.trim() : '';
+  return /^(?:[^/\s:]+\/)?[^/\s:]+:.+$/.test(from) && !!to && !to.includes(':');
+}
+
 export async function execCli(
   argv: string[], id: string, ctx: ServerToolExecCtx, toolName: string, timeout = 60000,
 ): Promise<string> {
