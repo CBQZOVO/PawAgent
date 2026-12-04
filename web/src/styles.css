@@ -1880,8 +1880,8 @@ body.paw-resizing, body.paw-resizing * { cursor: col-resize !important; user-sel
 .bgtask-detail { margin: 0 8px 6px; padding: 7px 9px; background: var(--soft); border-radius: 7px; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
 
 /* ================= IDE 布局 ================= */
-/* 对话区：最小 460px 保证气泡不被压扁；宽度可拖；字号与 Agent 模式完全一致 */
-.chat-layout.ide-mode .chat-col { flex: 0 1 auto; min-width: min(460px, calc(66% - 9px)); border-left: 1px solid var(--line); background: #fff; }
+/* 对话区：最小 520px 保证输入框占位文案不折成多行、气泡不被压扁；宽度可拖；字号与 Agent 模式完全一致 */
+.chat-layout.ide-mode .chat-col { flex: 0 1 auto; min-width: min(520px, calc(66% - 9px)); border-left: 1px solid var(--line); background: #fff; }
 .chat-layout.ide-mode .messages { padding: 26px 20px 16px; }
 .chat-layout.ide-mode .messages > * { max-width: none; }
 .chat-layout.ide-mode .composer-wrap { padding: 10px 16px 8px; }

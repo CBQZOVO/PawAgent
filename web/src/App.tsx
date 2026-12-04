@@ -48,9 +48,9 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const titleFromText = (text: string): string =>
   Array.from(text.replace(/@"([^"]*)"/g, ' $1 ').replace(/\s+/g, ' ').trim()).slice(0, 24).join('') || '新会话';
 
-/** IDE 聊天列：默认 560px，最小 460px（气泡不被压扁），可拖到几乎整屏 */
+/** IDE 聊天列：默认 560px，最小 520px（窄到 460 时输入框占位文案会折成三行，气泡被压扁），可拖到几乎整屏 */
 const CHAT_DEFAULT = 560;
-const CHAT_MIN = 460;
+const CHAT_MIN = 520;
 /** 代码区至少留这么宽，文件树 + 编辑区才不会挤成竖排文字 */
 const CODE_KEEP = 420;
 /** 消息列表一次渲染多少条：长会话（上千个工具卡片）全量渲染 + 每帧流式更新

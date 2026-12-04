@@ -72,7 +72,8 @@ export default function PermissionCard({
               {DECISION_LABELS[opt].label}
             </button>
           ))}
-          {onAllowGlobal && ask.tool !== 'run_command' && ask.tool !== 'call_api' && (
+          {/* 全局许可不能弱于本会话允许：服务端已对高风险工具移除 allow_session，这里跟随服务端选项，避免点了却被静默过滤 */}
+          {onAllowGlobal && ask.options.includes('allow_session') && (
             <button
               type="button"
               className="perm-btn global"
