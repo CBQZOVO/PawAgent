@@ -118,6 +118,79 @@ await test('来源文件不存在时跳过，不抛错；没有附件时什么�
   }
 });
 
+// ---------- 回归：二进制占位文案被当成附件正文落盘 ----------
+// （2026-12-03 会话 vu8bovak 实锤：IDE「添加到对话」引用 docx，fs-api 返回的
+//   「（二进制文件，无法预览）」被 persistAttachments 当正文写成 36 字节假 docx，
+//   模型随后 document_outline 报「不是有效的 zip（OOXML）文件」白跑一轮）
+await test('回归：二进制占位文案（两种括号写法）都不落盘，不会生成假文件', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'paw-att-'));
+  try {
+    const refs: Attachment[] = [
+      // fs-api.ts readWorkspaceFile 的写法（IDE「添加到对话」走这条）
+      { name: '乐企接口开发手册.docx', content: '（二进制文件，无法预览）', size: 4459526, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'file' },
+      { name: '预览.png', content: '（二进制文件，可在 IDE 中预览）', size: 1024, mime: 'image/png', kind: 'file' },
+      // web/src/lib/attachments.ts 的写法（本来就该被拦住，锁住不退化）
+      { name: '日志.log.gz', content: '[二进制文件：日志.log.gz，1KB，无法作为文本读取]', size: 1024, mime: 'application/gzip', kind: 'file' },
+    ];
+    assert.equal(await persistAttachments(refs, { sessionId: 's', dir }), 0, '占位文案一律不写盘');
+    assert.ok(refs.every((r) => r.localPath === undefined), '不给假文件路径');
+    assert.deepEqual(await readdir(path.join(dir, 's')).catch(() => []), [], '目录里不留任何假文件');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test('回归：带真实路径的二进制引用照常拷贝原件（docx 能被 document_outline 解析）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'paw-att-'));
+  const srcDir = await mkdtemp(path.join(tmpdir(), 'paw-src-'));
+  try {
+    const src = path.join(srcDir, '手册.docx');
+    const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 9, 9, 9]); // zip 魔数，够判断「不是假文本」
+    await writeFile(src, bytes);
+    const a: Attachment = {
+      name: '手册.docx', content: '（二进制文件，无法预览）', size: bytes.length,
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'file', localPath: src,
+    };
+    assert.equal(await persistAttachments([a], { sessionId: 's', dir }), 1, '有真实来源路径时拷贝原件');
+    assert.deepEqual(await readFile(a.localPath!), bytes, '落盘的是原件字节，不是占位文案');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(srcDir, { recursive: true, force: true });
+  }
+});
+
+await test('回归：二进制占位引用在 prompt 里给路径+工具指引，不把占位文案当正文内联', () => {
+  const out = composeChatMessages({
+    messages: [{ role: 'user', content: '看下 @"docs/手册.docx"' }],
+    skillBlocks: [],
+    attachments: [{
+      name: 'docs/手册.docx', content: '（二进制文件，无法预览）', size: 4459526,
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'file',
+      localPath: '/store/手册.docx',
+    }],
+    canSeeImages: true,
+  });
+  const text = out.messages[0].content as string;
+  assert.ok(!text.includes('（二进制文件，无法预览）'), '占位文案不得作为正文注入');
+  assert.ok(text.includes('local_path="/store/手册.docx"'), '给出真实本机路径');
+  assert.ok(/document_text|document_outline/.test(text), '给出解析工具指引');
+});
+
+await test('回归：文本显式引用（带目录/行号/文件夹说明）仍按原文内联，不受占位守卫影响', () => {
+  const out = composeChatMessages({
+    messages: [{ role: 'user', content: '看 @"src/App.tsx:10-20" 和 @"src/components/"' }],
+    skillBlocks: [],
+    attachments: [
+      { name: 'src/App.tsx:10-20', content: 'const a = 1;', size: 12, mime: 'text/typescript', kind: 'file' },
+      { name: 'src/components/', content: '（文件夹，共 2 项）\nApp.tsx\nBtn.tsx', size: 20, mime: 'text/plain', kind: 'file' },
+    ],
+    canSeeImages: true,
+  });
+  const text = out.messages[0].content as string;
+  assert.ok(text.includes('const a = 1;'), '代码片段仍内联原文');
+  assert.ok(text.includes('（文件夹，共 2 项）'), '文件夹说明仍内联');
+});
+
 // ---------- listSessionAttachments / nameKey ----------
 await test('会话附件清单：从目录还原原名→路径映射，按落盘时间排序，会话之间互不可见', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'paw-att-'));

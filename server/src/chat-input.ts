@@ -3,7 +3,7 @@
 // 附件段又从原始 messages 重新复制，导致技能正文被覆盖丢失（用户却看到加载成功）。
 import { appendFileSync } from 'node:fs';
 import { formatHandoffBlock, type Attachment, type ChatMessage, type HandoffContext, type MessageImage } from '@paw/shared';
-import { nameKey } from './attachments.js';
+import { isBinaryPlaceholder, nameKey } from './attachments.js';
 
 export interface ComposeInput {
   messages: ChatMessage[];
@@ -90,7 +90,10 @@ function fileAttachmentBlock(a: Attachment): string {
     const hint = a.localPath ? `使用 analyze_har 分析本地文件：${a.localPath}` : '请用户提供服务端可读的 HAR 文件路径，再调用 analyze_har。';
     return `<file name="${a.name}" size="${a.size}">正文未注入对话。${hint} 不要读取或转发原始报文。</file>`;
   }
-  const explicitRef = !/^[^/\\]+$/.test(a.name) || a.content.startsWith('（');
+  // 显式引用（name 带目录、行号或占位说明）是用户圈定的小片段，仍按原文注入。
+  // 例外：二进制占位（content 是「（二进制文件…）」提示文案）绝不能当正文内联——
+  // 那是读不出内容时的说明，模型需要的是真实路径 + 解析工具指引（见 attachments.ts 同名守卫）。
+  const explicitRef = !isBinaryPlaceholder(a.content) && (!/^[^/\\]+$/.test(a.name) || a.content.startsWith('（'));
   if (explicitRef) return `<file name="${a.name}" mime="${a.mime}" size="${a.size}">\n${a.content}\n</file>`;
   const path = a.localPath ? ` local_path="${a.localPath}"` : '';
   const tool = /\.(pptx?|docx|xlsx?|csv|txt|md|html?|pdf)$/i.test(a.name)

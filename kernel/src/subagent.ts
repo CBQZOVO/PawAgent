@@ -181,7 +181,10 @@ export async function runSubagent(
       unattended: true,
       outputSchema: wantStructured ? args.output_schema : undefined,
     })) {
-      const forward: AgentEvent | null = (ev.type === 'text' || ev.type === 'tool_start' || ev.type === 'tool_done') ? ev : null;
+      // 思考过程必须一并透传：只放行 text/tool_start/tool_done 时，子代理在界面上就只剩
+      // 一串工具调用，看起来像不思考只会铺开搜索（对标 CodeBuddy 的「深度思考」步骤）。
+      const forward: AgentEvent | null = (ev.type === 'text' || ev.type === 'reasoning'
+        || ev.type === 'tool_start' || ev.type === 'tool_done') ? ev : null;
       if (ev.type === 'text' || ev.type === 'reasoning') { prevWasTool = false; }
       if (ev.type === 'text') { output += ev.delta; finalRoundOutput += ev.delta; appendText(assistant, ev.delta); }
       else if (ev.type === 'reasoning') assistant.reasoning = (assistant.reasoning || '') + ev.delta;

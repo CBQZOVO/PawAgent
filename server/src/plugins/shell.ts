@@ -64,7 +64,15 @@ function runProcess(file: string, args: string[] | null, opts: RunOptions): Prom
     opts.signal?.addEventListener('abort', onAbort);
     timer = setTimeout(() => {
       killGroup('SIGKILL');
-      settle(() => reject(new Error(`命令超时（${opts.timeout}ms）`)));
+      // 超时错误必须带恢复路径：2026-12-03 会话里 19 次 run_command 失败全是默认 30s 到点，
+      // 模型不知道 timeout_ms 可调、也不知道该改后台，只能换个写法硬顶（find 扫 jar 尤其容易踩）。
+      settle(() => reject(new Error(
+        `命令超时（${opts.timeout}ms）已被终止。命令本身可能没跑完，按下面任一方式重试，不要原样重跑：\n`
+        + '1) 预计更慢时传更大的 timeout_ms（上限 300000，即 5 分钟）\n'
+        + '2) 批处理/长任务用 background=true 立即返回 job_id，再用 get_terminal_output(wait_seconds) 轮询\n'
+        + '3) 常驻服务用 daemon=true\n'
+        + '4) 缩小范围：先 list_dir/search_file 定位，再用 read_file 精读，别用 find/grep 扫整棵目录树',
+      )));
     }, opts.timeout);
     if (opts.onProgress) {
       const started = Date.now();

@@ -147,10 +147,20 @@ async function persistOne(a: Attachment, dir: string): Promise<string | null> {
     return null;
   }
   // 只有文本内容：写文本。二进制占位（前端读不出内容）没法落盘，跳过。
-  if (a.content && !a.content.startsWith('[二进制文件') && !a.content.startsWith('data:')) {
+  // 守卫必须同时覆盖两种占位写法，否则会把提示文案当正文写成假文件：
+  //   - web/src/lib/attachments.ts 的 `[二进制文件：…]`
+  //   - fs-api.ts readWorkspaceFile 的 `（二进制文件，无法预览）`（IDE「添加到对话」走这条）
+  // 2026-12-03 会话 vu8bovak 实锤：漏掉全角括号那一种时，乐企接口开发手册.docx 被落成
+  // 36 字节的提示文本，模型随后 document_outline 报「不是有效的 zip（OOXML）文件」白跑一轮。
+  if (a.content && !isBinaryPlaceholder(a.content) && !a.content.startsWith('data:')) {
     return await writeDedup(dir, a.name, (a.name.match(/\.([a-z0-9]{1,8})$/i)?.[1] ?? 'txt'), Buffer.from(a.content, 'utf8'));
   }
   return null;
+}
+
+/** 是否「读不出正文」的前端占位说明（两种括号写法都算），这类内容绝不能当文件正文落盘 */
+export function isBinaryPlaceholder(content: string): boolean {
+  return /^[（[]二进制文件/.test(content.trimStart());
 }
 
 /** 内容哈希做文件名前缀：同一份附件重发不重复写。返回最终路径。 */

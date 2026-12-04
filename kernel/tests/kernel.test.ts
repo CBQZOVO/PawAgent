@@ -445,6 +445,47 @@ assert.equal(rtRes.isError, false);
   assert.match(subRes.content, /最终结论：发现 2 个边界问题/);
   assert.ok(!subRes.content.includes('我先检查一下工作区状态'), '不应把中间旁白混进最终结论');
   assert.match(doneSummary, /^最终结论：发现 2 个边界问题/, '前端 500 字摘要应直接展示最终结论');
+
+  // 回归：子代理的 reasoning 必须经 subagent_event 透传给前端
+  // （此前 forward 白名单只放行 text/tool_start/tool_done，思考被丢弃，
+  //   子代理在界面上只剩一串工具调用，看起来像不思考只会无脑铺开搜索）
+  let subRound2 = 0;
+  const forwarded: AgentEvent[] = [];
+  const subRes2 = await runSubagent(
+    { subagent_name: 'reviewer', description: '探边界', prompt: '探查' },
+    'sub-tc-2',
+    {
+      loadDefs: () => [{ name: 'reviewer', description: 'review', tools: ['read_file'], prompt: 'review' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* () {
+          subRound2++;
+          if (subRound2 === 1) {
+            yield { reasoning: '先看整体结构，再定位实现。' };
+            yield { toolCalls: [{ index: 0, id: 't1', name: 'read_file', arguments: '{}' }] };
+            return;
+          }
+          yield { content: '结论：边界在 kernel 层。' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'file body' }),
+      },
+      emit: (ev) => {
+        if (ev.type === 'subagent_event') forwarded.push(ev.event);
+      },
+    },
+  );
+  assert.equal(subRes2.isError, false);
+  const reasoningEvents = forwarded.filter((e) => e.type === 'reasoning');
+  assert.equal(reasoningEvents.length, 1, '子代理思考必须透传，不能被 forward 白名单丢掉');
+  assert.equal(
+    (reasoningEvents[0] as Extract<AgentEvent, { type: 'reasoning' }>).delta,
+    '先看整体结构，再定位实现。',
+    '思考内容原样透传',
+  );
+  assert.ok(forwarded.some((e) => e.type === 'tool_start'), '工具事件仍正常透传');
 }
 
 // 7. 完成性声明护栏：无写入/验证证据时强制重述，有证据或将来时不误伤

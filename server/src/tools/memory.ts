@@ -152,7 +152,12 @@ function assertWorkspaceOwnership(id: string, ws: string): void {
 function saveMemory(args: Record<string, unknown>, workspace?: string | null, source?: MemorySource): string {
   const title = String(args.title || '').trim();
   const content = String(args.content || '').trim();
-  if (!title || !content) throw new Error('title 和 content 都不能为空');
+  // 必须点名缺哪个字段：只说「都不能为空」时模型不知道自己漏了 title，
+  // 2026-12-03 会话里它带着 content+id 反复重试，白烧一整轮（schema required 是 title+content）。
+  if (!title || !content) {
+    const missing = [!title && 'title', !content && 'content'].filter(Boolean).join('、');
+    throw new Error(`缺少必填参数 ${missing}（title 和 content 都必填：title 是简短标题，content 是要记住的事实）`);
+  }
   const tags = String(args.tags || '').trim();
   const ws = normWs(workspace);
   const now = Date.now();

@@ -553,6 +553,9 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
       size: f.size,
       mime: REF_MIME[extOf(entry.path)] || 'text/plain',
       kind: 'file',
+      // 二进制（docx/xlsx/zip…）读出的 content 只是「（二进制文件…）」提示文案，不是正文：
+      // 必须把真实绝对路径交给后端，否则落盘会把提示文案写成假文件，模型 document_outline 直接失败。
+      ...(f.binary ? { localPath: entry.path } : {}),
     });
   }, [root, relOf, onAddRef]);
 

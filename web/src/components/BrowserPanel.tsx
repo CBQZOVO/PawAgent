@@ -54,6 +54,18 @@ function titleFromUrl(url: string): string {
   try { return new URL(url).hostname || url; } catch { return url; }
 }
 
+/** 计算关闭一个标签后的剩余标签与新的 activeId；空数组时宿主应收起面板 */
+export function browserTabAfterClose(tabs: BrowserTab[], id: string, activeId: string): {
+  next: BrowserTab[];
+  nextActiveId: string;
+  shouldClosePanel: boolean;
+} {
+  const idx = tabs.findIndex((t) => t.id === id);
+  const next = tabs.filter((t) => t.id !== id);
+  const nextActiveId = activeId === id ? (next[Math.min(idx, next.length - 1)]?.id ?? '') : activeId;
+  return { next, nextActiveId, shouldClosePanel: next.length === 0 };
+}
+
 /**
  * webview 必须用稳定 ref：内联 ref 每次父组件重渲染都会先回调 null 再重新绑定，
  * 重新绑定时再设一次 src 就会触发“跳转→setTabs→重渲染→重载→再跳转”的死循环。
@@ -68,10 +80,12 @@ function WebviewPane({ id, bind, partition }: {
 }
 
 /** 内置浏览器面板：桌面端用 webview（不受目标站点 X-Frame-Options 限制），浏览器模式用 iframe */
-export default function BrowserPanel({ request, width, onClose }: {
+export default function BrowserPanel({ request, width, onClose, onClosePanel }: {
   request: BrowserRequest | null;
   width: number;
   onClose: () => void;
+  /** 最后一个标签关闭时收起整个面板（与 AgentFilePanel.onClosePanel 一致） */
+  onClosePanel?: () => void;
 }) {
   const isDesktop = !!desktop()?.isDesktop;
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
@@ -193,11 +207,13 @@ export default function BrowserPanel({ request, width, onClose }: {
   };
 
   const closeTab = (id: string) => {
-    const idx = tabsRef.current.findIndex((t) => t.id === id);
     releaseWebview(id);
-    const next = tabsRef.current.filter((t) => t.id !== id);
-    if (activeId === id) setActiveId(next[Math.min(idx, next.length - 1)]?.id ?? '');
+    const { next, nextActiveId, shouldClosePanel } = browserTabAfterClose(tabsRef.current, id, activeId);
+    setActiveId(nextActiveId);
     setTabs(next);
+    // 最后一个网页关掉后浏览器面板就没内容了，交回宿主收起；
+    // 不清空会留下一个空态面板占着右侧区域（文件预览面板已按同样方式处理）。
+    if (shouldClosePanel) onClosePanel?.();
   };
 
   const submitAddress = (e: FormEvent) => {

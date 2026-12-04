@@ -2,7 +2,8 @@
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
-import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions } from '../src/lib/session-sync.js';
+import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions, visibleSubagentSteps } from '../src/lib/session-sync.js';
+import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { loadSessionModels, resolveSessionModel, saveSessionModels } from '../src/lib/store.js';
 
 let pass = 0;
@@ -90,6 +91,57 @@ test('applyEventsToMessage：并行子代理乱序到达 subagent_start 时按 t
   assert.equal(card1.subagent?.steps[1]?.ok, false, 'in-2 应精确标记失败');
 });
 
+// 回归：子代理的思考过程（reasoning）必须作为独立步骤进卡片，且与工具步骤按顺序交错
+// （此前 runSubagent 的 forward 白名单只放行 text/tool_start/tool_done，reasoning 被丢弃，
+//   子代理在界面上只剩一串工具调用，看起来像不思考只会无脑铺开搜索）
+test('回归：子代理 reasoning 事件进卡片并与工具步骤按顺序交错', () => {
+  const init: ViewMessage = { id: 'm1', role: 'assistant', content: [], ts: 1 };
+  const updated = applyEventsToMessage(init, [
+    { type: 'tool_start', id: 'call-1', name: 'subagent', summary: '探边界' },
+    { type: 'subagent_start', id: 'sub-1', toolCallId: 'call-1', name: '探边界', agentName: 'code-explorer', task: 'x' },
+    { type: 'subagent_event', id: 'sub-1', event: { type: 'reasoning', delta: '先看整体结构，' } },
+    { type: 'subagent_event', id: 'sub-1', event: { type: 'reasoning', delta: '再定位工具实现。' } },
+    { type: 'subagent_event', id: 'sub-1', event: { type: 'tool_start', id: 'in-1', name: 'list_dir', summary: '列根目录' } },
+    { type: 'subagent_event', id: 'sub-1', event: { type: 'tool_done', id: 'in-1', name: 'list_dir', ok: true, output: 'ok' } },
+    { type: 'subagent_event', id: 'sub-1', event: { type: 'reasoning', delta: '目录已清楚，够用了。' } },
+    { type: 'subagent_done', id: 'sub-1', status: 'completed', summary: '结论', seconds: 1, rounds: 2 },
+  ]);
+  const card = updated.content[0] as Extract<ContentBlock, { type: 'tool-call' }>;
+  const steps = card.subagent?.steps ?? [];
+  assert.deepEqual(steps.map((s) => s.kind), ['reasoning', 'tool', 'reasoning'], '思考与工具按发生顺序交错');
+  assert.equal(steps[0].text, '先看整体结构，再定位工具实现。', '连续 reasoning 合并成一段');
+  assert.equal(steps[1].tool, 'list_dir');
+  assert.equal(steps[1].ok, true);
+  assert.equal(steps[2].text, '目录已清楚，够用了。', '工具之后的思考另起一段，不与前一段合并');
+});
+
+test('回归：子代理正文（text）步骤也保留，不被丢弃', () => {
+  const init: ViewMessage = { id: 'm1', role: 'assistant', content: [], ts: 1 };
+  const updated = applyEventsToMessage(init, [
+    { type: 'tool_start', id: 'call-1', name: 'subagent', summary: '探' },
+    { type: 'subagent_start', id: 'sub-1', toolCallId: 'call-1', name: '探', agentName: 'code-explorer', task: 'x' },
+    { type: 'subagent_event', id: 'sub-1', event: { type: 'text', delta: '我先看结构。' } },
+    { type: 'subagent_done', id: 'sub-1', status: 'completed', summary: '结论', seconds: 1, rounds: 1 },
+  ]);
+  const card = updated.content[0] as Extract<ContentBlock, { type: 'tool-call' }>;
+  assert.equal(card.subagent?.steps[0]?.kind, 'text');
+  assert.equal(card.subagent?.steps[0]?.text, '我先看结构。');
+});
+
+test('回归：子代理完成后末尾与结论摘要重复的 text 步骤不重复渲染，中间旁白仍保留', () => {
+  const steps = [
+    { kind: 'text' as const, text: '先查看目录结构' },
+    { kind: 'tool' as const, id: 't1', tool: 'list_dir', text: '列目录', ok: true },
+    { kind: 'text' as const, text: '最终结论：一切正常' },
+  ];
+  assert.deepEqual(
+    visibleSubagentSteps(steps, '最终结论：一切正常', false).map((s) => s.text),
+    ['先查看目录结构', '列目录'],
+  );
+  // 运行中仍实时展示所有步骤
+  assert.equal(visibleSubagentSteps(steps, '', true).length, 3);
+});
+
 test('applyEventsToMessage：思考与正文按事件顺序交错，连续思考合并', () => {
   const init: ViewMessage = { id: 'm1', role: 'assistant', content: [], ts: 1 };
   const updated = applyEventsToMessage(init, [
@@ -175,6 +227,32 @@ test('回归：权限卡插在触发它的工具块后面，不被后续工具�
   // 找不到对应工具块的卡仍要兜底显示，不能丢
   const orphan = interleavePermissionAsks(blocks, [{ toolCallId: 'gone', id: 'ask2' }]);
   assert.equal(orphan[orphan.length - 1].kind, 'asks');
+});
+
+// 回归：内置浏览器关闭最后一个标签时必须收起右侧面板
+// （此前 closeTab 只清 tabs，面板留在原地显示空态，占着右侧区域；文件预览面板早已按 onClosePanel 模式修过）
+test('回归：关闭最后一个网页标签时通知宿主收起面板，关非末尾标签时不通知', () => {
+  const tabs = [
+    { id: 'a', dedupeKey: 'http://a', url: 'http://a', title: 'A', history: ['http://a'], index: 0 },
+    { id: 'b', dedupeKey: 'http://b', url: 'http://b', title: 'B', history: ['http://b'], index: 0 },
+  ];
+  // 关掉一个还剩别的：正常切 active，不收面板
+  const mid = browserTabAfterClose(tabs, 'a', 'a');
+  assert.deepEqual(mid.next.map((t) => t.id), ['b']);
+  assert.equal(mid.nextActiveId, 'b', '关掉当前标签应切到相邻标签');
+  assert.equal(mid.shouldClosePanel, false, '还有标签时不能收面板');
+
+  // 关掉的不是当前标签：active 不变
+  const other = browserTabAfterClose(tabs, 'b', 'a');
+  assert.deepEqual(other.next.map((t) => t.id), ['a']);
+  assert.equal(other.nextActiveId, 'a');
+  assert.equal(other.shouldClosePanel, false);
+
+  // 关掉最后一个：通知宿主收面板
+  const last = browserTabAfterClose([tabs[0]], 'a', 'a');
+  assert.deepEqual(last.next, []);
+  assert.equal(last.nextActiveId, '');
+  assert.equal(last.shouldClosePanel, true, '最后一个标签关闭必须收起面板');
 });
 
 console.log(`\n${pass} 通过`);

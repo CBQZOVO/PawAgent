@@ -1,5 +1,5 @@
 // 会话合并与流式事件归位的纯函数（便于单测覆盖启动竞态与并行子代理场景）。
-import { toolStepSummary, type AgentEvent, type ContentBlock, type Session, type ViewMessage, type WidgetBlock } from '@paw/shared';
+import { toolStepSummary, type AgentEvent, type ContentBlock, type Session, type SubagentStep, type ViewMessage, type WidgetBlock } from '@paw/shared';
 
 type ToolBlock = Extract<ContentBlock, { type: 'tool-call' }>;
 
@@ -63,10 +63,11 @@ export function applyEventsToMessage(hit: ViewMessage, events: AgentEvent[]): Vi
       } else if (ev.type === 'subagent_event' && t.subagent) {
         const sub = { ...t.subagent, steps: [...t.subagent.steps] };
         const inner = ev.event;
-        if (inner.type === 'text') {
+        if (inner.type === 'text' || inner.type === 'reasoning') {
+          const kind = inner.type === 'text' ? 'text' : 'reasoning';
           const lastStep = sub.steps[sub.steps.length - 1];
-          if (lastStep?.kind === 'text') sub.steps[sub.steps.length - 1] = { ...lastStep, text: lastStep.text + inner.delta };
-          else sub.steps.push({ kind: 'text', text: inner.delta });
+          if (lastStep?.kind === kind) sub.steps[sub.steps.length - 1] = { ...lastStep, text: lastStep.text + inner.delta };
+          else sub.steps.push({ kind, text: inner.delta });
         } else if (inner.type === 'tool_start') {
           sub.steps.push({
             id: inner.id,
@@ -206,4 +207,17 @@ export function interleavePermissionAsks<B extends { id: string }, A extends { t
   const orphans = [...byTool.values()].flat();
   if (orphans.length) out.push({ kind: 'asks', asks: orphans });
   return out;
+}
+
+/**
+ * 子代理完成后，最后一轮正文同时落在 steps 末尾和下方的「结论摘要」Markdown 里；
+ * 过滤掉与结论摘要完全重复的末尾 text 步骤，保留中间轮次的旁白，避免展开卡片看到两份结论。
+ */
+export function visibleSubagentSteps(steps: SubagentStep[], summary: string, running: boolean): SubagentStep[] {
+  if (running || !summary || steps.length === 0) return steps;
+  const last = steps[steps.length - 1];
+  if (last.kind === 'text' && last.text.trim() === summary.trim()) {
+    return steps.slice(0, -1);
+  }
+  return steps;
 }

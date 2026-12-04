@@ -260,6 +260,37 @@ await atest('内置 code-explorer 定义可加载，白名单不含 subagent/run
   assert.ok(!ce!.tools.includes('run_command'), '只读子代理不给 shell');
 });
 
+// 验收：code-explorer 具备完整只读探查能力——读文档、看图、查 git、查外部资料都该有
+// （历史遗留：曾有 write_file/edit_file/delete_file 却没有 document_*/read_image/git_*/web_fetch，
+//   只读探查代理能写却不能读 docx、不能看图、不能查 diff，能力自相矛盾）
+await atest('happy：code-explorer 具备完整只读探查工具（文档/图片/git/网页）', async () => {
+  const ce = (await loadSubagents(null)).find((d) => d.name === 'code-explorer');
+  assert.ok(ce);
+  // 二进制文档解析：read_file 读不了 docx/xlsx/pptx/pdf，只能靠这三个
+  for (const t of ['document_text', 'document_outline', 'document_parse']) {
+    assert.ok(ce!.tools.includes(t), `code-explorer 应能读二进制文档：缺 ${t}`);
+  }
+  // 看图：调用方给截图路径时应能直接看，而不是按文字描述猜
+  assert.ok(ce!.tools.includes('read_image'), 'code-explorer 应能看图');
+  // git 只读三件套：判断「原有设计还是近期改动」比通读代码快
+  for (const t of ['git_status', 'git_diff', 'git_log']) {
+    assert.ok(ce!.tools.includes(t), `code-explorer 应能查 git（只读）：缺 ${t}`);
+  }
+  // 网页：web_search 找资料 + web_fetch 抓正文
+  assert.ok(ce!.tools.includes('web_search'));
+  assert.ok(ce!.tools.includes('web_fetch'), 'code-explorer 应能抓取指定页面正文');
+  // 仍不给 shell 与写 git（保持只读探查定位，落地执行交给 general）
+  assert.ok(!ce!.tools.includes('run_command'), '仍不给 shell');
+  for (const t of ['git_commit', 'git_push', 'git_revert']) {
+    assert.ok(!ce!.tools.includes(t), `探查代理不做提交类操作：不应有 ${t}`);
+  }
+  // 提示词必须交代这些工具的用法，否则模型不知道有就用
+  assert.match(ce!.prompt, /document_text/, '提示词应说明文档工具');
+  assert.match(ce!.prompt, /read_image/, '提示词应说明看图工具');
+  assert.match(ce!.prompt, /git_log/, '提示词应说明 git 只读工具');
+  assert.match(ce!.prompt, /web_fetch/, '提示词应说明网页抓取');
+});
+
 await atest('内置 code-review 使用主模型，权限仅限读取代码和差异', async () => {
   const reviewer = (await loadSubagents(null)).find((d) => d.name === 'code-review');
   assert.ok(reviewer);
@@ -275,6 +306,62 @@ await atest('内置 skill-evaluator 只读，用于 Darwin Skill 独立评分', 
   assert.ok(!evaluator.tools.includes('write_file'));
   assert.ok(!evaluator.tools.includes('run_command'));
   assert.ok(!evaluator.tools.includes('subagent'));
+});
+
+// 验收：general 是能读能写的通用子代理（与只读的 code-explorer 互补）
+await atest('happy：内置 general 可加载，具备读+写+命令+验证全套权限但不能递归', async () => {
+  const g = (await loadSubagents(null)).find((d) => d.name === 'general');
+  assert.ok(g, '应有内置 general');
+  assert.equal(g!.model, undefined, '跟主模型');
+  // 读
+  for (const t of ['read_file', 'search_file', 'search_content', 'list_dir']) {
+    assert.ok(g!.tools.includes(t), `general 应能读：缺 ${t}`);
+  }
+  // 写 / 改
+  for (const t of ['write_file', 'edit_file', 'delete_file']) {
+    assert.ok(g!.tools.includes(t), `general 应能写：缺 ${t}`);
+  }
+  // 跑命令与验证
+  assert.ok(g!.tools.includes('run_command'), 'general 应能跑命令验证');
+  assert.ok(g!.tools.includes('git_diff'), 'general 应能看差异');
+  assert.ok(g!.tools.includes('todo_write'), 'general 应能维护任务清单');
+  // 硬边界：不能递归派生、不给破坏性 git 入口
+  assert.ok(!g!.tools.includes('subagent'), '不能递归派生');
+  for (const t of ['git_push', 'git_commit', 'git_revert']) {
+    assert.ok(!g!.tools.includes(t), `提交类操作留给主代理与用户：不应有 ${t}`);
+  }
+  // 提示词必须交代「改完要验证」，否则等于只读探查
+  assert.match(g!.prompt, /验证/, '提示词应要求改完验证');
+});
+
+await atest('happy：general 子代理真的能写文件（白名单放行写工具，非只读）', async () => {
+  const g = (await loadSubagents(null)).find((d) => d.name === 'general');
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-general-'));
+  try {
+    const target = path.join(box, 'a.txt');
+    // 以 general 的白名单执行写工具：应成功（证明它不是只读代理）
+    const w = await executeTool('write_file', { path: target, content: 'hello from general' }, 'gw-1', {
+      workspace: box, allowedTools: g!.tools,
+    });
+    assert.equal(w.isError, false, `general 白名单下 write_file 应成功：${w.content}`);
+    assert.equal(await fsRead(target, 'utf-8'), 'hello from general');
+
+    const e = await executeTool('edit_file', { path: target, old_string: 'hello', new_string: 'hi' }, 'ge-1', {
+      workspace: box, allowedTools: g!.tools,
+    });
+    assert.equal(e.isError, false, `general 白名单下 edit_file 应成功：${e.content}`);
+    assert.equal(await fsRead(target, 'utf-8'), 'hi from general');
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
+});
+
+await atest('对照：code-explorer 仍不给 run_command，general 给（两者定位不重叠）', async () => {
+  const defs = await loadSubagents(null);
+  const ce = defs.find((d) => d.name === 'code-explorer');
+  const g = defs.find((d) => d.name === 'general');
+  assert.ok(!ce!.tools.includes('run_command'), 'code-explorer 保持只读探查');
+  assert.ok(g!.tools.includes('run_command'), 'general 负责落地执行');
 });
 
 await atest('白名单硬校验：子代理点名 run_command 被拒绝', async () => {
@@ -526,6 +613,24 @@ await atest('memory：save → search → 更新 → delete 全链路', async ()
   assert.match(del.content, /已删除/);
   const gone = await executeTool('memory_search', { query: '更新后的内容' }, 'm5', {});
   assert.match(gone.content, /没有匹配/);
+});
+
+// 回归：memory_save 漏传必填参数时报错必须点名缺哪个字段
+// （2026-12-03 会话 vu8bovak 实锤：模型只带 content+id 调用，原报错「title 和 content 都不能为空」
+//   没说清缺哪个，模型不知道自己漏了 title，反复重试白烧一整轮）
+await atest('回归：memory_save 缺参数时点名具体缺失字段', async () => {
+  const noTitle = await executeTool('memory_save', { content: '只有内容' }, 'mt1', {});
+  assert.equal(noTitle.isError, true);
+  assert.match(noTitle.content, /缺少必填参数 title/, '只缺 title 时点名 title');
+  assert.ok(!/缺少必填参数 title、content/.test(noTitle.content), 'content 已传时不能误报也缺 content');
+
+  const noContent = await executeTool('memory_save', { title: '只有标题' }, 'mt2', {});
+  assert.equal(noContent.isError, true);
+  assert.match(noContent.content, /缺少必填参数 content/, '只缺 content 时点名 content');
+
+  const neither = await executeTool('memory_save', {}, 'mt3', {});
+  assert.equal(neither.isError, true);
+  assert.match(neither.content, /title、content/, '两个都缺时一起点名');
 });
 
 await atest('memory：workspace 维度隔离（项目记忆互不可见）', async () => {
@@ -1117,7 +1222,6 @@ await atest('循环流畅性回归：search_content 单大日志文件 + context
     assert.deepEqual(emitted[0], { type: 'open_browser', url: 'https://v2ex.com/', title: 'V2EX' });
     const obBad = await executeTool('open_browser', { url: 'javascript:alert(1)' }, 'ob-2', {});
     assert.equal(obBad.isError, true);
-
     // 5) 多子仓库工作区：git_log(file="subrepo-a/...") 自动定位子仓库；根目录 git_status 提示子仓库名
     const subRepo = path.join(box, 'subrepo-a');
     await mkdirFs(subRepo, { recursive: true });
@@ -1220,6 +1324,83 @@ await atest('apiBase & parseModelList：兼容标准 OpenAI / 带版本后缀网
     ['hy-a', 'hy-b'],
   );
   assert.deepEqual(parseModelList(null), []);
+});
+
+// 回归：run_command 超时错误只说「超时」，模型不知道 timeout_ms 可调、也不知道该改后台
+// （2026-12-03 会话 vu8bovak 实锤：19 次 run_command 失败全是默认 30s 到点，
+//   模型换写法硬顶 find 扫 jar，白烧多轮；schema 里的 timeout_ms/background 从没被用上）
+await atest('回归：run_command 超时错误必须给出可恢复指引（timeout_ms / background / 缩小范围）', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-rc-timeout-'));
+  try {
+    const slow = await executeTool('run_command', { cmd: 'sleep 5', timeout_ms: 1000 }, 'rc-to-1', { workspace: box });
+    assert.equal(slow.isError, true);
+    assert.match(slow.content, /超时（1000ms）/, '如实报出实际超时值');
+    assert.match(slow.content, /timeout_ms/, '提示可调大超时');
+    assert.match(slow.content, /300000/, '给出上限');
+    assert.match(slow.content, /background=true/, '提示长任务改后台');
+    assert.match(slow.content, /get_terminal_output/, '提示如何取后台结果');
+    assert.match(slow.content, /daemon=true/, '提示常驻服务');
+    assert.match(slow.content, /不要原样重跑/, '明确禁止原样重试');
+
+    // 超时后进程组必须被清掉，不能留孤儿 sleep
+    const left = execFileSync('bash', ['-lc', 'pgrep -f "sleep 5" | wc -l'], { encoding: 'utf8' }).trim();
+    assert.equal(left, '0', '超时命令不得残留后台进程');
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
+});
+
+// 回归：open_browser 拒绝本地 HTML 路径，模型被迫自己起 http 服务白跑几轮
+// （2026-12-03 会话 vu8bovak 实锤：它对 file:///…/算税计税底稿.html 被「仅支持 http/https」拒绝，
+//   只好自己起 python http.server 再 curl 探活，端口和生命周期全靠它自己管）
+await atest('回归：open_browser 支持本地 .html 路径与 file:// URL，走隔离预览服务', async () => {
+  const { startStaticHtmlServer } = await import('../src/static-html-server.js');
+  const { writeFile: writeFs } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const srv = await startStaticHtmlServer();
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-ob-'));
+  try {
+    const html = path.join(box, '原型.html');
+    await writeFs(html, '<html><body>ok</body></html>');
+
+    // 1) 绝对路径：不再报错，改发隔离预览地址
+    const emitted: any[] = [];
+    const byPath = await executeTool('open_browser', { url: html }, 'ob-local-1', { emit: (ev) => emitted.push(ev) });
+    assert.equal(byPath.isError, false, `本地 HTML 路径应可打开：${byPath.content}`);
+    assert.equal(emitted.length, 1);
+    assert.match(emitted[0].url, /^http:\/\/127\.0\.0\.1:\d+\/static-html\/[\w-]+\//, '走隔离预览服务而非 file://');
+    assert.equal(emitted[0].key, `preview:${html}`, '与写文件后的自动预览共用同一 key，只刷新同一标签');
+    assert.match(byPath.content, /无需自己起 http 服务/, '明确告知模型不必自建服务');
+
+    // 2) file:// URL（含中文与空格编码、query/hash 后缀透传）同样支持
+    const emitted2: any[] = [];
+    const byFileUrl = await executeTool('open_browser', { url: `${pathToFileURL(html).href}?tab=1#top` }, 'ob-local-2', { emit: (ev) => emitted2.push(ev) });
+    assert.equal(byFileUrl.isError, false, `file:// URL 应可打开：${byFileUrl.content}`);
+    assert.match(emitted2[0].url, /^http:\/\/127\.0\.0\.1:\d+\/static-html\/.+\?tab=1#top$/);
+
+    // 2b) 回归：带远端 host 的 file:// URL 必须拒绝，不能忽略 hostname 误读本机文件
+    const remoteFile = await executeTool('open_browser', { url: `file://evil.com${html}` }, 'ob-local-2b', {});
+    assert.equal(remoteFile.isError, true, 'file://evil.com/... 必须被拒绝');
+
+    // 3) 非 HTML 本地文件仍拒绝（不能借预览服务读任意文件）
+    const txt = path.join(box, 'notes.txt');
+    await writeFs(txt, 'hello');
+    const notHtml = await executeTool('open_browser', { url: txt }, 'ob-local-3', {});
+    assert.equal(notHtml.isError, true, '非 .html/.htm 本地文件必须拒绝');
+
+    // 4) 不存在的 HTML 明确报「文件不存在」，不静默成功
+    const missing = await executeTool('open_browser', { url: path.join(box, '没有这个.html') }, 'ob-local-4', {});
+    assert.equal(missing.isError, true);
+    assert.match(missing.content, /不存在/);
+
+    // 5) 原有安全边界不松动：javascript: 等协议依旧拒绝
+    const bad = await executeTool('open_browser', { url: 'javascript:alert(1)' }, 'ob-local-5', {});
+    assert.equal(bad.isError, true);
+  } finally {
+    await rm(box, { recursive: true, force: true });
+    await srv.close();
+  }
 });
 
 await rm(tmp, { recursive: true, force: true });

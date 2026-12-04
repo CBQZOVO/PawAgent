@@ -121,10 +121,10 @@ export function toolStepSummary(
   }
 }
 
-/** 子代理过程里透传给前端的一步（text 增量合并成段，工具调用单条） */
+/** 子代理过程里透传给前端的一步（text 增量合并成段，工具调用单条，reasoning 增量合并成段） */
 export interface SubagentStep {
   id?: string;
-  kind: 'text' | 'tool' | 'error';
+  kind: 'text' | 'tool' | 'error' | 'reasoning';
   text: string;
   tool?: string;
   ok?: boolean;

@@ -1666,6 +1666,12 @@ button { font-family: inherit; cursor: pointer; }
 .subagent-step-dot.ok { background: var(--success); }
 .subagent-step-dot.fail { background: var(--danger); }
 .subagent-step.error { color: var(--danger); }
+/* 思考过程：整段保留换行（推演常有多段），弱化颜色与工具步骤区分开 */
+.subagent-step.reasoning { align-items: flex-start; color: var(--text-secondary); font-size: 11.5px; line-height: 1.55; }
+.subagent-step.reasoning span { white-space: pre-wrap; overflow: visible; text-overflow: clip; color: inherit; }
+.subagent-reasoning-icon { flex: 0 0 auto; margin-top: 3px; color: var(--text-placeholder); }
+.subagent-step.text { color: var(--text-regular); }
+.subagent-step.text span, .subagent-step.text { white-space: pre-wrap; }
 .subagent-running { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--brand); padding: 3px 0; }
 /* 结论是模型生成的 Markdown，单独做成浅色软面板，不再像一坨纯文本工具日志 */
 .subagent-summary-label { font-size: 10.5px; font-weight: 650; letter-spacing: .04em; color: var(--text-placeholder); margin-top: 4px; }

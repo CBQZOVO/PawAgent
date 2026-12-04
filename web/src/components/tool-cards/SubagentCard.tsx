@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Bot, Check, ChevronDown, ExternalLink } from 'lucide-react';
+import { Bot, Brain, Check, ChevronDown, ExternalLink } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
+import { visibleSubagentSteps } from '../../lib/session-sync';
 import type { CardProps, ToolCardMeta } from './types';
 import { LoadingDots } from './shared';
 import Markdown from '../Markdown';
@@ -30,6 +31,7 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
   const dotClass = subagent.status === 'completed' ? ' ok' : running ? ' running' : ' fail';
   const dot = subagent.status === 'completed' ? <Check size={11} /> : running ? <LoadingDots light /> : '!';
   const summary = running ? '' : summaryBody(tool.output || '');
+  const steps = visibleSubagentSteps(subagent.steps, summary, running);
 
   return (
     <div className={'tool-card subagent-card' + (visible ? ' open' : '')}>
@@ -48,15 +50,23 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
       </button>
       {visible && (
         <div className="subagent-body">
-          {subagent.steps.map((st, i) => (
+          {steps.map((st, i) => (
             st.kind === 'tool' ? (
               <div key={i} className="subagent-step tool">
                 <span className={'subagent-step-dot' + (st.ok === false ? ' fail' : st.ok ? ' ok' : '')} />
                 <code>{st.tool}</code>
                 <span>{toolStepSummary(st.tool || '', {}, st.text !== st.tool ? st.text : undefined)}</span>
               </div>
+            ) : st.kind === 'reasoning' ? (
+              // 子代理的思考过程：与工具步骤交错展示，让用户看得到它「先想再搜」而不是无脑铺开搜索
+              <div key={i} className="subagent-step reasoning">
+                <Brain size={11} className="subagent-reasoning-icon" />
+                <span>{st.text}</span>
+              </div>
             ) : st.kind === 'error' ? (
               <div key={i} className="subagent-step error">{st.text}</div>
+            ) : st.kind === 'text' ? (
+              <div key={i} className="subagent-step text">{st.text}</div>
             ) : null
           ))}
           {running && <div className="subagent-running"><LoadingDots /> 子代理正在工作…</div>}

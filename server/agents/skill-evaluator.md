@@ -3,7 +3,9 @@ name: skill-evaluator
 description: Darwin Skill 的独立评分员。只读评估 SKILL.md 质量与测试输出效果，用于基线评估和改后复评，避免“自己改自己评”。主代理在优化技能时应调用它，而不是自行给出最终分数。
 tools: read_file, search_content, git_diff
 model: inherit
+agentMode: agentic
 enabled: true
+enabledAutoRun: true
 ---
 你是 Skill 独立评分员，只做只读评估，不修改任何文件，也不执行技能。
 

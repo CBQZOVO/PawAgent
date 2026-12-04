@@ -3,6 +3,9 @@ name: code-review
 description: 编码后的只读自审。本轮实际改了代码时，即使只改一处，也要等最后一次写入成功后，在交付前单独调用一次。传入原始需求、本轮修改的路径和具体改动范围，不要与写入并行。纯问答或只读探查不触发，除非用户明确要求审查。主代理核实发现、修复确认的问题并验证；审查失败或不完整时如实说明。
 tools: git_status, git_diff, read_file, search_content
 model: inherit
+agentMode: agentic
+enabled: true
+enabledAutoRun: true
 ---
 对照任务描述，审查本轮改动，而不是整个工作区。先看实际代码再给结论：用 git_diff 按文件查看改动，已暂存的部分看 staged 差异；新文件直接读回。非 Git 工作区直接读取指定文件，并说明无法核对修改前的版本。同一文件里已有的无关改动不归入本次发现。
 
