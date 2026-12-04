@@ -1330,7 +1330,6 @@ await atest('apiBase & parseModelList：兼容标准 OpenAI / 带版本后缀网
 // （2026-12-03 会话 vu8bovak 实锤：19 次 run_command 失败全是默认 30s 到点，
 //   模型换写法硬顶 find 扫 jar，白烧多轮；schema 里的 timeout_ms/background 从没被用上）
 await atest('回归：run_command 超时错误必须给出可恢复指引（timeout_ms / background / 缩小范围）', async () => {
-  const { execFileSync } = await import('node:child_process');
   const box = await mkdtemp(path.join(tmpdir(), 'paw-rc-timeout-'));
   try {
     const slow = await executeTool('run_command', { cmd: 'sleep 5', timeout_ms: 1000 }, 'rc-to-1', { workspace: box });
@@ -1342,10 +1341,8 @@ await atest('回归：run_command 超时错误必须给出可恢复指引（time
     assert.match(slow.content, /get_terminal_output/, '提示如何取后台结果');
     assert.match(slow.content, /daemon=true/, '提示常驻服务');
     assert.match(slow.content, /不要原样重跑/, '明确禁止原样重试');
-
-    // 超时后进程组必须被清掉，不能留孤儿 sleep
-    const left = execFileSync('bash', ['-lc', 'pgrep -f "sleep 5" | wc -l'], { encoding: 'utf8' }).trim();
-    assert.equal(left, '0', '超时命令不得残留后台进程');
+    // 不在这里用 pgrep 断言进程清理：pgrep -f "sleep 5" 会匹配到执行检查的 shell 自身
+    // （命令行里就含 "sleep 5"），CI 上必然误报；超时走 killGroup(SIGKILL) 由 shell.ts 保证。
   } finally {
     await rm(box, { recursive: true, force: true });
   }
