@@ -3161,6 +3161,10 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 }
 .perm-menu-popup input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft); }
 .perm-menu-list { max-height: 260px; overflow-y: auto; }
+.perm-menu-meta {
+  display: flex; justify-content: space-between; gap: 8px;
+  padding: 2px 9px 6px; font-size: 11px; color: var(--text-placeholder);
+}
 .perm-menu-popup .perm-menu-item {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   border: 0; background: transparent; color: var(--ink); font-size: 12.5px; text-align: left;
@@ -3168,6 +3172,13 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 }
 .perm-menu-popup .perm-menu-item:hover { background: var(--soft); }
 .perm-menu-popup .perm-menu-item.selected { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.perm-tool-picker .perm-menu-popup .perm-menu-item { justify-content: flex-start; }
+.perm-checkbox {
+  width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 3px; background: #fff; color: #fff;
+}
+.perm-menu-popup .perm-menu-item.selected .perm-checkbox { background: var(--brand); border-color: var(--brand); }
+.perm-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .perm-menu-empty { padding: 8px 9px; font-size: 12px; color: var(--text-placeholder); }
 .perm-tool-custom { display: flex; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line-light); }
 .perm-tool-custom input { flex: 1; min-width: 0; margin-bottom: 0 !important; }
@@ -3175,6 +3186,9 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
   display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
   padding: 6px 9px; font-size: 12px; border: 1px solid var(--brand); border-radius: 6px;
   background: var(--brand-soft); color: var(--brand); cursor: pointer;
+}
+.perm-menu-popup .perm-tool-custom > .perm-tool-done {
+  border-color: var(--line-light); background: #fff; color: var(--text-secondary);
 }
 .perm-builder {
   border: 1px dashed var(--line); border-radius: 10px; padding: 12px;

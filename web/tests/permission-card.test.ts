@@ -107,6 +107,7 @@ test('回归：权限页工作区与规则类型不再使用原生下拉', () =>
   assert.doesNotMatch(html, /<select/);
   assert.match(html, /选择工作区/);
   assert.match(html, /选择工具/);
+  assert.match(html, /可多选/);
 });
 
 console.log(`\n${pass}/6 permission-card tests passed`);

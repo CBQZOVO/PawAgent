@@ -130,7 +130,7 @@ function ToolMultiPicker({ options, selected, onToggle, label = '选择工具' }
     setCustom('');
     setSearch('');
   };
-  const triggerText = selected.length ? `${label}（已选 ${selected.length}）` : label;
+  const triggerText = selected.length ? `${label}（已选 ${selected.length}）` : `${label}（可多选）`;
   return (
     <div className="perm-menu-wrap perm-tool-picker" ref={ref}>
       <button type="button" className="perm-menu-trigger" onClick={() => setOpen((v) => !v)} title={triggerText} aria-label={label}>
@@ -142,13 +142,16 @@ function ToolMultiPicker({ options, selected, onToggle, label = '选择工具' }
             type="text" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus
             placeholder="搜索已有工具" aria-label="搜索已有工具"
           />
-          <div className="perm-menu-list">
+          <div className="perm-menu-meta"><span>可多选，点击可反复切换</span><span>已选 {selected.length}</span></div>
+          <div className="perm-menu-list" role="listbox" aria-multiselectable="true">
             {filtered.map((o) => (
               <button
-                type="button" key={o} className={`perm-menu-item${selected.includes(o) ? ' selected' : ''}`}
+                type="button" key={o} role="option" aria-selected={selected.includes(o)}
+                className={`perm-menu-item${selected.includes(o) ? ' selected' : ''}`}
                 onClick={() => onToggle(o)}
               >
-                <span>{o}</span>{selected.includes(o) && <Check size={13} />}
+                <span className="perm-checkbox">{selected.includes(o) && <Check size={11} />}</span>
+                <span className="perm-item-name">{o}</span>
               </button>
             ))}
             {!filtered.length && <div className="perm-menu-empty">没有匹配的工具，可在下方自己输入</div>}
@@ -160,6 +163,7 @@ function ToolMultiPicker({ options, selected, onToggle, label = '选择工具' }
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } }}
             />
             <button type="button" onClick={addCustom}><Plus size={13} /> 添加</button>
+            <button type="button" className="perm-tool-done" onClick={close}>完成</button>
           </div>
         </div>
       )}
