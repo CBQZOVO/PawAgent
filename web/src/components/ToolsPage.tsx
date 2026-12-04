@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Boxes, Check, ChevronDown, FolderGit2, Link2, Plug, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { Boxes, Check, ChevronDown, FolderGit2, Link2, Plug, Plus, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import type { WorkspacePermission } from '@paw/shared';
 import {
   getKnownToolNames,
@@ -130,9 +130,7 @@ function ToolMultiPicker({ options, selected, onToggle, label = '选择工具' }
     setCustom('');
     setSearch('');
   };
-  const triggerText = selected.length
-    ? `已选 ${selected.length}：${selected.slice(0, 2).join('、')}${selected.length > 2 ? '…' : ''}`
-    : label;
+  const triggerText = selected.length ? `${label}（已选 ${selected.length}）` : label;
   return (
     <div className="perm-menu-wrap perm-tool-picker" ref={ref}>
       <button type="button" className="perm-menu-trigger" onClick={() => setOpen((v) => !v)} title={triggerText} aria-label={label}>
@@ -207,6 +205,7 @@ export default function ToolsPage({
   const [wsRuleInput, setWsRuleInput] = useState('');
   const [wsSaving, setWsSaving] = useState(false);
   const [wsMsg, setWsMsg] = useState('');
+  const [showRuleHelp, setShowRuleHelp] = useState(false);
 
   // 已有工具候选：内置/外置插件 + MCP，进入权限页时加载一次
   const [knownTools, setKnownTools] = useState<string[]>(() => [...new Set(initialKnownTools ?? [])].sort());
@@ -400,12 +399,30 @@ export default function ToolsPage({
             {t === 'plugins' && <PluginsPage />}
             {t === 'connections' && <ConnectionsPage />}
             {t === 'permissions' && (
-              <div className="perm-global-page">
-                <section className="perm-section">
-                  <div className="perm-global-head">工作区工具许可（实时生效）</div>
-                  <p className="perm-global-note">
-                    统一保存在 <code>~/.paw/workspace-permissions.json</code>（不污染项目仓库），对该工作区下<strong>所有已有会话与新会话立即生效</strong>，无需改代码。支持整工具名（如 <code>git_push</code>、<code>docker_container_manage</code>）或细粒度模式（如 <code>run_command(pnpm *)</code>、<code>docker_container_manage(exec:psql *)</code>、<code>call_api(conn:POST *)</code>）；禁止规则优先于允许规则，只读计划模式（plan）下仍不会执行写操作。
-                  </p>
+              <div className="perm-page">
+                <section className="perm-card">
+                  <div className="perm-card-head">
+                    <div>
+                      <div className="perm-card-title">工作区工具许可</div>
+                      <div className="perm-card-sub">对该工作区所有会话实时生效 · 存于 ~/.paw/workspace-permissions.json</div>
+                    </div>
+                    <button type="button" className="perm-help-toggle" onClick={() => setShowRuleHelp((v) => !v)}>
+                      {showRuleHelp ? '收起说明' : '规则说明'}
+                    </button>
+                  </div>
+                  {showRuleHelp && (
+                    <div className="perm-help">
+                      <div>整工具名：<code>git_push</code>、<code>docker_container_manage</code></div>
+                      <div>细粒度模式：<code>run_command(pnpm *)</code>、<code>docker_container_manage(exec:psql *)</code></div>
+                      <div>禁止规则优先于允许规则；plan 模式下仍不会执行写操作。</div>
+                      <div className="perm-help-chips">
+                        <span>常用：</span>
+                        {QUICK_RULE_EXAMPLES.map((ex) => (
+                          <button key={ex} type="button" className="perm-chip" onClick={() => { setWsRuleInput(ex); setWsMsg(''); }}>{ex}</button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="perm-ws-picker">
                     <FolderGit2 size={15} className="perm-ws-icon" />
                     <MenuSelect
@@ -414,101 +431,108 @@ export default function ToolsPage({
                       onSelect={(v) => { setSelectedWs(v); setWsMsg(''); }}
                     />
                   </div>
-                  <form className="perm-global-add" onSubmit={(e) => {
+                  <form className="perm-builder" onSubmit={(e) => {
                     e.preventDefault();
                     void addWorkspaceRule(mergeToolRuleSelection(wsRuleSelected, wsRuleInput));
                   }}>
-                    <MenuSelect
-                      label="规则类型" options={['allow', 'deny']} value={wsRuleKind}
-                      formatOption={(v) => v === 'allow' ? '允许' : '禁止'}
-                      onSelect={(v) => setWsRuleKind(v as 'allow' | 'deny')}
-                    />
-                    <ToolMultiPicker
-                      options={toolOptions} selected={wsRuleSelected}
-                      onToggle={(v) => setWsRuleSelected((prev) => prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v])}
-                    />
-                    <input
-                      type="text"
-                      value={wsRuleInput}
-                      onChange={(e) => { setWsRuleInput(e.target.value); setWsMsg(''); }}
-                      placeholder="或输入工具名/模式规则，如 run_command(pnpm *)"
-                      aria-label="要添加的工作区权限规则"
-                    />
-                    <button type="submit" disabled={!selectedWs.trim() || (!wsRuleSelected.length && !wsRuleInput.trim()) || wsSaving}>
-                      <Plus size={14} /> {wsSaving ? '保存中…' : '添加规则'}
-                    </button>
-                  </form>
-                  <div className="perm-quick-chips">
-                    <span>常用示例：</span>
-                    {QUICK_RULE_EXAMPLES.map((ex) => (
-                      <button
-                        key={ex}
-                        type="button"
-                        className="perm-chip"
-                        onClick={() => { setWsRuleInput(ex); setWsMsg(''); }}
-                      >
-                        {ex}
+                    <div className="perm-builder-top">
+                      <span className="perm-builder-label">新增规则</span>
+                      <div className="perm-kind-switch" role="group" aria-label="规则类型">
+                        <button type="button" className={wsRuleKind === 'allow' ? 'active allow' : ''} onClick={() => setWsRuleKind('allow')}>允许</button>
+                        <button type="button" className={wsRuleKind === 'deny' ? 'active deny' : ''} onClick={() => setWsRuleKind('deny')}>禁止</button>
+                      </div>
+                    </div>
+                    <div className="perm-builder-row">
+                      <ToolMultiPicker
+                        options={toolOptions} selected={wsRuleSelected}
+                        onToggle={(v) => setWsRuleSelected((prev) => prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v])}
+                      />
+                      <input
+                        type="text" value={wsRuleInput}
+                        onChange={(e) => { setWsRuleInput(e.target.value); setWsMsg(''); }}
+                        placeholder="或输入工具名 / 模式规则"
+                        aria-label="要添加的工作区权限规则"
+                      />
+                      <button type="submit" disabled={!selectedWs.trim() || (!wsRuleSelected.length && !wsRuleInput.trim()) || wsSaving}>
+                        <Plus size={14} /> {wsSaving ? '保存中…' : '添加规则'}
                       </button>
-                    ))}
-                  </div>
+                    </div>
+                    {wsRuleSelected.length > 0 && (
+                      <div className="perm-selected-chips">
+                        {wsRuleSelected.map((rule) => (
+                          <button key={rule} type="button" className="perm-selected-chip" title="移除已选" onClick={() => setWsRuleSelected((prev) => prev.filter((x) => x !== rule))}>
+                            <code>{rule}</code><X size={12} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </form>
                   {wsMsg && <div className={`perm-global-msg ${wsMsg.startsWith('已写入') ? 'ok' : 'err'}`}>{wsMsg}</div>}
+                  <div className="perm-list-head">
+                    <span>当前规则</span>
+                    <span>{currentWsPerm.allow.length + currentWsPerm.deny.length} 条</span>
+                  </div>
                   {!selectedWs.trim() ? (
-                    <div className="perm-global-empty">请先在左侧选择或添加一个工作区。</div>
+                    <div className="perm-global-empty">请先选择或输入一个工作区。</div>
                   ) : currentWsPerm.allow.length === 0 && currentWsPerm.deny.length === 0 ? (
-                    <div className="perm-global-empty">当前工作区尚未配置专属规则（也可在会话审批卡上点「本工作区允许」一键记住）。</div>
+                    <div className="perm-global-empty">还没有专属规则，可在上图审批卡点「本工作区允许」一键记住。</div>
                   ) : (
                     <div className="perm-global-list">
                       {currentWsPerm.allow.map((rule) => (
                         <div className="perm-global-row" key={`allow:${rule}`}>
-                          <div className="perm-rule-cell">
-                            <span className="perm-rule-badge allow">允许</span>
-                            <code>{rule}</code>
-                          </div>
-                          <button type="button" title="移除该工作区允许规则" onClick={() => void removeWorkspaceRule('allow', rule)}>
-                            <Trash2 size={14} />
-                          </button>
+                          <div className="perm-rule-cell"><span className="perm-rule-badge allow">允许</span><code>{rule}</code></div>
+                          <button type="button" title="移除该工作区允许规则" onClick={() => void removeWorkspaceRule('allow', rule)}><Trash2 size={14} /></button>
                         </div>
                       ))}
                       {currentWsPerm.deny.map((rule) => (
                         <div className="perm-global-row" key={`deny:${rule}`}>
-                          <div className="perm-rule-cell">
-                            <span className="perm-rule-badge deny">禁止</span>
-                            <code>{rule}</code>
-                          </div>
-                          <button type="button" title="移除该工作区禁止规则" onClick={() => void removeWorkspaceRule('deny', rule)}>
-                            <Trash2 size={14} />
-                          </button>
+                          <div className="perm-rule-cell"><span className="perm-rule-badge deny">禁止</span><code>{rule}</code></div>
+                          <button type="button" title="移除该工作区禁止规则" onClick={() => void removeWorkspaceRule('deny', rule)}><Trash2 size={14} /></button>
                         </div>
                       ))}
                     </div>
                   )}
                 </section>
 
-                <hr className="perm-divider" />
-
-                <section className="perm-section">
-                  <div className="perm-global-head">全局新会话默认许可（跨工作区）</div>
-                  <p className="perm-global-note">仅作为之后新建会话的默认许可；已有会话不受追溯影响。run_command、call_api、Git 推送/回滚不能跨工作区全局放行，请在上方按工作区配置。</p>
-                  <form className="perm-global-add" onSubmit={(e) => {
+                <section className="perm-card">
+                  <div className="perm-card-head">
+                    <div>
+                      <div className="perm-card-title">全局新会话默认许可</div>
+                      <div className="perm-card-sub">跨工作区 · 只影响之后新建的会话 · run_command、call_api、Git 推送/回滚不支持</div>
+                    </div>
+                  </div>
+                  <form className="perm-builder" onSubmit={(e) => {
                     e.preventDefault();
                     void addGlobal(mergeToolRuleSelection(globalSelected, toolInput));
                   }}>
-                    <ToolMultiPicker
-                      options={toolOptions} selected={globalSelected}
-                      onToggle={(v) => setGlobalSelected((prev) => prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v])}
-                    />
-                    <input
-                      type="text"
-                      value={toolInput}
-                      onChange={(e) => { setToolInput(e.target.value); setAddMsg(''); }}
-                      placeholder="或输入工具名，如 write_file"
-                      aria-label="要添加的工具名"
-                    />
-                    <button type="submit" disabled={(!globalSelected.length && !toolInput.trim()) || adding}>
-                      <Plus size={14} /> {adding ? '添加中…' : '添加'}
-                    </button>
+                    <div className="perm-builder-top"><span className="perm-builder-label">添加工具</span></div>
+                    <div className="perm-builder-row">
+                      <ToolMultiPicker
+                        options={toolOptions} selected={globalSelected}
+                        onToggle={(v) => setGlobalSelected((prev) => prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v])}
+                      />
+                      <input
+                        type="text" value={toolInput}
+                        onChange={(e) => { setToolInput(e.target.value); setAddMsg(''); }}
+                        placeholder="或输入工具名"
+                        aria-label="要添加的工具名"
+                      />
+                      <button type="submit" disabled={(!globalSelected.length && !toolInput.trim()) || adding}>
+                        <Plus size={14} /> {adding ? '添加中…' : '添加'}
+                      </button>
+                    </div>
+                    {globalSelected.length > 0 && (
+                      <div className="perm-selected-chips">
+                        {globalSelected.map((tool) => (
+                          <button key={tool} type="button" className="perm-selected-chip" title="移除已选" onClick={() => setGlobalSelected((prev) => prev.filter((x) => x !== tool))}>
+                            <code>{tool}</code><X size={12} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </form>
                   {addMsg && <div className={`perm-global-msg ${addMsg.startsWith('已添加') ? 'ok' : 'err'}`}>{addMsg}</div>}
+                  <div className="perm-list-head"><span>已允许工具</span><span>{globalAllow.length} 个</span></div>
                   {globalAllow.length === 0 ? (
                     <div className="perm-global-empty">尚未设置全局许可。</div>
                   ) : (
@@ -516,9 +540,7 @@ export default function ToolsPage({
                       {globalAllow.map((tool) => (
                         <div className="perm-global-row" key={tool}>
                           <code>{tool}</code>
-                          <button type="button" title="移除该全局许可" onClick={() => onRemoveGlobal(tool)}>
-                            <Trash2 size={14} />
-                          </button>
+                          <button type="button" title="移除该全局许可" onClick={() => onRemoveGlobal(tool)}><Trash2 size={14} /></button>
                         </div>
                       ))}
                     </div>

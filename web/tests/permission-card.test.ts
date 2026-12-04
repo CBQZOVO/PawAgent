@@ -78,7 +78,7 @@ test('happy：权限许可页同时支持当前工作区细粒度规则与全局
     onAddGlobal: async () => ({ ok: true, rejected: false }),
     onRemoveGlobal: () => {},
   }));
-  assert.match(html, /工作区工具许可（实时生效）/);
+  assert.match(html, /工作区工具许可/);
   assert.match(html, /run_command\(pnpm \*\)/);
   assert.match(html, /git_push/);
   assert.match(html, /输入工具名/);
