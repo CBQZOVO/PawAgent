@@ -944,6 +944,20 @@ export async function getPlugins(): Promise<PluginInventory> {
   return res.json();
 }
 
+/** 权限页工具候选：内置/外置插件 + MCP 暴露的工具名；任一接口失败只少一组候选，不影响页面。 */
+export async function getKnownToolNames(): Promise<string[]> {
+  const [plugins, mcp] = await Promise.all([
+    getPlugins().catch(() => null),
+    fetch('/api/mcp').then((r) => r.ok ? r.json() : null).catch(() => null),
+  ]);
+  const names = new Set<string>();
+  for (const p of plugins?.builtin ?? []) for (const t of p.tools ?? []) if (t) names.add(t);
+  for (const p of plugins?.external ?? []) for (const t of p.tools ?? []) if (t) names.add(t);
+  const mcpTools = (mcp as { tools?: Array<{ name?: string }> } | null)?.tools ?? [];
+  for (const t of mcpTools) if (t?.name) names.add(t.name);
+  return [...names].sort();
+}
+
 export async function reloadPlugins(): Promise<PluginInventory> {
   const res = await fetch('/api/plugins/reload', { method: 'POST' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

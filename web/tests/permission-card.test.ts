@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { PermissionDecision } from '@paw/shared';
 import PermissionCard, { type PermissionAskItem } from '../src/components/PermissionCard.js';
-import ToolsPage from '../src/components/ToolsPage.js';
+import ToolsPage, { mergeToolRuleSelection } from '../src/components/ToolsPage.js';
 
 let pass = 0;
 const test = (label: string, fn: () => void) => {
@@ -86,4 +86,27 @@ test('happy：权限许可页同时支持当前工作区细粒度规则与全局
   assert.match(html, /write_file/);
 });
 
-console.log(`\n${pass}/4 permission-card tests passed`);
+test('happy：已有工具可多选，下拉里没有的再自己输入', () => {
+  assert.deepEqual(
+    mergeToolRuleSelection(['write_file', 'docker_container_manage'], 'run_command(pnpm *)'),
+    ['write_file', 'docker_container_manage', 'run_command(pnpm *)'],
+  );
+  assert.deepEqual(mergeToolRuleSelection(['write_file'], '   '), ['write_file']);
+  assert.deepEqual(mergeToolRuleSelection([], 'git_push'), ['git_push']);
+});
+
+test('回归：权限页工作区与规则类型不再使用原生下拉', () => {
+  const html = renderToStaticMarkup(createElement(ToolsPage, {
+    initialTab: 'permissions',
+    activeWorkspace: '/Users/demo/project',
+    initialKnownTools: ['write_file', 'git_push'],
+    globalAllow: [],
+    onAddGlobal: async () => ({ ok: true, rejected: false }),
+    onRemoveGlobal: () => {},
+  }));
+  assert.doesNotMatch(html, /<select/);
+  assert.match(html, /选择工作区/);
+  assert.match(html, /选择工具/);
+});
+
+console.log(`\n${pass}/6 permission-card tests passed`);

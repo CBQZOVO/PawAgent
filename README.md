@@ -44,7 +44,7 @@ pnpm dev
    >
    > **Kimi Code（会员订阅）**：Key 与 Kimi 开放平台不通用，需从 Kimi Code 会员账号获取。官方要求保持工具真实身份标识，Paw 请求携带 `User-Agent: Paw/1.0`，使用该端点存在被风控的风险，请自行评估。
 3. 点击左侧 **「工作区 +」** 选择本地项目目录，新建会话即可开始。
-4. **工作区与全局权限许可**：审批卡支持一键 **「本工作区允许 `工具(参数模式)`」**（如 `run_command(pnpm *)`、`docker_container_manage(exec:psql *)`），也可在 **「工具 → 权限许可」** 按工作区添加/移除允许与禁止规则（统一存于 `~/.paw/workspace-permissions.json`，不污染项目目录且对该工作区所有会话实时生效）。
+4. **工作区与全局权限许可**：审批卡支持一键 **「本工作区允许 `工具(参数模式)`」**（如 `run_command(pnpm *)`、`docker_container_manage(exec:psql *)`），也可在 **「工具 → 权限许可」** 按工作区添加/移除允许与禁止规则（统一存于 `~/.paw/workspace-permissions.json`，不污染项目目录且对该工作区所有会话实时生效）。工作区选择、规则类型与工具候选均使用应用内下拉；已有工具可多选，下拉里没有的再手动输入工具名或模式规则。
 
 > **桌面端启动**：执行 `pnpm build && pnpm desktop`；打包 macOS `.app` 执行 `pnpm package-app`。
 

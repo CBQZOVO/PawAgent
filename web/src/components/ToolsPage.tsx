@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Boxes, FolderGit2, Link2, Plug, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Boxes, Check, ChevronDown, FolderGit2, Link2, Plug, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import type { WorkspacePermission } from '@paw/shared';
 import {
+  getKnownToolNames,
   getWorkspace,
   getWorkspacePermissions,
   putWorkspacePermissions,
@@ -40,6 +41,134 @@ function normWsPermMap(map?: Record<string, WorkspacePermission>): Record<string
   return out;
 }
 
+/** 工具选择器里选中的工具和手动输入的规则合并成一次提交，去重且忽略空串。 */
+export function mergeToolRuleSelection(selected: string[], custom: string): string[] {
+  const customRule = custom.trim();
+  return [...new Set([...selected.map((s) => s.trim()).filter(Boolean), ...(customRule ? [customRule] : [])])];
+}
+
+function usePopupClose(open: boolean, onClose: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open, onClose]);
+  return ref;
+}
+
+/** 非原生单选菜单：沿用工程里 ModelMenu 的弹层视觉，支持搜索与自定义值。 */
+function MenuSelect({ label, options, value, onSelect, editable = false, placeholder = '搜索，或直接输入', formatOption, className = '' }: {
+  label: string;
+  options: string[];
+  value: string;
+  onSelect: (value: string) => void;
+  editable?: boolean;
+  placeholder?: string;
+  formatOption?: (value: string) => string;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const close = useCallback(() => { setOpen(false); setSearch(''); }, []);
+  const ref = usePopupClose(open, close);
+  const q = search.trim().toLowerCase();
+  const filtered = options.filter((o) => o.toLowerCase().includes(q));
+  const custom = editable && search.trim() && !options.some((o) => o.toLowerCase() === search.trim().toLowerCase())
+    ? [search.trim()] : [];
+  const choices = [...filtered, ...custom];
+  const pick = (v: string) => { onSelect(v); close(); };
+  return (
+    <div className={`perm-menu-wrap ${className}`} ref={ref}>
+      <button type="button" className="perm-menu-trigger" onClick={() => setOpen((v) => !v)} title={value || label} aria-label={label}>
+        <span>{formatOption ? formatOption(value) : (value || label)}</span><ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="perm-menu-popup">
+          <input
+            type="text" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus
+            placeholder={placeholder} aria-label={`搜索${label}`}
+            onKeyDown={(e) => { if (e.key === 'Enter' && choices[0]) { e.preventDefault(); pick(choices[0]); } }}
+          />
+          <div className="perm-menu-list">
+            {choices.map((o) => (
+              <button type="button" key={o} className={`perm-menu-item${o === value ? ' selected' : ''}`} onClick={() => pick(o)}>
+                <span>{formatOption ? formatOption(o) : o}</span>{o === value && <Check size={13} />}
+              </button>
+            ))}
+            {!choices.length && <div className="perm-menu-empty">无匹配项，可直接输入</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 非原生多选工具菜单：已有工具多选，下拉里没有的再通过下方输入框自己填。 */
+function ToolMultiPicker({ options, selected, onToggle, label = '选择工具' }: {
+  options: string[];
+  selected: string[];
+  onToggle: (value: string) => void;
+  label?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [custom, setCustom] = useState('');
+  const close = useCallback(() => { setOpen(false); setSearch(''); }, []);
+  const ref = usePopupClose(open, close);
+  const filtered = options.filter((o) => o.toLowerCase().includes(search.trim().toLowerCase()));
+  const addCustom = () => {
+    const v = custom.trim();
+    if (!v) return;
+    onToggle(v);
+    setCustom('');
+    setSearch('');
+  };
+  const triggerText = selected.length
+    ? `已选 ${selected.length}：${selected.slice(0, 2).join('、')}${selected.length > 2 ? '…' : ''}`
+    : label;
+  return (
+    <div className="perm-menu-wrap perm-tool-picker" ref={ref}>
+      <button type="button" className="perm-menu-trigger" onClick={() => setOpen((v) => !v)} title={triggerText} aria-label={label}>
+        <span>{triggerText}</span><ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="perm-menu-popup wide">
+          <input
+            type="text" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus
+            placeholder="搜索已有工具" aria-label="搜索已有工具"
+          />
+          <div className="perm-menu-list">
+            {filtered.map((o) => (
+              <button
+                type="button" key={o} className={`perm-menu-item${selected.includes(o) ? ' selected' : ''}`}
+                onClick={() => onToggle(o)}
+              >
+                <span>{o}</span>{selected.includes(o) && <Check size={13} />}
+              </button>
+            ))}
+            {!filtered.length && <div className="perm-menu-empty">没有匹配的工具，可在下方自己输入</div>}
+          </div>
+          <div className="perm-tool-custom">
+            <input
+              type="text" value={custom} onChange={(e) => setCustom(e.target.value)}
+              placeholder="下拉里没有？输入工具名或模式规则" aria-label="自定义工具规则"
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } }}
+            />
+            <button type="button" onClick={addCustom}><Plus size={13} /> 添加</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * MCP · SKILL · 插件 · 系统连接 · 权限许可共用页面。
  * 子页按需挂载并保留状态：进工具中心不会一次发多个请求，切走再回来也不重复加载。
@@ -49,6 +178,7 @@ export default function ToolsPage({
   activeWorkspace,
   initialWorkspaceOptions,
   initialWorkspaceMap,
+  initialKnownTools,
   globalAllow,
   onAddGlobal,
   onRemoveGlobal,
@@ -57,6 +187,7 @@ export default function ToolsPage({
   activeWorkspace?: string | null;
   initialWorkspaceOptions?: string[];
   initialWorkspaceMap?: Record<string, WorkspacePermission>;
+  initialKnownTools?: string[];
   globalAllow: string[];
   onAddGlobal: (tool: string) => Promise<{ ok: boolean; rejected: boolean }>;
   onRemoveGlobal: (tool: string) => void;
@@ -72,11 +203,16 @@ export default function ToolsPage({
   const [selectedWs, setSelectedWs] = useState<string>(() => normWsPath(activeWorkspace) || normWsPath(initialWorkspaceOptions?.[0]) || normWsPath(Object.keys(initialWorkspaceMap || {})[0]) || '');
   const [wsMap, setWsMap] = useState<Record<string, WorkspacePermission>>(() => normWsPermMap(initialWorkspaceMap));
   const [wsRuleKind, setWsRuleKind] = useState<'allow' | 'deny'>('allow');
+  const [wsRuleSelected, setWsRuleSelected] = useState<string[]>([]);
   const [wsRuleInput, setWsRuleInput] = useState('');
   const [wsSaving, setWsSaving] = useState(false);
   const [wsMsg, setWsMsg] = useState('');
 
+  // 已有工具候选：内置/外置插件 + MCP，进入权限页时加载一次
+  const [knownTools, setKnownTools] = useState<string[]>(() => [...new Set(initialKnownTools ?? [])].sort());
+
   // 全局新会话默认许可（~/.paw/permissions.json）
+  const [globalSelected, setGlobalSelected] = useState<string[]>([]);
   const [toolInput, setToolInput] = useState('');
   const [adding, setAdding] = useState(false);
   const [addMsg, setAddMsg] = useState('');
@@ -136,20 +272,39 @@ export default function ToolsPage({
     };
   }, [visited, reloadWorkspacePerms]);
 
+  useEffect(() => {
+    if (!visited.has('permissions')) return;
+    void getKnownToolNames()
+      .then((names) => setKnownTools((prev) => [...new Set([...prev, ...names])].sort()))
+      .catch(() => { /* 候选拿不到也允许手动输入 */ });
+  }, [visited]);
+
   const normalizedSelectedWs = normWsPath(selectedWs);
   const currentWsPerm: WorkspacePermission = (normalizedSelectedWs && wsMap[normalizedSelectedWs]) || { allow: [], deny: [] };
+  const toolOptions = useMemo(() => [...new Set([
+    ...knownTools,
+    ...QUICK_RULE_EXAMPLES,
+    ...globalAllow,
+    ...currentWsPerm.allow,
+    ...currentWsPerm.deny,
+  ])].sort(), [knownTools, globalAllow, currentWsPerm.allow, currentWsPerm.deny]);
 
-  const addWorkspaceRule = async () => {
+  const addWorkspaceRule = async (rules: string[]) => {
     const ws = normWsPath(selectedWs);
-    const raw = wsRuleInput.trim();
-    if (!ws || !raw || wsSaving) return;
-    const normalizedRaw = raw.replace(/^([A-Za-z0-9_.:-]+)\(\s*(.+?)\s*\)$/, '$1($2)');
+    const normalizedRules = [...new Set(rules.map((r) => r.trim())
+      .filter(Boolean)
+      .map((r) => r.replace(/^([A-Za-z0-9_.:-]+)\(\s*(.+?)\s*\)$/, '$1($2)')))]
+      .filter((r) => /^[A-Za-z0-9_.:-]+(?:\(.+\))?$/.test(r));
+    if (!ws || !normalizedRules.length || wsSaving) return;
     setWsSaving(true);
     setWsMsg('');
     try {
-      const next: WorkspacePermission = wsRuleKind === 'allow'
-        ? { allow: [...new Set([...currentWsPerm.allow, normalizedRaw])], deny: currentWsPerm.deny.filter((r) => r !== normalizedRaw) }
-        : { allow: currentWsPerm.allow.filter((r) => r !== normalizedRaw), deny: [...new Set([...currentWsPerm.deny, normalizedRaw])] };
+      let next: WorkspacePermission = { allow: [...currentWsPerm.allow], deny: [...currentWsPerm.deny] };
+      for (const rule of normalizedRules) {
+        next = wsRuleKind === 'allow'
+          ? { allow: [...new Set([...next.allow, rule])], deny: next.deny.filter((r) => r !== rule) }
+          : { allow: next.allow.filter((r) => r !== rule), deny: [...new Set([...next.deny, rule])] };
+      }
       const res = await putWorkspacePermissions(ws, next);
       if (!res.ok) {
         setWsMsg('保存工作区规则失败，请重试');
@@ -157,15 +312,15 @@ export default function ToolsPage({
       }
       setWsMap(normWsPermMap(res.workspaces));
       const resWs = normWsPath(res.workspace);
-      if (resWs && !wsOptions.includes(resWs)) {
-        setWsOptions((prev) => [resWs, ...prev]);
-      }
+      if (resWs && !wsOptions.includes(resWs)) setWsOptions((prev) => [resWs, ...prev]);
       if (resWs) setSelectedWs(resWs);
       const savedList = wsRuleKind === 'allow' ? res.permission.allow : res.permission.deny;
-      if (!savedList.includes(normalizedRaw)) {
-        setWsMsg(`「${raw}」规则格式无效，请使用 工具名 或 工具名(参数模式)`);
+      const accepted = normalizedRules.filter((r) => savedList.includes(r));
+      if (!accepted.length) {
+        setWsMsg('规则格式无效，请使用 工具名 或 工具名(参数模式)');
       } else {
-        setWsMsg(`已写入当前工作区${wsRuleKind === 'allow' ? '允许' : '禁止'}规则：${normalizedRaw}`);
+        setWsMsg(`已写入当前工作区${wsRuleKind === 'allow' ? '允许' : '禁止'}规则：${accepted.join('、')}`);
+        setWsRuleSelected([]);
         setWsRuleInput('');
       }
     } catch {
@@ -187,16 +342,26 @@ export default function ToolsPage({
     else setWsMsg('移除规则失败，请重试');
   };
 
-  const addGlobal = async () => {
-    const name = toolInput.trim();
-    if (!name || adding) return;
+  const addGlobal = async (rules: string[]) => {
+    const names = [...new Set(rules.map((r) => r.trim()).filter(Boolean))];
+    if (!names.length || adding) return;
     setAdding(true);
     setAddMsg('');
     try {
-      const res = await onAddGlobal(name);
-      if (!res.ok) setAddMsg('保存失败，请重试');
-      else if (res.rejected) setAddMsg(`「${name}」不支持跨工作区全局许可，请在上方「工作区工具许可」中按工作区配置`);
-      else { setAddMsg(`已添加「${name}」`); setToolInput(''); }
+      const added: string[] = [];
+      const rejected: string[] = [];
+      for (const name of names) {
+        const res = await onAddGlobal(name);
+        if (!res.ok) { setAddMsg('保存失败，请重试'); return; }
+        (res.rejected ? rejected : added).push(name);
+      }
+      if (added.length) {
+        setAddMsg(`已添加 ${added.map((n) => `「${n}」`).join('')}${rejected.length ? `；${rejected.join('、')} 不支持跨工作区全局许可` : ''}`);
+        setGlobalSelected([]);
+        setToolInput('');
+      } else {
+        setAddMsg(`${rejected.join('、')} 不支持跨工作区全局许可，请在上方按工作区配置`);
+      }
     } finally {
       setAdding(false);
     }
@@ -243,44 +408,33 @@ export default function ToolsPage({
                   </p>
                   <div className="perm-ws-picker">
                     <FolderGit2 size={15} className="perm-ws-icon" />
-                    {wsOptions.length > 0 ? (
-                      <select
-                        value={selectedWs}
-                        onChange={(e) => { setSelectedWs(e.target.value); setWsMsg(''); }}
-                        aria-label="选择工作区"
-                      >
-                        {wsOptions.map((w) => (
-                          <option key={w} value={w}>{w}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={selectedWs}
-                        onChange={(e) => { setSelectedWs(e.target.value); setWsMsg(''); }}
-                        placeholder="输入工作区绝对路径（或先在左侧添加工作区）"
-                        aria-label="工作区路径"
-                      />
-                    )}
+                    <MenuSelect
+                      label="选择工作区" options={wsOptions} value={normalizedSelectedWs} editable
+                      placeholder="搜索或直接输入工作区路径"
+                      onSelect={(v) => { setSelectedWs(v); setWsMsg(''); }}
+                    />
                   </div>
-                  <form className="perm-global-add" onSubmit={(e) => { e.preventDefault(); void addWorkspaceRule(); }}>
-                    <select
-                      className="perm-kind-select"
-                      value={wsRuleKind}
-                      onChange={(e) => setWsRuleKind(e.target.value as 'allow' | 'deny')}
-                      aria-label="规则类型"
-                    >
-                      <option value="allow">允许</option>
-                      <option value="deny">禁止</option>
-                    </select>
+                  <form className="perm-global-add" onSubmit={(e) => {
+                    e.preventDefault();
+                    void addWorkspaceRule(mergeToolRuleSelection(wsRuleSelected, wsRuleInput));
+                  }}>
+                    <MenuSelect
+                      label="规则类型" options={['allow', 'deny']} value={wsRuleKind}
+                      formatOption={(v) => v === 'allow' ? '允许' : '禁止'}
+                      onSelect={(v) => setWsRuleKind(v as 'allow' | 'deny')}
+                    />
+                    <ToolMultiPicker
+                      options={toolOptions} selected={wsRuleSelected}
+                      onToggle={(v) => setWsRuleSelected((prev) => prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v])}
+                    />
                     <input
                       type="text"
                       value={wsRuleInput}
                       onChange={(e) => { setWsRuleInput(e.target.value); setWsMsg(''); }}
-                      placeholder="输入工具或模式规则，如 run_command(pnpm *)"
+                      placeholder="或输入工具名/模式规则，如 run_command(pnpm *)"
                       aria-label="要添加的工作区权限规则"
                     />
-                    <button type="submit" disabled={!selectedWs.trim() || !wsRuleInput.trim() || wsSaving}>
+                    <button type="submit" disabled={!selectedWs.trim() || (!wsRuleSelected.length && !wsRuleInput.trim()) || wsSaving}>
                       <Plus size={14} /> {wsSaving ? '保存中…' : '添加规则'}
                     </button>
                   </form>
@@ -335,15 +489,22 @@ export default function ToolsPage({
                 <section className="perm-section">
                   <div className="perm-global-head">全局新会话默认许可（跨工作区）</div>
                   <p className="perm-global-note">仅作为之后新建会话的默认许可；已有会话不受追溯影响。run_command、call_api、Git 推送/回滚不能跨工作区全局放行，请在上方按工作区配置。</p>
-                  <form className="perm-global-add" onSubmit={(e) => { e.preventDefault(); void addGlobal(); }}>
+                  <form className="perm-global-add" onSubmit={(e) => {
+                    e.preventDefault();
+                    void addGlobal(mergeToolRuleSelection(globalSelected, toolInput));
+                  }}>
+                    <ToolMultiPicker
+                      options={toolOptions} selected={globalSelected}
+                      onToggle={(v) => setGlobalSelected((prev) => prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v])}
+                    />
                     <input
                       type="text"
                       value={toolInput}
                       onChange={(e) => { setToolInput(e.target.value); setAddMsg(''); }}
-                      placeholder="输入工具名，如 write_file"
+                      placeholder="或输入工具名，如 write_file"
                       aria-label="要添加的工具名"
                     />
-                    <button type="submit" disabled={!toolInput.trim() || adding}>
+                    <button type="submit" disabled={(!globalSelected.length && !toolInput.trim()) || adding}>
                       <Plus size={14} /> {adding ? '添加中…' : '添加'}
                     </button>
                   </form>
