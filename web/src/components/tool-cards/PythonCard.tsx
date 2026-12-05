@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, ChevronDown, Code2, Copy } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
-import { tokenizePythonLine } from '../../lib/python-highlight';
+import { normalizePythonCode, tokenizePythonLine } from '../../lib/python-highlight';
 import type { CardProps, ToolCardMeta } from './types';
 import { LoadingDots, ToolOutputText, ToolStatusDot } from './shared';
 
@@ -34,11 +34,11 @@ export default function PythonCard({ tool, busy, stopped }: CardProps) {
   const running = !done && !stopped && busy !== false;
   const interrupted = !done && !running;
 
-  const code = typeof tool.args?.code === 'string' ? tool.args.code.replace(/\r\n/g, '\n') : '';
+  const code = typeof tool.args?.code === 'string' ? normalizePythonCode(tool.args.code) : '';
   const cwd = typeof tool.args?.cwd === 'string' && tool.args.cwd.trim() ? tool.args.cwd.trim() : '';
   const argv = Array.isArray(tool.args?.args) ? tool.args.args.map(String) : [];
   const title = toolStepSummary(tool.name, tool.args, tool.summary);
-  const codeLines = code ? code.replace(/\n$/, '').split('\n') : [];
+  const codeLines = code ? code.split('\n') : [];
 
   return (
     <div className={'tool-card shell-card py-card' + (open ? ' open' : '')}>

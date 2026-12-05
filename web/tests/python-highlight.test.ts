@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { tokenizePythonLine } from '../src/lib/python-highlight.js';
+import { normalizePythonCode, tokenizePythonLine } from '../src/lib/python-highlight.js';
 
 let pass = 0;
 let total = 0;
@@ -21,6 +21,11 @@ test('tokenizePythonLine 识别关键字、内置函数、装饰器、字符串�
   assert.ok(line.some((t) => t.type === 'str' && t.text === '"hi"'));
   assert.ok(line.some((t) => t.type === 'num' && t.text === '42'));
   assert.ok(line.some((t) => t.type === 'cmt' && t.text === '# 注释'));
+});
+
+test('回归：模型传入前导空行时裁掉首尾纯空行，避免代码从第 2 行开始', () => {
+  assert.equal(normalizePythonCode('\n\nimport zipfile\nprint(1)\n\n'), 'import zipfile\nprint(1)');
+  assert.equal(normalizePythonCode('  \n    x = 1\n'), '    x = 1');
 });
 
 console.log(`\n${pass}/${total} 通过`);

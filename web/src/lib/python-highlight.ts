@@ -22,6 +22,11 @@ const PY_BUILTINS = new Set([
 
 const PY_TOKEN_RE = /(#.*$|"""[\s\S]*?"""|'''[\s\S]*?'''|[rRbBfFuU]{0,2}"(?:\\.|[^"\\])*"|[rRbBfFuU]{0,2}'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_.]*|\b0[xXoObB][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
 
+/** 裁掉模型常带的首尾纯空行（保留首行缩进），让执行行号与前端展示行号一致 */
+export function normalizePythonCode(raw: string): string {
+  return raw.replace(/\r\n/g, '\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
+}
+
 export function tokenizePythonLine(line: string): PythonToken[] {
   if (!line) return [];
   const tokens: PythonToken[] = [];

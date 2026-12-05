@@ -93,7 +93,9 @@ export async function executeRunPython(
     runCli: PythonRunner;
   },
 ): Promise<string> {
-  const code = typeof args.code === 'string' ? args.code : '';
+  const rawCode = typeof args.code === 'string' ? args.code : '';
+  // 裁掉模型常带的首尾纯空行，确保 traceback 行号与前端卡片展示行号一一对应
+  const code = rawCode.replace(/\r\n/g, '\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
   if (!code.trim()) throw new Error('缺少 code 参数：请提供要执行的 Python 代码');
 
   const wsRoot = opts.workspace === undefined ? await getWorkspaceRoot() : opts.workspace;
