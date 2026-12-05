@@ -7,9 +7,8 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
-import { canSeeImages } from '@paw/shared';
 import { resolveToolPath } from '../workspace.js';
-import { describeImage, READ_IMAGE_PROMPT } from '../vision.js';
+import { describeImage, modelCanSeeImages, READ_IMAGE_PROMPT } from '../vision.js';
 import type { ServerToolExecCtx } from './types.js';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -60,7 +59,7 @@ export const imagePlugin: PawPlugin<ServerToolExecCtx> = {
           : '';
         // 主模型本身就是视觉模型：图片作为带明确标签的多模态内容紧跟本轮 tool 结果送达，
         // 不再额外调一次视觉模型做 OCR 转写（省一次往返，画面细节也不丢）。
-        if (canSeeImages(ctx.gateway.model)) {
+        if (await modelCanSeeImages(ctx.gateway.model, ctx.gateway)) {
           const baseName = path.basename(abs);
           const label = `read_image: ${baseName}`;
           return {

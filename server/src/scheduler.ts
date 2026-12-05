@@ -1,7 +1,8 @@
 // 定时任务调度器：分钟级轮询 + 5 段 cron 匹配（零依赖）。
 // 到点用 runAgent 执行（与聊天页同一套工具能力），结果写 task_runs 并生成任务会话，
 // 会话与运行记录用同一个 runId 关联——运行记录点击直达这次执行。
-import { canSeeImages, type ScheduledTask, type ViewMessage } from '@paw/shared';
+import type { ScheduledTask, ViewMessage } from '@paw/shared';
+import { modelCanSeeImages } from './vision.js';
 import { addRun, listTasks, touchTask, upsertSession } from './db.js';
 import type { GatewayConfig } from './gateway/client.js';
 import { runAgent } from './agent/loop.js';
@@ -78,7 +79,7 @@ export async function runTask(
       messages: [{ role: 'user', content: task.prompt }],
       skillBlocks,
       attachments: [],
-      canSeeImages: canSeeImages(task.model),
+      canSeeImages: await modelCanSeeImages(task.model, gateway),
     });
     const sessionId = `task-${task.id}-${runId}`;
     for await (const ev of runAgent({ ...gateway, model: task.model }, composed.messages, {

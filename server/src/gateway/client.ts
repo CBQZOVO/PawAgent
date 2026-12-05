@@ -47,6 +47,24 @@ export interface ModelInfoLite {
   id: string;
   owned_by?: string;
   rate_multiplier?: number | null;
+  capabilities?: { vision?: boolean | null };
+}
+
+function extractVisionCapability(item: Record<string, unknown>): boolean | null | undefined {
+  const caps = item.capabilities as { vision?: unknown } | undefined;
+  if (typeof caps?.vision === 'boolean') return caps.vision;
+  if (caps && caps.vision === null) return null;
+  const mods = Array.isArray(item.input_modalities)
+    ? item.input_modalities
+    : Array.isArray((item.architecture as { input_modalities?: unknown } | undefined)?.input_modalities)
+      ? (item.architecture as { input_modalities: unknown[] }).input_modalities
+      : null;
+  if (mods) return mods.some((x) => String(x).toLowerCase() === 'image');
+  const modality = (item.architecture as { modality?: unknown } | undefined)?.modality;
+  if (typeof modality === 'string' && modality.includes('->')) {
+    return modality.split('->')[0].toLowerCase().includes('image');
+  }
+  return undefined;
 }
 
 /**
@@ -70,10 +88,12 @@ export function parseModelList(json: unknown): ModelInfoLite[] {
   const out: ModelInfoLite[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
+    const rawObj = item as Record<string, unknown>;
     const m = item as ModelInfoLite;
     if (typeof m.id !== 'string' || !m.id.trim() || seen.has(m.id)) continue;
     seen.add(m.id);
-    out.push(m);
+    const vision = extractVisionCapability(rawObj);
+    out.push(vision === undefined ? m : { ...m, capabilities: { ...m.capabilities, vision } });
   }
   return out;
 }

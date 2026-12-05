@@ -69,7 +69,7 @@ import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writ
 import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
-import { describeImage } from './vision.js';
+import { describeImage, isVisionSupported, modelCanSeeImages } from './vision.js';
 import { addRun, deleteTask, getTask, listRuns, listTasks, touchTask, upsertTask } from './db.js';
 import { composeChatMessages } from './chat-input.js';
 import { listSessionAttachments, persistAttachments } from './attachments.js';
@@ -956,7 +956,13 @@ app.get('/api/models', async (c) => {
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) throw new Error(`gateway HTTP ${r.status}`);
-    const models = parseModelList(await r.json()).map((m) => ({ id: m.id, group: m.owned_by || '其它', rate: m.rate_multiplier ?? null }));
+    const parsed = parseModelList(await r.json());
+    const models = parsed.map((m) => ({
+      id: m.id,
+      group: m.owned_by || '其它',
+      rate: m.rate_multiplier ?? null,
+      vision: isVisionSupported(m.id, parsed),
+    }));
     // default 只在网关真返回该模型时才给：本地配置的模型可能已没权限
     const def = models.some((m) => m.id === cfg.model) ? cfg.model : (models[0]?.id ?? null);
     return c.json({ models, default: def });
@@ -1412,8 +1418,9 @@ app.post('/api/chat', (c) => {
     // 图片转交：模型不支持读图但有图片 → 先用视觉模型识别成文字，喂给原模型继续。
     // （网关是单请求单上游转发，做不了跨模型串联；这活在 Agent 编排层做）
     const imageAtts = (body.attachments || []).filter((a) => a.kind === 'image');
+    const canSee = imageAtts.length ? await modelCanSeeImages(model, cfg) : canSeeImages(model);
     let imageDescriptions: string[] | undefined;
-    if (imageAtts.length && !canSeeImages(model)) {
+    if (imageAtts.length && !canSee) {
       try {
         const id = `vision-${Date.now()}`;
         await stream.writeSSE({ data: JSON.stringify({ type: 'tool_start', id, name: 'describe_image', summary: '识别图片内容' }) });
@@ -1440,7 +1447,7 @@ app.post('/api/chat', (c) => {
       handoff: body.handoff,
       attachments: body.attachments || [],
       imageDescriptions,
-      canSeeImages: canSeeImages(model),
+      canSeeImages: canSee,
       persistedPaths,
     });
     const parentSessionId = body.parentSessionId

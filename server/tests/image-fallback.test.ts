@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Attachment, ChatMessage } from '@paw/shared';
 import { listSessionAttachments, nameKey, parseImageDataUrl, persistAttachments } from '../src/attachments.js';
-import { describeImage, resolveVisionModel } from '../src/vision.js';
+import { describeImage, modelCanSeeImages, resolveVisionModel } from '../src/vision.js';
 import { streamChat } from '../src/gateway/client.js';
 import { readImageReceipt } from '../src/plugins/image.js';
 import { composeChatMessages } from '../src/chat-input.js';
@@ -221,11 +221,12 @@ await test('会话附件清单：从目录还原原名→路径映射，按落�
 // ---------- resolveVisionModel ----------
 const realFetch = globalThis.fetch;
 /** 让某个 baseUrl 的 /v1/models 返回指定模型（ids 为空则返回 500）；每个用例用不同 baseUrl 绕开模块级缓存 */
-const stubModels = (host: string, ids: string[]) => {
+const stubModels = (host: string, items: Array<string | Record<string, unknown>> | null) => {
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input instanceof Request ? input.url : input);
     assert.ok(url.startsWith(`http://${host}`) && url.endsWith('/v1/models'), `意外的请求：${url}`);
-    return new Response(JSON.stringify(ids ? { data: ids.map((id) => ({ id })) } : {}), { status: ids ? 200 : 500 });
+    const data = items?.map((it) => (typeof it === 'string' ? { id: it } : it));
+    return new Response(JSON.stringify(data ? { data } : {}), { status: data ? 200 : 500 });
   }) as typeof fetch;
 };
 const gw = (host: string) => ({ baseUrl: `http://${host}`, apiKey: 'k' });
@@ -236,16 +237,35 @@ try {
     assert.equal(await resolveVisionModel(gw('c1'), 'hy4flash-free'), 'hy4flash-free');
   });
 
-  await test('视觉模型选择：主模型不能读图时，按优先级挑网关现有模型', async () => {
+  await test('视觉模型选择：主模型不能读图时，按倍率升序 + 轻量优先动态挑网关现有模型', async () => {
     stubModels('c2', ['claude-opus-5-5', 'glm-5.3-flashx']);
-    assert.equal(await resolveVisionModel(gw('c2'), 'glm-5.4'), 'glm-5.3-flashx', '不选贵旗舰');
+    assert.equal(await resolveVisionModel(gw('c2'), 'glm-5.4'), 'glm-5.3-flashx', '无倍率时优先选轻量模型而非贵旗舰');
     stubModels('c2b', ['claude-sonnet-5-5']);
-    assert.equal(await resolveVisionModel(gw('c2b'), 'glm-5.4'), 'claude-sonnet-5-5', '首选都不在时退到白名单里现有的');
+    assert.equal(await resolveVisionModel(gw('c2b'), 'glm-5.4'), 'claude-sonnet-5-5', '只有一个视觉模型时直接选它');
+    stubModels('c2c', [
+      { id: 'brand-new-pro-9', rate_multiplier: 1.5, capabilities: { vision: true } },
+      { id: 'brand-new-lite-9', rate_multiplier: 0.2, capabilities: { vision: true } },
+      { id: 'brand-new-text-9', rate_multiplier: 0.05, capabilities: { vision: false } },
+    ]);
+    assert.equal(
+      await resolveVisionModel(gw('c2c'), 'brand-new-text-9'),
+      'brand-new-lite-9',
+      '新模型无需硬编码白名单：按网关 capabilities.vision + rate_multiplier 动态选最便宜的视觉模型',
+    );
   });
 
-  await test('视觉模型选择：网关列表拿不到时退到首选名（让上游报明确错误）', async () => {
+  await test('回归：新模型由网关声明 capabilities.vision 后，modelCanSeeImages 直接采信网关而非写死白名单', async () => {
+    stubModels('c-dyn', [
+      { id: 'future-model-2099', capabilities: { vision: true } },
+      { id: 'hy4flash-free', capabilities: { vision: false } },
+    ]);
+    assert.equal(await modelCanSeeImages('future-model-2099', gw('c-dyn')), true, '未知新模型按网关声明为支持读图');
+    assert.equal(await modelCanSeeImages('hy4flash-free', gw('c-dyn')), false, '网关明确声明 false 时覆盖本地旧清单');
+  });
+
+  await test('视觉模型选择：网关列表拿不到且主模型不支持读图时明确报错，不再盲目请求写死模型', async () => {
     stubModels('c3', []);
-    assert.equal(await resolveVisionModel(gw('c3'), 'glm-5.4'), 'glm-5.3-flashx');
+    await assert.rejects(() => resolveVisionModel(gw('c3'), 'glm-5.4'), /没有可用的视觉模型/);
   });
 } finally {
   globalThis.fetch = realFetch;

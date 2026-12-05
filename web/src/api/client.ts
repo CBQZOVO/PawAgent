@@ -398,6 +398,8 @@ export interface ModelInfo {
   group: string;
   /** 网关渠道倍率，不是单价；null 表示未设置 */
   rate?: number | null;
+  /** 是否支持读图（来自网关 capabilities.vision，未声明时服务端按历史清单兜底） */
+  vision?: boolean;
 }
 
 export async function getModels(): Promise<{ models: ModelInfo[]; default?: string | null; error?: string }> {
