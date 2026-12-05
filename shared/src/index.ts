@@ -97,6 +97,7 @@ export function toolStepSummary(
   const path = one(a.path) || one(a.root) || one(a.dir);
   switch (name) {
     case 'read_file': return path ? `读取 ${fileLabel(path) || path}` : '读取文件';
+    case 'read_log': return path ? `查看日志 ${fileLabel(path) || path}` : '查看日志';
     case 'write_file': return path ? `写入 ${fileLabel(path) || path}` : '写入文件';
     case 'edit_file': return path ? `编辑 ${fileLabel(path) || path}` : '编辑文件';
     case 'delete_file': return path ? `删除 ${fileLabel(path) || path}` : '删除文件';
@@ -110,6 +111,10 @@ export function toolStepSummary(
     }
     case 'web_fetch': return one(a.url) ? `读取网页 ${one(a.url)}` : '读取网页';
     case 'open_browser': return one(a.url) ? `打开网页 ${one(a.url)}` : '打开内置浏览器';
+    case 'browser_snapshot': return '查看内置浏览器页面快照';
+    case 'browser_act': return one(a.action) ? `操作浏览器：${one(a.action)}` : '操作内置浏览器';
+    case 'browser_network': return one(a.url_pattern) ? `抓包筛选 ${one(a.url_pattern)}` : '查看浏览器网络请求';
+    case 'browser_console': return '查看浏览器控制台日志';
     case 'run_command': return one(a.cmd) || '执行命令';
     case 'run_python': {
       const firstLine = typeof a.code === 'string'

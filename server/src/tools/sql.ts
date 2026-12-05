@@ -137,6 +137,26 @@ function parseTsv(text: string): string[][] {
   return lines.map((line) => line.split('\t').map((cell) => (cell === 'NULL' ? '' : cell)));
 }
 
+const PG_COL_SEP = '\x1f';
+const PG_ROW_SEP = '\x1e';
+
+/**
+ * 解析 psql `-A -P footer=off -F \x1f -R \x1e` 输出（兼容 PG 9~17，含 PG 11）：
+ * 用 ASCII 单元/记录分隔符避开单元格内的逗号、竖线、引号与换行符。
+ */
+export function parsePsqlDelimited(text: string): string[][] {
+  if (!text) return [];
+  // psql 在 -R \x1e 下，最后一行末尾仍会输出一个 \n 而非 \x1e，先去掉末尾单个换行避免污染最后一行最后一列
+  const cleaned = text.replace(/\r?\n$/, '');
+  const rawRecords = cleaned.split(PG_ROW_SEP);
+  const rows: string[][] = [];
+  for (const rec of rawRecords) {
+    if (!rec || !rec.trim()) continue;
+    rows.push(rec.split(PG_COL_SEP));
+  }
+  return rows;
+}
+
 function coerceCell(raw: string): TableCell {
   if (raw === '') return '';
   if (raw === 't' || raw === 'f') return raw;
@@ -173,7 +193,14 @@ export async function executeSqlQuery(
     if (!database) throw new Error('sqlite 模式需要传入 database（数据库文件路径）');
     argv = ['sqlite3', '-csv', '-header', database, execSql];
   } else if (engine === 'postgres') {
-    const psqlArgs = ['psql', '-v', 'ON_ERROR_STOP=1', '--csv', '-P', 'null=__PAW_NULL__'];
+    // 不用 --csv（仅 PG 12+ 支持，PG 11 会报 unrecognized option '--csv'），改用全版本兼容的 -A -F \x1f -R \x1e
+    const psqlArgs = [
+      'psql', '-v', 'ON_ERROR_STOP=1', '-A',
+      '-P', 'footer=off',
+      '-P', 'null=__PAW_NULL__',
+      '-F', PG_COL_SEP,
+      '-R', PG_ROW_SEP,
+    ];
     if (user || container) psqlArgs.push('-U', user || 'postgres');
     if (database) psqlArgs.push('-d', database);
     if (host) psqlArgs.push('-h', host);
@@ -212,7 +239,11 @@ export async function executeSqlQuery(
   });
   const durationMs = Date.now() - started;
 
-  const grid = engine === 'mysql' ? parseTsv(stdout) : parseCsv(stdout);
+  const grid = engine === 'mysql'
+    ? parseTsv(stdout)
+    : engine === 'postgres'
+      ? parsePsqlDelimited(stdout)
+      : parseCsv(stdout);
   if (!grid.length) {
     const payload: PawTablePayload = {
       __paw_table__: true,

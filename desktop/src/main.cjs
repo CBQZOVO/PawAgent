@@ -4,6 +4,7 @@
 // 3. preload 暴露原生能力（选文件夹等），后续本地工具都走这条 IPC 通道
 // 4. 窗口全关 / app 退出时杀掉 server 子进程，不留孤儿
 const { app, BrowserWindow, ipcMain, dialog, screen, shell, Notification, Menu, session } = require('electron');
+const { startBrowserBridge } = require('./browser-bridge.cjs');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -360,10 +361,12 @@ ipcMain.handle('paw:notify', (_e, payload) => {
   n.show();
 });
 
+let browserBridge = null;
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   if (process.platform === 'win32') app.setAppUserModelId('com.paw.desktop');
   if (process.platform === 'darwin') app.dock.setIcon(APP_ICON);
+  browserBridge = startBrowserBridge(app);
   try { await createWindow(); }
   catch (e) {
     dialog.showErrorBox('Paw 启动失败', (e && e.message) ? e.message : String(e));
@@ -379,5 +382,9 @@ app.on('activate', () => {
     void createWindow().catch((e) => dialog.showErrorBox('Paw 启动失败', e.message || String(e)));
   }
 });
-app.on('before-quit', killServer);
-process.on('exit', killServer);
+const cleanupAll = () => {
+  browserBridge?.stop();
+  killServer();
+};
+app.on('before-quit', cleanupAll);
+process.on('exit', cleanupAll);

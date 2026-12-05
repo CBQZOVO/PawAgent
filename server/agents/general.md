@@ -1,7 +1,7 @@
 ---
 name: general
 description: 通用执行子代理，能读也能写——边读边改代码、补测试、跑命令验证。当任务需要真正落地改动（而不是只探查）时用它：多文件机械改动、批量重命名、按既定方案实现、边改边验证。探查类任务仍用 code-explorer（它更省上下文）。调用时要给清目标、涉及路径、验收标准。
-tools: list_dir, search_file, search_content, read_file, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, document_text, document_outline, document_parse, read_image, write_file, edit_file, delete_file, run_command, run_python, sql_query, render_table, get_terminal_output, list_jobs, kill_job, git_status, git_diff, git_log, todo_write, web_search, web_fetch
+tools: list_dir, search_file, search_content, read_file, read_log, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, document_text, document_outline, document_parse, read_image, write_file, edit_file, delete_file, run_command, run_python, sql_query, render_table, get_terminal_output, list_jobs, kill_job, git_status, git_diff, git_log, todo_write, web_search, web_fetch, open_browser, browser_snapshot, browser_act, browser_network, browser_console
 model: inherit
 agentMode: agentic
 enabled: true

@@ -11,7 +11,7 @@ import { getWorkspaceRoot, resolveToolPath } from '../workspace.js';
 
 export const RUN_PYTHON_SCHEMA: ToolSchema = {
   name: 'run_python',
-  description: 'Run a Python script directly without shell quoting or escaping. Prefer this over run_command("python3 -c ...") whenever running ad-hoc Python snippets, data processing, JSON/CSV parsing, calculations, or quick scripts. Auto-detects workspace .venv/venv or python3/python. Supports clean multi-line code, optional argv (sys.argv[1:]), cwd, and timeout_ms (default 30000, max 300000).',
+  description: 'Run a Python script directly without shell quoting or escaping. Prefer this over run_command("python3 -c ...") whenever running ad-hoc Python snippets, data processing, JSON/CSV parsing, calculations, or quick scripts. Do NOT use run_python to invoke psql/mysql/sqlite3 via subprocess — use sql_query directly instead (supports docker_container, auto LIMIT, and interactive table rendering). Auto-detects workspace .venv/venv or python3/python. Supports clean multi-line code, optional argv (sys.argv[1:]), cwd, and timeout_ms (default 30000, max 300000).',
   parameters: {
     type: 'object',
     properties: {
@@ -130,7 +130,10 @@ export async function executeRunPython(
       },
     });
     const cleanErr = cleanTracebackPaths(stderr, tmpFile);
-    return stdout + (cleanErr ? '\n[stderr]\n' + cleanErr : '');
+    const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(code) && /\bsubprocess\b/.test(code)
+      ? '\n[提示：数据库查询请改用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格，且多条只读查询可并发执行）]'
+      : '';
+    return stdout + (cleanErr ? '\n[stderr]\n' + cleanErr : '') + sqlHint;
   } catch (e) {
     const msg = cleanTracebackPaths((e as Error).message || String(e), tmpFile);
     throw new Error(msg);

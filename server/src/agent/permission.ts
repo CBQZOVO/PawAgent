@@ -61,9 +61,9 @@ const FORCE_ASK_TOOLS = new Set([
   'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
 ]);
 /** 无法静态判定副作用的工具与 Git 推送/回滚不能进跨工作区全局白名单；按工作区放行请写入 workspace-permissions.json */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'sql_query', 'call_api', 'git_push', 'git_revert']);
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'sql_query', 'browser_act', 'call_api', 'git_push', 'git_revert']);
 /** 这些工具不能通过 allow_session 整工具常驻放行，确认卡上提供按工作区细粒度规则放行或单次允许 */
-const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
+const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', 'browser_act', ...FORCE_ASK_TOOLS]);
 
 export function sanitizeGlobalAllow(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -346,6 +346,15 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     return {
       title: `${readOnly ? '执行 SQL 查询' : '执行 SQL 变更'}${db}`,
       detail: preview || '(空 SQL)',
+    };
+  }
+  if (name === 'browser_act') {
+    const action = String(args.action || '');
+    const target = args.ref !== undefined ? `ref=${args.ref}` : (args.selector || args.url || '');
+    const extra = args.text ? ` 输入：${String(args.text).slice(0, 80)}` : (args.script ? `\nJS：${String(args.script).slice(0, 200)}` : '');
+    return {
+      title: `操作内置浏览器（${action}）`,
+      detail: `${target ? `目标：${target}` : '当前页面'}${extra}`,
     };
   }
   if (name === 'git_push') {

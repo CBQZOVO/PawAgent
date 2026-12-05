@@ -113,7 +113,7 @@ export function runCli(argv: string[], opts: RunOptions): Promise<{ stdout: stri
 
 export const RUN_COMMAND_SCHEMA: ToolSchema = {
   name: 'run_command',
-  description: 'Run a shell command in the current workspace directory. Use only for real shell commands (git/build/test/system). For file discovery or reading use list_dir/search_file/search_content/read_file instead of ls/find/grep/cat. Default timeout 30s (max 300s via timeout_ms). For batch commands >30s (builds, downloads, scans), set background=true and poll with get_terminal_output(wait_seconds); do not put sleep loops in a foreground command. For persistent servers/services (uvicorn, pnpm dev, mock APIs), set daemon=true (survives turn stop; do NOT use nohup ... & in foreground) and stop with kill_job(job_id). Never kill PIDs from `lsof -ti:<port>` without `-sTCP:LISTEN` (it includes client connections and will kill callers!). Multi-line scripts should be written to a file with write_file, not crammed into shell quotes.',
+  description: 'Run a shell command in the current workspace directory. Use only for real shell commands (git/build/test/system). For file discovery or reading use list_dir/search_file/search_content/read_file instead of ls/find/grep/cat; for Python scripts use run_python; for database queries (psql/mysql/sqlite3, local or in Docker) use sql_query instead. Default timeout 30s (max 300s via timeout_ms). For batch commands >30s (builds, downloads, scans), set background=true and poll with get_terminal_output(wait_seconds); do not put sleep loops in a foreground command. For persistent servers/services (uvicorn, pnpm dev, mock APIs), set daemon=true (survives turn stop; do NOT use nohup ... & in foreground) and stop with kill_job(job_id). Never kill PIDs from `lsof -ti:<port>` without `-sTCP:LISTEN` (it includes client connections and will kill callers!). Multi-line scripts should be written to a file with write_file, not crammed into shell quotes.',
   parameters: {
     type: 'object',
     properties: {
@@ -147,7 +147,13 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
         const daemonHint = /\bnohup\b[\s\S]*&/.test(cmdStr)
           ? '\n[提示：常驻服务请优先用 run_command(daemon=true) 启动，便于通过 list_jobs / kill_job 管理且不会被轮次超时误杀]'
           : '';
-        const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint;
+        const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(cmdStr)
+          ? '\n[提示：数据库查询请优先用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格）]'
+          : '';
+        const logHint = /\b(tail|head)\b[^\n]*\.(log|out)\b/i.test(cmdStr)
+          ? '\n[提示：查看服务日志请优先用 read_log（支持尾部高效读取、级别/正则/时间过滤与多行异常堆栈聚合）]'
+          : '';
+        const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint + sqlHint + logHint;
         return spillLargeOutput(rawOut, { toolName: 'run_command' });
       },
     },

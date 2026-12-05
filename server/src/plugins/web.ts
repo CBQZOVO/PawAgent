@@ -6,6 +6,8 @@ import { webSearch, webSearchDescription } from '../tools/web-search.js';
 import { WEB_FETCH_SCHEMA, webFetch } from '../tools/web-fetch.js';
 import { getStaticHtmlServer } from '../static-html-server.js';
 import { getWorkspaceRoot } from '../workspace.js';
+import { matchConnectionByUrl, resolveBusinessPageUrl } from '../connections.js';
+import { BROWSER_CONTROL_SCHEMAS, executeBrowserControl } from '../tools/browser-control.js';
 import type { ServerToolExecCtx } from './types.js';
 
 export const WEB_SEARCH_SCHEMA: ToolSchema = {
@@ -25,11 +27,12 @@ export const WEB_SEARCH_SCHEMA: ToolSchema = {
 
 export const OPEN_BROWSER_SCHEMA: ToolSchema = {
   name: 'open_browser',
-  description: 'Open a web page in Paw\'s right-hand built-in browser panel so the user can view or interact with it (e.g. local dev server http://localhost:3000, documentation, dashboards). Also accepts a local .html/.htm file path or file:// URL — it is served through Paw\'s isolated static preview server, so you do NOT need to start your own http server just to preview a generated HTML file. Use this whenever the user asks to open/show a webpage or a local HTML prototype.',
+  description: 'Open a web page in Paw\'s right-hand built-in browser panel so the user or browser_* tools can view/interact with it. If the target URL matches a configured system connection with SSO (or if connection code is passed), automatically performs SSO login and opens in that connection\'s persistent cookie partition. Also accepts a local .html/.htm file path or file:// URL.',
   parameters: {
     type: 'object',
     properties: {
-      url: { type: 'string', description: 'Target webpage URL (http:// or https://, or bare domain / localhost:port), or a local .html/.htm file path / file:// URL' },
+      url: { type: 'string', description: 'Target webpage URL (http(s), or relative path when connection is specified), or a local .html/.htm file path / file:// URL' },
+      connection: { type: 'string', description: 'Optional system connection code to force SSO login & cookie partition for that system' },
       title: { type: 'string', description: 'Optional tab title' },
       summary: { type: 'string', description: '用简体中文简述打开什么页面，20字以内' },
     },
@@ -127,13 +130,71 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
           ctx.emit({ type: 'open_browser', url: preview, key: `preview:${localHtml.filePath}`, ...(title ? { title } : {}) });
           return `已在右侧内置浏览器打开本地文件：${localHtml.filePath}\n（通过隔离预览地址 ${preview} 提供，无需自己起 http 服务）`;
         }
+        const connCode = typeof args.connection === 'string' && args.connection.trim() ? args.connection.trim() : '';
+        if (connCode) {
+          let targetPath = raw.trim() || '/';
+          const query: Record<string, string> = {};
+          if (/^https?:\/\//i.test(targetPath)) {
+            const u = new URL(targetPath);
+            targetPath = u.pathname;
+            for (const [k, v] of u.searchParams.entries()) query[k] = v;
+          } else {
+            const qIdx = targetPath.indexOf('?');
+            if (qIdx >= 0) {
+              const sp = new URLSearchParams(targetPath.slice(qIdx + 1));
+              for (const [k, v] of sp.entries()) query[k] = v;
+              targetPath = targetPath.slice(0, qIdx) || '/';
+            }
+          }
+          const resolved = await resolveBusinessPageUrl(connCode, { path: targetPath, query, title });
+          ctx.emit({
+            type: 'open_browser',
+            url: resolved.url,
+            key: `sso:${connCode}:${targetPath}`,
+            partition: resolved.partition,
+            ...(resolved.title ? { title: resolved.title } : {}),
+          });
+          return `已通过连接 ${connCode}（自动 SSO 鉴权）在右侧内置浏览器打开：${targetPath}`;
+        }
+
         const url = normalizeHttpUrl(raw);
         if (url) {
-          ctx.emit({ type: 'open_browser', url, ...(title ? { title } : {}) });
+          const matched = matchConnectionByUrl(url);
+          if (matched?.hasSso) {
+            const resolved = await resolveBusinessPageUrl(matched.conn.code, {
+              path: matched.path,
+              query: matched.query,
+              title,
+            });
+            ctx.emit({
+              type: 'open_browser',
+              url: resolved.url,
+              key: `sso:${matched.conn.code}:${matched.path}`,
+              partition: resolved.partition,
+              ...(resolved.title ? { title: resolved.title } : {}),
+            });
+            return `已自动匹配系统连接 ${matched.conn.code} 并走 SSO 免密登录打开：${url}`;
+          }
+          ctx.emit({
+            type: 'open_browser',
+            url,
+            ...(matched ? { partition: `persist:conn-${matched.conn.code}` } : {}),
+            ...(title ? { title } : {}),
+          });
           return `已在右侧内置浏览器打开：${url}`;
         }
         throw new Error('无效的网址：仅支持 http:// 或 https:// 页面地址，或本地 .html/.htm 文件路径');
       },
     },
+    ...BROWSER_CONTROL_SCHEMAS.map((schema) => ({
+      schema,
+      meta: {
+        readOnly: schema.name !== 'browser_act',
+        mutating: schema.name === 'browser_act',
+        prunable: true,
+      },
+      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
+        executeBrowserControl(schema.name, args, ctx.signal),
+    })),
   ],
 };

@@ -5,6 +5,7 @@ import { FS_TOOL_SCHEMAS, executeFsTool } from '../tools/fs.js';
 import { EDIT_TOOL_SCHEMAS, executeEditTool } from '../tools/edit.js';
 import { ANALYZE_CODE_IMPACT_SCHEMA, executeAnalyzeCodeImpact } from '../tools/dep-graph.js';
 import { JAVA_DECOMPILE_SCHEMA, executeJavaDecompile } from '../tools/java-decompile.js';
+import { READ_LOG_SCHEMA, executeReadLog } from '../tools/log.js';
 import { ARCHIVE_TOOL_SCHEMAS, executeArchiveTool } from '../tools/archive.js';
 import { resolveToolPath } from '../workspace.js';
 import { recordFileChange } from '../snapshots.js';
@@ -82,6 +83,12 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
       meta: { readOnly: true, prunable: true },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeJavaDecompile(args, ctx.workspace, ctx.signal),
+    },
+    {
+      schema: READ_LOG_SCHEMA,
+      meta: { readOnly: true, prunable: true },
+      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
+        executeReadLog(args, ctx.workspace),
     },
     ...ARCHIVE_TOOL_SCHEMAS.map((schema) => ({
       schema,

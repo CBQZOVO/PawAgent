@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, unlink } from 'node:fs/promises';
 import { executeRenderTable } from '../src/tools/render-table.js';
-import { applySelectLimit, executeSqlQuery, isReadOnlySql, parseCsv } from '../src/tools/sql.js';
+import { applySelectLimit, executeSqlQuery, isReadOnlySql, parseCsv, parsePsqlDelimited } from '../src/tools/sql.js';
 import { spillLargeOutput } from '../src/tools/output-guard.js';
 import { corePlugin } from '../src/plugins/core.js';
 import { shellPlugin } from '../src/plugins/shell.js';
@@ -51,13 +51,23 @@ await test('isReadOnlySql 与 applySelectLimit 正确识别只读/变更与自�
   assert.equal(already.applied, false);
 });
 
-await test('parseCsv 与 executeSqlQuery（mock runCli）正确解析 CSV、NULL 与截断标记', async () => {
+await test('回归：postgres 兼容 PG 11（不使用 --csv），通过 ASCII 分隔符正确解析含逗号/换行/JSON/NULL 的结果集', async () => {
   const csv = 'id,name,data\n1,"Alice, Bob","{""k"":1}"\n2,__PAW_NULL__,"line1\nline2"\n3,Carol,ok\n';
   const grid = parseCsv(csv);
   assert.equal(grid.length, 4);
   assert.equal(grid[1][1], 'Alice, Bob');
   assert.equal(grid[1][2], '{"k":1}');
   assert.equal(grid[2][2], 'line1\nline2');
+
+  const pgOut = [
+    ['id', 'name', 'data'].join('\x1f'),
+    ['1', 'Alice, Bob', '{"k":1}'].join('\x1f'),
+    ['2', '__PAW_NULL__', 'line1\nline2'].join('\x1f'),
+    ['3', 'Carol', '__PAW_NULL__'].join('\x1f'),
+  ].join('\x1e') + '\n';
+  const parsedPg = parsePsqlDelimited(pgOut);
+  assert.equal(parsedPg.length, 4);
+  assert.equal(parsedPg[3][2], '__PAW_NULL__');
 
   let capturedArgv: string[] = [];
   const res = await executeSqlQuery(
@@ -66,19 +76,21 @@ await test('parseCsv 与 executeSqlQuery（mock runCli）正确解析 CSV、NULL
       cwd: process.cwd(),
       runCli: async (argv) => {
         capturedArgv = argv;
-        return { stdout: csv, stderr: '' };
+        return { stdout: pgOut, stderr: '' };
       },
     },
   );
   assert.equal(capturedArgv[0], 'docker');
   assert.ok(capturedArgv.includes('postgres_tests'));
-  assert.ok(capturedArgv.includes('--csv'));
+  assert.ok(!capturedArgv.includes('--csv'), '不得使用 PG 11 不支持的 --csv');
+  assert.ok(capturedArgv.includes('-A'));
 
   const payload = JSON.parse(res);
   assert.equal(payload.__paw_table__, true);
   assert.equal(payload.rowCount, 2);
   assert.equal(payload.truncated, true);
   assert.equal(payload.rows[1][1], null);
+  assert.equal(payload.rows[1][2], 'line1\nline2');
 });
 
 await test('spillLargeOutput 对小输出原样透传，超大输出落盘保留头尾与文件路径', async () => {

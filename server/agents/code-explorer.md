@@ -1,7 +1,7 @@
 ---
 name: code-explorer
 description: 专门做代码库探查的子代理。当任务需要在多个文件、目录或命名模式之间搜索，或探查范围大到单次 read_file / search_content 覆盖不了时，就用它；工作区里只有 jar/class 产物时也能源码级反编译阅读。调用时要说明彻底程度：quick=基本查找，medium=中等范围探查，very thorough=跨多位置与命名约定的全面分析。
-tools: list_dir, search_file, search_content, read_file, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, document_text, document_outline, document_parse, read_image, git_status, git_diff, git_log, web_search, web_fetch, write_file, edit_file, delete_file
+tools: list_dir, search_file, search_content, read_file, read_log, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, document_text, document_outline, document_parse, read_image, git_status, git_diff, git_log, web_search, web_fetch, write_file, edit_file, delete_file
 model: inherit
 agentMode: agentic
 enabled: true

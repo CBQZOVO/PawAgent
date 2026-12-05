@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { formatBytes, parseFileListOutput } from '../src/lib/file-list.js';
 import { parseGitLogOutput, parseGitStatusOutput } from '../src/lib/git-output.js';
 import { looksLikeRichMarkdown, tokenizeJsonLine, tryFormatJson } from '../src/lib/format-output.js';
+import {
+  parseArchiveListOutput,
+  parseArchiveReadOutput,
+  parseCliFixedTable,
+  parseMemorySearchOutput,
+  parseUserSteer,
+} from '../src/lib/extra-cards.js';
 
 let pass = 0;
 let total = 0;
@@ -73,6 +80,44 @@ test('JSON 识别美化与词法切分，以及富 Markdown 判定', () => {
 
   assert.equal(looksLikeRichMarkdown('## 标题\n- 条目'), true);
   assert.equal(looksLikeRichMarkdown('ok'), false);
+});
+
+test('回归：memory_search / archive_list / archive_read / user_steer / docker ps 固定列表解析', () => {
+  const mem = parseMemorySearchOutput('[mem-123] 皮肤路线 (IDP,leeui,farris)\n正文第一行\n正文第二行');
+  assert.ok(mem);
+  assert.equal(mem.length, 1);
+  assert.equal(mem[0].id, 'mem-123');
+  assert.deepEqual(mem[0].tags, ['IDP', 'leeui', 'farris']);
+  assert.equal(mem[0].body, '正文第一行\n正文第二行');
+
+  const arcList = parseArchiveListOutput('归档: /tmp/demo.zip\n条目 2 (文件 1, 目录 1)\n-   112B  config/env.json\nd      -  igix/');
+  assert.ok(arcList);
+  assert.equal(arcList.archiveName, 'demo.zip');
+  assert.equal(arcList.entries.length, 2);
+  assert.equal(arcList.entries[0].name, 'env.json');
+  assert.equal(arcList.entries[0].dir, 'config');
+  assert.equal(arcList.entries[1].isDir, true);
+
+  const arcRead = parseArchiveReadOutput('[archive_read] /tmp/demo.zip ! config/env.json (184 字节)\n{"ok":true}');
+  assert.ok(arcRead);
+  assert.equal(arcRead.archiveName, 'demo.zip');
+  assert.equal(arcRead.entryPath, 'config/env.json');
+  assert.equal(arcRead.sizeLabel, '184 字节');
+  assert.equal(arcRead.body, '{"ok":true}');
+
+  const steer = parseUserSteer('@"image.png"好了好了\n\n[附带图片: image.png (/Users/bollo/.paw/attachments/1.png, 需要查看画面)]');
+  assert.equal(steer.text, '@"image.png"好了好了');
+  assert.deepEqual(steer.attachments, ['image.png']);
+
+  const cliTbl = parseCliFixedTable([
+    'CONTAINER ID   IMAGE          STATUS         NAMES',
+    '22198e104628   paw-rag:2.0    Up 10 days     paw-rag',
+    '5c29f6971341   qdrant:latest  Up 10 days     paw-rag-qdrant',
+  ].join('\n'));
+  assert.ok(cliTbl);
+  assert.deepEqual(cliTbl.headers, ['CONTAINER ID', 'IMAGE', 'STATUS', 'NAMES']);
+  assert.equal(cliTbl.rows.length, 2);
+  assert.equal(cliTbl.rows[0][3], 'paw-rag');
 });
 
 console.log(`\n${pass}/${total} 通过`);

@@ -40,7 +40,12 @@ export default function ShellCard({ tool, busy, stopped }: CardProps) {
       </div>
       {open && (
         <div className="shell-body">
-          {command && <pre className="shell-command-block">{command}</pre>}
+          {command && (
+            <div className="shell-cmd-wrap">
+              <span className="shell-prompt" aria-hidden="true">$</span>
+              <pre className="shell-command-block">{command}</pre>
+            </div>
+          )}
           {running
             ? <div className="shell-loading"><LoadingDots /> 执行中…</div>
             : interrupted

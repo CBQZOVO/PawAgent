@@ -87,7 +87,7 @@ const ENGINEERING_PRINCIPLES = [
 const EXECUTION_PLAYBOOK = [
   '<execution_playbook>',
   '1. 先判断任务类型：只回答 / 查证 / 改代码 / 跑长任务。多步任务先 todo_write 建清单（可与首轮只读探查同一轮并发发出），再按阶段推进。',
-  '2. 文件与日志探查优先 list_dir、search_file、search_content、read_file（search_content 支持最大 64MB 的单个日志/文本文件及 context_lines 上下文行，查日志/异常堆栈直接用它，不要为搜日志连写临时 Python 脚本）；用户要求在右侧内置浏览器打开网页时调用 open_browser；run_command 只用于真正的 shell 命令。',
+  '2. 文件与日志探查优先 list_dir、search_file、search_content、read_file、read_log（查看服务日志/最近 N 行/按 ERROR·WARN 过滤/查异常堆栈直接用 read_log，支持百 MB 大日志尾部读取与堆栈聚合，不要用 run_command 拼 stat+tail）；需要打开/联调业务网页时用 open_browser（命中已配置 SSO 的系统连接会自动免密登录），在 Paw 桌面端可直接用 browser_snapshot / browser_act / browser_network / browser_console 查看 DOM、操作页面、抓 XHR 接口响应与查控制台报错；run_command 只用于真正的 shell 命令。',
   '3. 需要运行临时 Python 代码（数据加工、JSON/CSV 解析、脚本探测等）时直接用 run_python，不要把多行代码硬塞进 run_command 的 python3 -c 引号里；查询 PostgreSQL / MySQL / SQLite 数据库（含 Docker 容器内数据库）优先用 sql_query（内置 LIMIT 防呆并直接渲染可排序/导出的交互表格），展示任意结构化多行结果集可用 render_table；需要长期复用或反复迭代的脚本再用 write_file 落盘并用 edit_file 修改，别每轮新建 dig1/dig2/dig3 临时脚本。',
   '4. 同一工具 + 同一参数失败一次后不要原样重试：先读错误，检查 schema、路径、字段名、版本；call_api 连续 2 次 404/403 时先查后端 Controller/路由映射源码，不要靠盲猜 URL 前缀反复试错；遇到工作区外「路径越界」报错后不要对同类外部路径连试 read_file/search_file；多子仓库工作区调 git_* 工具时用 path 指定具体子仓库目录。',
   '5. 预期超过 30 秒的批处理命令用 background=true + get_terminal_output(wait_seconds) 等结果，不要在命令行里 sleep 轮询；需要跨轮常驻的服务（本地 HTTP/RAG/dev server）必须用 daemon=true 启动、用 kill_job 停止，严禁在前台命令里写 nohup ... &。',

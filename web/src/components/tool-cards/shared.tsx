@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Brain, Check, Code2, Copy, Database, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, Table2, Terminal, Trash2 } from 'lucide-react';
+import { Brain, Check, Code2, Copy, Database, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, ScrollText, Table2, Terminal, Trash2 } from 'lucide-react';
 import type { ToolView } from '@paw/shared';
 import { parseUnifiedDiff, type DiffLine } from '../../lib/diff';
 import { containsMermaidBlock } from '../../lib/markdown-mermaid';
 import { hasAnsi, parseAnsi } from '../../lib/ansi';
 import { looksLikeRichMarkdown, tokenizeJsonLine, tryFormatJson } from '../../lib/format-output';
+import { parseCliFixedTable } from '../../lib/extra-cards';
 import Markdown from '../Markdown';
 
 /** 状态点：done / running / interrupted 三种状态共用一套圆点 */
@@ -85,6 +86,27 @@ export function ToolOutputText({
   if (formattedJson) {
     return <JsonOutput formatted={formattedJson} />;
   }
+  const cliTable = parseCliFixedTable(text);
+  if (cliTable) {
+    return (
+      <div className="tool-output cli-table-wrap">
+        <table className="cli-table">
+          <thead>
+            <tr>
+              {cliTable.headers.map((h, i) => <th key={i}>{h}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {cliTable.rows.map((row, ri) => (
+              <tr key={ri}>
+                {row.map((cell, ci) => <td key={ci} title={cell}>{cell || '—'}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
   if (allowMarkdown && looksLikeRichMarkdown(text)) {
     return <div className={`${className} tool-markdown`}><Markdown>{text}</Markdown></div>;
   }
@@ -162,6 +184,7 @@ export function shellPreview(tool: ToolView): string {
 /** 工具名 → 图标（一眼分清读/写/跑/查） */
 export const TOOL_ICONS: Record<string, typeof FileText> = {
   read_file: FileText,
+  read_log: ScrollText,
   write_file: FilePlus2,
   edit_file: FileDiff,
   delete_file: Trash2,
@@ -173,6 +196,11 @@ export const TOOL_ICONS: Record<string, typeof FileText> = {
   kill_job: Terminal,
   list_jobs: Terminal,
   web_fetch: Globe2,
+  open_browser: Globe2,
+  browser_snapshot: Globe2,
+  browser_act: Globe2,
+  browser_network: Globe2,
+  browser_console: Globe2,
   memory_save: Brain,
   memory_search: Brain,
   memory_delete: Brain,

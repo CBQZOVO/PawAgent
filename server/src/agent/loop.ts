@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CONTEXT_WINDOW_TOKENS, toolStepSummary, type AgentEvent, type ChatMessage } from '@paw/shared';
+import { isReadOnlySql } from '../tools/sql.js';
 import {
   canonicalToolKey,
   isSafeReadOnlyShellCommand,
@@ -166,6 +167,12 @@ export function createPawToolRuntime(
       if (name === 'run_command') {
         const safeShell = !args.daemon && !args.background && typeof args.cmd === 'string' && isSafeReadOnlyShellCommand(args.cmd);
         return safeShell
+          ? { lane: 'normal', reads: ['*'], writes: [] }
+          : { lane: 'normal', reads: ['*'], writes: ['*'] };
+      }
+      if (name === 'sql_query') {
+        const readOnly = typeof args.sql === 'string' && isReadOnlySql(args.sql);
+        return readOnly
           ? { lane: 'normal', reads: ['*'], writes: [] }
           : { lane: 'normal', reads: ['*'], writes: ['*'] };
       }

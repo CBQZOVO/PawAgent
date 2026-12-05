@@ -591,6 +591,39 @@ export async function callConnection(code: string, opts: CallOptions, signal?: A
   return { ok: rawRes.ok, status: rawRes.status, ms: rawRes.ms, text, truncated };
 }
 
+/** 按目标 URL 匹配已配置的系统连接（按 origin 匹配，同 origin 时优先最长路径前缀，优先带 SSO 配置的连接） */
+export function matchConnectionByUrl(rawUrl: string): { conn: Connection; path: string; query: Record<string, string>; hasSso: boolean } | null {
+  let target: URL;
+  try { target = new URL(rawUrl); } catch { return null; }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return null;
+
+  let best: { conn: Connection; prefixLen: number; hasSso: boolean } | null = null;
+  for (const conn of loadConnections()) {
+    let base: URL;
+    try { base = new URL(conn.baseUrl); } catch { continue; }
+    if (base.origin !== target.origin) continue;
+    const basePath = base.pathname.replace(/\/+$/, '');
+    if (basePath && target.pathname !== basePath && !target.pathname.startsWith(basePath + '/')) continue;
+    const hasSso = Boolean(conn.sso && ssoProviders.get(conn.sso.type)?.resolveSsoUrl);
+    if (
+      !best
+      || (hasSso && !best.hasSso)
+      || (hasSso === best.hasSso && basePath.length > best.prefixLen)
+    ) {
+      best = { conn, prefixLen: basePath.length, hasSso };
+    }
+  }
+  if (!best) return null;
+
+  const basePath = new URL(best.conn.baseUrl).pathname.replace(/\/+$/, '');
+  const relPath = basePath && target.pathname.startsWith(basePath)
+    ? (target.pathname.slice(basePath.length) || '/')
+    : target.pathname;
+  const query: Record<string, string> = {};
+  for (const [k, v] of target.searchParams.entries()) query[k] = v;
+  return { conn: best.conn, path: relPath, query, hasSso: best.hasSso };
+}
+
 /** 业务页面 URL：无 SSO 插件时安全拼接 baseUrl + path；有插件且实现 resolveSsoUrl 时走换票 */
 export async function resolveBusinessPageUrl(
   code: string,
