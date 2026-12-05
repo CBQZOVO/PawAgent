@@ -5,6 +5,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolSchema } from '@paw/shared';
 import { resolveToolPath } from '../workspace.js';
+import { spillLargeOutput } from './output-guard.js';
 
 // 跳过的大目录/产物目录（探查它们只会浪费轮次）
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt',
@@ -230,7 +231,8 @@ async function searchContent(
   await Promise.all(workers);
   if (signal?.aborted) throw new Error('搜索已取消');
   if (!hits.length) return `没有命中（扫描了 ${scanned} 个文件）。换个正则/放宽 glob 再试`;
-  return hits.join('\n') + (matchCount >= MAX_HITS ? `\n… 命中超过 ${MAX_HITS} 条，已截断（缩小范围）` : '');
+  const rawOut = hits.join('\n') + (matchCount >= MAX_HITS ? `\n… 命中超过 ${MAX_HITS} 条，已截断（缩小范围）` : '');
+  return spillLargeOutput(rawOut, { toolName: 'search_content', maxChars: 40_000 });
 }
 
 /** 三个只读工具的统一入口。root 由调用方固定（一次运行内不漂移）。 */

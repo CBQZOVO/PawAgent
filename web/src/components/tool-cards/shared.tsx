@@ -1,8 +1,10 @@
-import { Brain, Check, Code2, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, Terminal, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Brain, Check, Code2, Copy, Database, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, Table2, Terminal, Trash2 } from 'lucide-react';
 import type { ToolView } from '@paw/shared';
 import { parseUnifiedDiff, type DiffLine } from '../../lib/diff';
 import { containsMermaidBlock } from '../../lib/markdown-mermaid';
 import { hasAnsi, parseAnsi } from '../../lib/ansi';
+import { looksLikeRichMarkdown, tokenizeJsonLine, tryFormatJson } from '../../lib/format-output';
 import Markdown from '../Markdown';
 
 /** 状态点：done / running / interrupted 三种状态共用一套圆点 */
@@ -23,20 +25,76 @@ export function LoadingDots({ light }: { light?: boolean }) {
 }
 
 /**
- * 工具输出默认按纯文本展示（日志里的 #、** 不该被当 Markdown）。
- * 只有输出里含完整 mermaid 代码块时才交给 Markdown 渲染。
+ * 格式化并高亮展示 JSON 工具输出（如 MCP / call_api / 结构化查询结果）
  */
-export function ToolOutputText({ text, className }: { text: string; className: string }) {
-  if (!containsMermaidBlock(text)) {
-    // shell 输出可能带 ANSI 颜色码，渲染成带样式的 span，否则会看到 \x1b[1;31m 乱码
-    if (hasAnsi(text)) {
-      return <pre className={className}>{parseAnsi(text).map((seg, i) => (
-        <span key={i} className={seg.cls} style={{ color: seg.color, backgroundColor: seg.bg }}>{seg.text}</span>
-      ))}</pre>;
-    }
-    return <pre className={className}>{text}</pre>;
+export function JsonOutput({ formatted, className }: { formatted: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  const lines = formatted.split('\n');
+  return (
+    <div className={'tool-output json-output ' + (className || '')}>
+      <div className="json-bar">
+        <span className="json-badge">JSON</span>
+        <span className="json-lines-count">{lines.length} 行</span>
+        <button
+          type="button"
+          className="tc-mini-btn"
+          onClick={() => void navigator.clipboard.writeText(formatted)
+            .then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); })
+            .catch(() => {})}
+        >
+          {copied ? <Check size={11} /> : <Copy size={11} />}
+          {copied ? '已复制' : '复制'}
+        </button>
+      </div>
+      <div className="json-scroll">
+        <div className="json-table">
+          {lines.map((line, i) => (
+            <div className="json-line" key={i}>
+              {tokenizeJsonLine(line).map((tok, j) =>
+                tok.type === 'punct'
+                  ? <span key={j} className="jso-punct">{tok.text}</span>
+                  : <span key={j} className={'jso-' + tok.type}>{tok.text}</span>,
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 工具输出渲染：
+ * - 含完整 mermaid 代码块或（启用 allowMarkdown 时）富 Markdown 结构 → Markdown 排版
+ * - 合法 JSON 对象/数组 → 缩进美化 + 语法着色
+ * - 其余输出保持等宽纯文本（支持 ANSI 颜色码）
+ */
+export function ToolOutputText({
+  text,
+  className,
+  allowMarkdown = false,
+}: {
+  text: string;
+  className: string;
+  allowMarkdown?: boolean;
+}) {
+  if (containsMermaidBlock(text)) {
+    return <div className={`${className} tool-markdown`}><Markdown>{text}</Markdown></div>;
   }
-  return <div className={`${className} tool-markdown`}><Markdown>{text}</Markdown></div>;
+  const formattedJson = tryFormatJson(text);
+  if (formattedJson) {
+    return <JsonOutput formatted={formattedJson} />;
+  }
+  if (allowMarkdown && looksLikeRichMarkdown(text)) {
+    return <div className={`${className} tool-markdown`}><Markdown>{text}</Markdown></div>;
+  }
+  // shell 输出可能带 ANSI 颜色码，渲染成带样式的 span，否则会看到 \x1b[1;31m 乱码
+  if (hasAnsi(text)) {
+    return <pre className={className}>{parseAnsi(text).map((seg, i) => (
+      <span key={i} className={seg.cls} style={{ color: seg.color, backgroundColor: seg.bg }}>{seg.text}</span>
+    ))}</pre>;
+  }
+  return <pre className={className}>{text}</pre>;
 }
 
 /** read_file 的输出是「行号\t代码」，拆成两列避免 tab 把行号撑远 */
@@ -109,6 +167,8 @@ export const TOOL_ICONS: Record<string, typeof FileText> = {
   delete_file: Trash2,
   run_command: Terminal,
   run_python: Code2,
+  sql_query: Database,
+  render_table: Table2,
   get_terminal_output: Terminal,
   kill_job: Terminal,
   list_jobs: Terminal,

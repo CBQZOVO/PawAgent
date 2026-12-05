@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import type { CardProps, ToolCardMeta } from './types';
-import { GitDiffOutput, NumberedOutput, TOOL_ICONS, ToolOutputText, ToolStatusDot } from './shared';
+import { TOOL_ICONS, ToolOutputText, ToolStatusDot } from './shared';
 
 export const cardMeta: ToolCardMeta = { name: 'generic', order: 1000, matches: () => true };
 
@@ -32,11 +32,13 @@ export default function GenericCard({ tool, busy, stopped }: CardProps) {
           <div className="todo-progress"><div className="todo-progress-fill" style={{ width: `${tool.progress.total ? Math.round(tool.progress.current / tool.progress.total * 100) : 0}%` }} /></div>
         </div>
       )}
-      {open && tool.output && (tool.name === 'read_file'
-        ? <NumberedOutput text={tool.output} />
-        : tool.name === 'git_diff'
-          ? <GitDiffOutput text={tool.output} />
-          : <ToolOutputText text={tool.output} className={'tool-output' + (tool.name === 'render_mermaid' ? ' tool-mermaid-output' : '')} />)}
+      {open && tool.output && (
+        <ToolOutputText
+          text={tool.output}
+          allowMarkdown
+          className={'tool-output' + (tool.name === 'render_mermaid' ? ' tool-mermaid-output' : '')}
+        />
+      )}
     </div>
   );
 }

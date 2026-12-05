@@ -1,4 +1,4 @@
-import { Globe2 } from 'lucide-react';
+import { ExternalLink, Globe2 } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import Favicon from '../Favicon';
 import type { CardProps, ToolCardMeta } from './types';
@@ -29,6 +29,7 @@ export default function FetchCard({ tool, busy, stopped }: CardProps) {
             {title || url}
           </a>
           {title && <span className="search-hit-host">{resultHost(url)}</span>}
+          <ExternalLink size={12} className="fetch-ext-icon" />
         </div>
       ) : tool.output ? (
         <div className="fetch-error">{tool.output}</div>

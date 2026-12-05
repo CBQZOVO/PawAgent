@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { readFile, unlink } from 'node:fs/promises';
+import { executeRenderTable } from '../src/tools/render-table.js';
+import { applySelectLimit, executeSqlQuery, isReadOnlySql, parseCsv } from '../src/tools/sql.js';
+import { spillLargeOutput } from '../src/tools/output-guard.js';
+import { corePlugin } from '../src/plugins/core.js';
+import { shellPlugin } from '../src/plugins/shell.js';
+import { sanitizeGlobalAllow } from '../src/agent/permission.js';
+
+let pass = 0;
+let total = 0;
+const test = async (label: string, fn: () => Promise<void> | void) => {
+  total++;
+  try { await fn(); pass++; console.log('✓', label); }
+  catch (e) { console.error('✗', label, '\n  ', (e as Error).message); process.exitCode = 1; }
+};
+
+await test('corePlugin 注册 render_table、shellPlugin 注册 sql_query 且 sql_query 禁止全局白名单', () => {
+  assert.ok(corePlugin.tools.some((t) => t.schema.name === 'render_table'));
+  assert.ok(shellPlugin.tools.some((t) => t.schema.name === 'sql_query'));
+  assert.deepEqual(sanitizeGlobalAllow(['read_file', 'sql_query']), ['read_file']);
+});
+
+await test('executeRenderTable 支持对象数组自动推导列头与二维数组', () => {
+  const out = executeRenderTable({
+    title: '表清单',
+    rows: [
+      { table_name: 'idp_form', count: 12 },
+      { table_name: 'idp_col', count: 98, extra: true },
+    ],
+  });
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.__paw_table__, true);
+  assert.deepEqual(parsed.columns, ['table_name', 'count', 'extra']);
+  assert.equal(parsed.rowCount, 2);
+  assert.deepEqual(parsed.rows[0], ['idp_form', 12, null]);
+  assert.deepEqual(parsed.rows[1], ['idp_col', 98, true]);
+});
+
+await test('isReadOnlySql 与 applySelectLimit 正确识别只读/变更与自动 LIMIT', () => {
+  assert.equal(isReadOnlySql('SELECT * FROM users'), true);
+  assert.equal(isReadOnlySql('-- note\nWITH a AS (SELECT 1) SELECT * FROM a;'), true);
+  assert.equal(isReadOnlySql('DELETE FROM users WHERE id=1'), false);
+  assert.equal(isReadOnlySql('SELECT 1; DROP TABLE users'), false);
+
+  const limited = applySelectLimit('SELECT * FROM orders;', 50);
+  assert.equal(limited.applied, true);
+  assert.ok(limited.sql.endsWith('LIMIT 51'));
+
+  const already = applySelectLimit('SELECT * FROM orders LIMIT 10', 50);
+  assert.equal(already.applied, false);
+});
+
+await test('parseCsv 与 executeSqlQuery（mock runCli）正确解析 CSV、NULL 与截断标记', async () => {
+  const csv = 'id,name,data\n1,"Alice, Bob","{""k"":1}"\n2,__PAW_NULL__,"line1\nline2"\n3,Carol,ok\n';
+  const grid = parseCsv(csv);
+  assert.equal(grid.length, 4);
+  assert.equal(grid[1][1], 'Alice, Bob');
+  assert.equal(grid[1][2], '{"k":1}');
+  assert.equal(grid[2][2], 'line1\nline2');
+
+  let capturedArgv: string[] = [];
+  const res = await executeSqlQuery(
+    { sql: 'SELECT id, name, data FROM demo', database: 'crmdev', docker_container: 'postgres_tests', limit: 2 },
+    {
+      cwd: process.cwd(),
+      runCli: async (argv) => {
+        capturedArgv = argv;
+        return { stdout: csv, stderr: '' };
+      },
+    },
+  );
+  assert.equal(capturedArgv[0], 'docker');
+  assert.ok(capturedArgv.includes('postgres_tests'));
+  assert.ok(capturedArgv.includes('--csv'));
+
+  const payload = JSON.parse(res);
+  assert.equal(payload.__paw_table__, true);
+  assert.equal(payload.rowCount, 2);
+  assert.equal(payload.truncated, true);
+  assert.equal(payload.rows[1][1], null);
+});
+
+await test('spillLargeOutput 对小输出原样透传，超大输出落盘保留头尾与文件路径', async () => {
+  assert.equal(await spillLargeOutput('short', { toolName: 'run_command' }), 'short');
+
+  const big = 'A'.repeat(20_000) + 'MIDDLE_CONTENT' + 'Z'.repeat(20_000);
+  const spilled = await spillLargeOutput(big, { toolName: 'run_command', maxChars: 1000, headChars: 200, tailChars: 100 });
+  assert.ok(spilled.startsWith('A'.repeat(200)));
+  assert.ok(spilled.endsWith('Z'.repeat(100)));
+  assert.ok(spilled.includes('输出过大'));
+
+  const pathMatch = /完整内容已保存至\s+(\S+\.txt)/.exec(spilled);
+  assert.ok(pathMatch, `expected spill path in: ${spilled}`);
+  const full = await readFile(pathMatch[1], 'utf-8');
+  assert.equal(full, big);
+  await unlink(pathMatch[1]).catch(() => {});
+});
+
+console.log(`\n${pass}/${total} 通过`);

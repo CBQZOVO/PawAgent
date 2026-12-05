@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { PermissionDecision, SessionPermission, WorkspacePermission } from '@paw/shared';
+import { isReadOnlySql } from '../tools/sql.js';
 import {
   analyzeShellReadOnly,
   DEFAULT_PERMISSION_RULES,
@@ -42,7 +43,7 @@ export {
 export const WORKSPACE_DENY_REASON = '该操作在当前工作区已被设为禁止';
 
 /** 内部控制类/纯展示工具不弹确认卡（subagent 内部工具执行会继承父会话 authorize） */
-const INTERNAL_SAFE_TOOLS = new Set(['todo_write', 'render_mermaid', 'ask_user', 'structured_output', 'subagent']);
+const INTERNAL_SAFE_TOOLS = new Set(['todo_write', 'render_mermaid', 'render_table', 'ask_user', 'structured_output', 'subagent']);
 
 export const APPROVAL_TIMEOUT_MS = 300_000;
 
@@ -60,7 +61,7 @@ const FORCE_ASK_TOOLS = new Set([
   'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
 ]);
 /** 无法静态判定副作用的工具与 Git 推送/回滚不能进跨工作区全局白名单；按工作区放行请写入 workspace-permissions.json */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'call_api', 'git_push', 'git_revert']);
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'sql_query', 'call_api', 'git_push', 'git_revert']);
 /** 这些工具不能通过 allow_session 整工具常驻放行，确认卡上提供按工作区细粒度规则放行或单次允许 */
 const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
 
@@ -335,6 +336,16 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     return {
       title: '执行 Python 脚本',
       detail: preview || '(空代码)',
+    };
+  }
+  if (name === 'sql_query') {
+    const sql = String(args.sql || '').trim();
+    const readOnly = isReadOnlySql(sql);
+    const db = typeof args.database === 'string' && args.database.trim() ? `（${args.database.trim()}）` : '';
+    const preview = sql.length > 500 ? sql.slice(0, 500) + '\n…' : sql;
+    return {
+      title: `${readOnly ? '执行 SQL 查询' : '执行 SQL 变更'}${db}`,
+      detail: preview || '(空 SQL)',
     };
   }
   if (name === 'git_push') {

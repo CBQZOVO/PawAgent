@@ -28,6 +28,7 @@ export { canonicalToolKey, parseToolArguments };
 const ISOLATED_META_READONLY_TOOLS = new Set([
   'todo_write',
   'render_mermaid',
+  'render_table',
   'web_search',
   'web_fetch',
   'search_parent_session',

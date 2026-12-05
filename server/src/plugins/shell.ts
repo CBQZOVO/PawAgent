@@ -4,6 +4,8 @@ import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
 import { RUN_PYTHON_SCHEMA, executeRunPython } from '../tools/python.js';
+import { SQL_QUERY_SCHEMA, executeSqlQuery } from '../tools/sql.js';
+import { spillLargeOutput } from '../tools/output-guard.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import type { ServerToolExecCtx } from './types.js';
 
@@ -145,18 +147,35 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
         const daemonHint = /\bnohup\b[\s\S]*&/.test(cmdStr)
           ? '\n[提示：常驻服务请优先用 run_command(daemon=true) 启动，便于通过 list_jobs / kill_job 管理且不会被轮次超时误杀]'
           : '';
-        return stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint;
+        const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint;
+        return spillLargeOutput(rawOut, { toolName: 'run_command' });
       },
     },
     {
       schema: RUN_PYTHON_SCHEMA,
       meta: { mutating: true, prunable: true },
-      execute: (args, id, ctx) => executeRunPython(args, {
-        workspace: ctx.workspace,
-        signal: ctx.signal,
-        onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_python', progress }),
-        runCli,
-      }),
+      execute: async (args, id, ctx) => {
+        const out = await executeRunPython(args, {
+          workspace: ctx.workspace,
+          signal: ctx.signal,
+          onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_python', progress }),
+          runCli,
+        });
+        return spillLargeOutput(out, { toolName: 'run_python' });
+      },
+    },
+    {
+      schema: SQL_QUERY_SCHEMA,
+      meta: { mutating: true, prunable: true },
+      execute: async (args, id, ctx) => {
+        const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
+        return executeSqlQuery(args, {
+          cwd: wsRoot || homedir(),
+          signal: ctx.signal,
+          onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'sql_query', progress }),
+          runCli,
+        });
+      },
     },
     ...BG_TOOL_SCHEMAS.map((schema) => ({
       schema,

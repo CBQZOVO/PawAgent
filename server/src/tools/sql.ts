@@ -1,0 +1,268 @@
+// 专用 SQL 查询工具：sql_query。
+// 支持 PostgreSQL / MySQL / SQLite（本机 CLI 或 Docker 容器内 exec），
+// 内置 SELECT 自动 LIMIT 防呆与结构化表格输出（直接由前端 TableCard 渲染为可排序/搜索/导出的交互表格）。
+import type { ToolSchema } from '@paw/kernel';
+import type { ToolProgress } from '@paw/shared';
+import { normalizeCell, type PawTablePayload, type TableCell } from './render-table.js';
+import type { PythonRunner } from './python.js';
+
+export const SQL_QUERY_SCHEMA: ToolSchema = {
+  name: 'sql_query',
+  description: 'Execute a SQL query against PostgreSQL, MySQL, or SQLite (local CLI or inside a Docker container) and return a structured interactive table result. Prefer this over run_command("psql ...") or run_python(subprocess psql) for database queries. Automatically appends LIMIT (default 100, max 500) to unbounded SELECT queries to protect context size.',
+  parameters: {
+    type: 'object',
+    properties: {
+      sql: { type: 'string', description: 'SQL statement to execute' },
+      engine: { type: 'string', enum: ['postgres', 'mysql', 'sqlite'], description: 'Database engine (default: postgres)' },
+      database: { type: 'string', description: 'Database name (or file path for sqlite)' },
+      docker_container: { type: 'string', description: 'Optional Docker container name/ID to run psql/mysql inside via docker exec' },
+      host: { type: 'string', description: 'Database host (optional, ignored for sqlite)' },
+      port: { type: 'number', description: 'Database port (optional)' },
+      user: { type: 'string', description: 'Database user (optional, defaults to postgres for postgres engine)' },
+      password: { type: 'string', description: 'Optional password (passed via env, never echoed)' },
+      limit: { type: 'number', description: 'Max rows for SELECT queries (default 100, max 500)' },
+      title: { type: 'string', description: 'Optional title shown on the result table card' },
+      timeout_ms: { type: 'number', description: 'Query timeout in ms (default 30000, max 120000)' },
+      summary: { type: 'string', description: '用简体中文简述查询目的，25字以内' },
+    },
+    required: ['sql'],
+  },
+};
+
+const DEFAULT_LIMIT = 100;
+const MAX_LIMIT = 500;
+
+/** 去除前导 SQL 注释（-- 与 /* ... *\/） */
+function stripLeadingComments(sql: string): string {
+  let s = sql.trim();
+  while (true) {
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl < 0 ? '' : s.slice(nl + 1).trim();
+    } else if (s.startsWith('/*')) {
+      const end = s.indexOf('*/');
+      s = end < 0 ? '' : s.slice(end + 2).trim();
+    } else {
+      break;
+    }
+  }
+  return s;
+}
+
+/** 静态判断是否为单条只读 SQL（用于权限提示与安全分级） */
+export function isReadOnlySql(sql: string): boolean {
+  const cleaned = stripLeadingComments(sql).replace(/;+\s*$/, '');
+  if (!cleaned) return false;
+  // 拒绝多语句拼接（简单保守判定：去掉单引号字面量后仍有分号）
+  const withoutStrings = cleaned.replace(/'(?:''|[^'])*'/g, "''");
+  if (withoutStrings.includes(';')) return false;
+  if (!/^(SELECT|WITH|EXPLAIN|SHOW|DESCRIBE|DESC|PRAGMA)\b/i.test(withoutStrings)) return false;
+  if (/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|MERGE|CALL|COPY)\b/i.test(withoutStrings)) {
+    return false;
+  }
+  return true;
+}
+
+/** 为缺少 LIMIT 的单条 SELECT / WITH 查询自动追加 LIMIT（多取 1 行以判定是否发生截断） */
+export function applySelectLimit(sql: string, limit: number): { sql: string; applied: boolean } {
+  const trimmed = sql.trim().replace(/;+\s*$/, '');
+  const stripped = stripLeadingComments(trimmed);
+  const withoutStrings = stripped.replace(/'(?:''|[^'])*'/g, "''");
+  if (withoutStrings.includes(';')) return { sql: trimmed, applied: false };
+  if (!/^(SELECT|WITH)\b/i.test(withoutStrings)) return { sql: trimmed, applied: false };
+  if (/\b(LIMIT|FETCH\s+FIRST|FETCH\s+NEXT)\b/i.test(withoutStrings)) {
+    return { sql: trimmed, applied: false };
+  }
+  return { sql: `${trimmed}\nLIMIT ${limit + 1}`, applied: true };
+}
+
+/** RFC 4180 CSV 解析器（支持引号内逗号、换行与双引号转义） */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field === '') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  // 去掉末尾纯空行
+  while (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') {
+    rows.pop();
+  }
+  return rows;
+}
+
+/** 解析 MySQL --batch --raw 的 TSV 输出 */
+function parseTsv(text: string): string[][] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n').filter((l) => l.length > 0);
+  return lines.map((line) => line.split('\t').map((cell) => (cell === 'NULL' ? '' : cell)));
+}
+
+function coerceCell(raw: string): TableCell {
+  if (raw === '') return '';
+  if (raw === 't' || raw === 'f') return raw;
+  return normalizeCell(raw);
+}
+
+export async function executeSqlQuery(
+  args: Record<string, unknown>,
+  opts: {
+    cwd: string;
+    signal?: AbortSignal;
+    onProgress?: (progress: ToolProgress) => void;
+    runCli: PythonRunner;
+  },
+): Promise<string> {
+  const rawSql = typeof args.sql === 'string' ? args.sql.trim() : '';
+  if (!rawSql) throw new Error('缺少 sql 参数：请提供要执行的 SQL 语句');
+
+  const engine = (args.engine === 'mysql' || args.engine === 'sqlite' ? args.engine : 'postgres') as 'postgres' | 'mysql' | 'sqlite';
+  const database = typeof args.database === 'string' && args.database.trim() ? args.database.trim() : '';
+  const container = typeof args.docker_container === 'string' && args.docker_container.trim() ? args.docker_container.trim() : '';
+  const host = typeof args.host === 'string' && args.host.trim() ? args.host.trim() : '';
+  const port = typeof args.port === 'number' && Number.isFinite(args.port) ? String(Math.floor(args.port)) : '';
+  const user = typeof args.user === 'string' && args.user.trim() ? args.user.trim() : '';
+  const password = typeof args.password === 'string' ? args.password : '';
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(args.limit) || DEFAULT_LIMIT)));
+  const timeout = Math.min(120_000, Math.max(1000, Number(args.timeout_ms) || 30_000));
+
+  const { sql: execSql, applied: autoLimited } = applySelectLimit(rawSql, limit);
+  const env: NodeJS.ProcessEnv = {};
+  let argv: string[];
+
+  if (engine === 'sqlite') {
+    if (!database) throw new Error('sqlite 模式需要传入 database（数据库文件路径）');
+    argv = ['sqlite3', '-csv', '-header', database, execSql];
+  } else if (engine === 'postgres') {
+    const psqlArgs = ['psql', '-v', 'ON_ERROR_STOP=1', '--csv', '-P', 'null=__PAW_NULL__'];
+    if (user || container) psqlArgs.push('-U', user || 'postgres');
+    if (database) psqlArgs.push('-d', database);
+    if (host) psqlArgs.push('-h', host);
+    if (port) psqlArgs.push('-p', port);
+    psqlArgs.push('-c', execSql);
+
+    if (container) {
+      argv = ['docker', 'exec', ...(password ? ['-e', `PGPASSWORD=${password}`] : []), container, ...psqlArgs];
+    } else {
+      if (password) env.PGPASSWORD = password;
+      argv = psqlArgs;
+    }
+  } else {
+    const mysqlArgs = ['mysql', '--batch', '--raw'];
+    if (user) mysqlArgs.push('-u', user);
+    if (host) mysqlArgs.push('-h', host);
+    if (port) mysqlArgs.push('-P', port);
+    if (database) mysqlArgs.push('-D', database);
+    mysqlArgs.push('-e', execSql);
+
+    if (container) {
+      argv = ['docker', 'exec', ...(password ? ['-e', `MYSQL_PWD=${password}`] : []), container, ...mysqlArgs];
+    } else {
+      if (password) env.MYSQL_PWD = password;
+      argv = mysqlArgs;
+    }
+  }
+
+  const started = Date.now();
+  const { stdout, stderr } = await opts.runCli(argv, {
+    cwd: opts.cwd,
+    timeout,
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+    env: Object.keys(env).length ? env : undefined,
+  });
+  const durationMs = Date.now() - started;
+
+  const grid = engine === 'mysql' ? parseTsv(stdout) : parseCsv(stdout);
+  if (!grid.length) {
+    const payload: PawTablePayload = {
+      __paw_table__: true,
+      title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'SQL 执行结果',
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      sql: rawSql,
+      engine,
+      database: database || undefined,
+      durationMs,
+      note: stderr.trim() || '执行完成（无返回行）',
+    };
+    return JSON.stringify(payload);
+  }
+
+  const columns = grid[0];
+  let rawDataRows = grid.slice(1);
+  let truncated = false;
+  if (autoLimited && rawDataRows.length > limit) {
+    truncated = true;
+    rawDataRows = rawDataRows.slice(0, limit);
+  } else if (rawDataRows.length > MAX_LIMIT) {
+    truncated = true;
+    rawDataRows = rawDataRows.slice(0, MAX_LIMIT);
+  }
+
+  const rows: TableCell[][] = rawDataRows.map((r) =>
+    columns.map((_, idx) => {
+      const v = r[idx] ?? '';
+      if (v === '__PAW_NULL__') return null;
+      return coerceCell(v);
+    }),
+  );
+
+  const payload: PawTablePayload = {
+    __paw_table__: true,
+    title: typeof args.title === 'string' && args.title.trim()
+      ? args.title.trim()
+      : (typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'SQL 查询结果'),
+    columns,
+    rows,
+    rowCount: rows.length,
+    ...(truncated ? { truncated: true } : {}),
+    sql: rawSql,
+    engine,
+    database: database || undefined,
+    durationMs,
+    ...(stderr.trim() ? { note: stderr.trim() } : {}),
+  };
+
+  return JSON.stringify(payload);
+}

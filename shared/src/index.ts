@@ -119,6 +119,11 @@ export function toolStepSummary(
     }
     case 'generate_image': return '生成图片';
     case 'render_mermaid': return one(a.title) ? `绘制图表：${one(a.title)}` : '绘制 Mermaid 图表';
+    case 'render_table': return one(a.title) ? `结果表格：${one(a.title)}` : '展示结果表格';
+    case 'sql_query': {
+      const db = one(a.database);
+      return one(a.title) || (db ? `查询数据库 ${db}` : '执行 SQL 查询');
+    }
     case 'git_status': return '查看仓库状态';
     case 'git_diff': return '查看代码差异';
     case 'git_log': return '查看提交记录';

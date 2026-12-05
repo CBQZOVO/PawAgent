@@ -5,6 +5,7 @@ import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import { webSearch, webSearchDescription } from '../tools/web-search.js';
 import { WEB_FETCH_SCHEMA, webFetch } from '../tools/web-fetch.js';
 import { getStaticHtmlServer } from '../static-html-server.js';
+import { getWorkspaceRoot } from '../workspace.js';
 import type { ServerToolExecCtx } from './types.js';
 
 export const WEB_SEARCH_SCHEMA: ToolSchema = {
@@ -59,7 +60,7 @@ function normalizeHttpUrl(raw: string): string | null {
  * 端口/生命周期全靠它自己管，白白多花几轮（还可能起不来）。
  * 预览仍走 static-html-server 的不可猜 token + 独立端口，不放开 file:// 直接进内置浏览器。
  */
-function resolveLocalHtml(raw: string): { filePath: string; suffix: string } | null {
+function resolveLocalHtml(raw: string, workspace?: string | null): { filePath: string; suffix: string } | null {
   const s = raw.trim();
   if (!s) return null;
   let filePath = s;
@@ -78,9 +79,17 @@ function resolveLocalHtml(raw: string): { filePath: string; suffix: string } | n
   } else if (/^[a-z][a-z0-9+.-]*:/i.test(s)) {
     return null; // 其它协议（http/https 已由 normalizeHttpUrl 处理）
   } else if (!s.startsWith('/') && !/^[a-z]:[\\/]/i.test(s)) {
-    // 只认绝对路径：裸域名（example.com/a.html）和相对路径都不当本地文件，
-    // 否则模型给 http 站点时会被误判成磁盘文件而报「不存在」。
-    return null;
+    // 相对路径（如 _preview/demo.html）：仅当含后缀 .html/.htm 且不包含协议/域名特征时，基于工作区解析
+    if (!workspace || !/\.html?(?:[?#].*)?$/i.test(s) || /^[a-z0-9-]+\.[a-z]{2,}\//i.test(s)) {
+      return null;
+    }
+    const qIdx = s.search(/[?#]/);
+    if (qIdx >= 0) {
+      suffix = s.slice(qIdx);
+      filePath = path.resolve(workspace, s.slice(0, qIdx));
+    } else {
+      filePath = path.resolve(workspace, s);
+    }
   }
   if (!/\.html?$/i.test(filePath)) return null;
   return { filePath: path.resolve(filePath), suffix };
@@ -107,7 +116,8 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
         const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
         // 本地 HTML 先判：绝对路径 `/var/…/a.html` 会被 normalizeHttpUrl 补成 `https:///var/…`，
         // new URL 把首段当 host（host="var"）而误判成合法 https，所以不能先走 http 分支。
-        const localHtml = resolveLocalHtml(raw);
+        const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
+        const localHtml = resolveLocalHtml(raw, wsRoot);
         if (localHtml) {
           if (!(await stat(localHtml.filePath).then((s) => s.isFile()).catch(() => false))) {
             throw new Error(`本地 HTML 文件不存在：${localHtml.filePath}`);

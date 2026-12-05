@@ -17,12 +17,12 @@ export default function SearchCard({ tool }: CardProps) {
   const parsed = tool.output ? parseSearchOutput(tool.output) : null;
   if (!parsed) return null;
   return (
-    <div className="search-tool">
+    <div className={'tool-card search-tool' + (open ? ' open' : '')}>
       <button className="tool-head" onClick={() => setOpen((v) => !v)}>
         <ToolStatusDot ok done running={false} />
         <Globe2 size={13} className="search-globe" />
         <span className="tool-title">{tool.summary || `网页搜索 ${parsed.query}`}</span>
-        <span className="tool-name">{parsed.results.length} 条</span>
+        <span className="tc-stat-pill">{parsed.results.length} 条结果</span>
         <ChevronDown size={12} className={open ? 'rot' : ''} />
       </button>
       {open && (

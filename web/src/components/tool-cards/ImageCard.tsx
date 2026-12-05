@@ -1,4 +1,4 @@
-import { Check } from 'lucide-react';
+import { Check, Download, Image as ImageIcon } from 'lucide-react';
 import type { CardProps, ToolCardMeta } from './types';
 
 export const cardMeta: ToolCardMeta = {
@@ -13,14 +13,19 @@ export default function ImageCard({ tool }: CardProps) {
   if (!match) return null;
   const modelTag = tool.output?.match(/_模型：([^_]+)_/)?.[1];
   return (
-    <div className="image-tool">
+    <div className="tool-card image-tool open">
       <div className="tool-head-static">
         <span className="tool-dot ok"><Check size={11} /></span>
-        <span className="tool-title">生成图片</span>
+        <ImageIcon size={13} className="search-globe" />
+        <span className="tool-title">{tool.summary || '生成图片'}</span>
         {modelTag && <span className="tool-name">{modelTag}</span>}
+        <a className="tc-mini-btn image-dl-btn" href={match[1]} download="paw-generated.png">
+          <Download size={11} /> 下载
+        </a>
       </div>
-      <img className="gen-image" src={match[1]} alt="生成的图片" />
-      <a className="gen-image-download" href={match[1]} download="paw-generated.png">下载图片</a>
+      <div className="gen-image-wrap">
+        <img className="gen-image" src={match[1]} alt="生成的图片" />
+      </div>
     </div>
   );
 }
