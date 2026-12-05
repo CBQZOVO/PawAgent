@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
+import { RUN_PYTHON_SCHEMA, executeRunPython } from '../tools/python.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import type { ServerToolExecCtx } from './types.js';
 
@@ -11,13 +12,14 @@ type RunOptions = {
   timeout: number;
   signal?: AbortSignal;
   onProgress?: (progress: ToolProgress) => void;
+  env?: NodeJS.ProcessEnv;
 };
 
 /** 跑前台命令：独立进程组 + 整组杀，避免停止后孙进程残留成孤儿 */
 function runProcess(file: string, args: string[] | null, opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args ?? [], {
-      shell: args === null, cwd: opts.cwd, env: buildShellEnv(),
+      shell: args === null, cwd: opts.cwd, env: opts.env ? { ...buildShellEnv(), ...opts.env } : buildShellEnv(),
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -145,6 +147,16 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
           : '';
         return stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint;
       },
+    },
+    {
+      schema: RUN_PYTHON_SCHEMA,
+      meta: { mutating: true, prunable: true },
+      execute: (args, id, ctx) => executeRunPython(args, {
+        workspace: ctx.workspace,
+        signal: ctx.signal,
+        onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_python', progress }),
+        runCli,
+      }),
     },
     ...BG_TOOL_SCHEMAS.map((schema) => ({
       schema,

@@ -60,7 +60,7 @@ const FORCE_ASK_TOOLS = new Set([
   'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
 ]);
 /** 无法静态判定副作用的工具与 Git 推送/回滚不能进跨工作区全局白名单；按工作区放行请写入 workspace-permissions.json */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'call_api', 'git_push', 'git_revert']);
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'call_api', 'git_push', 'git_revert']);
 /** 这些工具不能通过 allow_session 整工具常驻放行，确认卡上提供按工作区细粒度规则放行或单次允许 */
 const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', ...FORCE_ASK_TOOLS]);
 
@@ -327,6 +327,14 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     return {
       title: `执行终端命令${flag}`,
       detail: cmd || '(空命令)',
+    };
+  }
+  if (name === 'run_python') {
+    const code = String(args.code || '').trim();
+    const preview = code.length > 500 ? code.slice(0, 500) + '\n…' : code;
+    return {
+      title: '执行 Python 脚本',
+      detail: preview || '(空代码)',
     };
   }
   if (name === 'git_push') {

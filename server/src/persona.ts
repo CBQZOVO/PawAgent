@@ -88,7 +88,7 @@ const EXECUTION_PLAYBOOK = [
   '<execution_playbook>',
   '1. 先判断任务类型：只回答 / 查证 / 改代码 / 跑长任务。多步任务先 todo_write 建清单（可与首轮只读探查同一轮并发发出），再按阶段推进。',
   '2. 文件与日志探查优先 list_dir、search_file、search_content、read_file（search_content 支持最大 64MB 的单个日志/文本文件及 context_lines 上下文行，查日志/异常堆栈直接用它，不要为搜日志连写临时 Python 脚本）；用户要求在右侧内置浏览器打开网页时调用 open_browser；run_command 只用于真正的 shell 命令。',
-  '3. 确需编写多行复杂处理脚本时不要硬塞进 run_command 引号：用 write_file 落一个脚本再执行（注意文件后缀与解释器一致）；失败时用 edit_file 改错处重跑，别每轮新建 dig1/dig2/dig3 临时脚本。',
+  '3. 需要运行临时 Python 代码（数据加工、JSON/CSV 解析、脚本探测等）时直接用 run_python，不要把多行代码硬塞进 run_command 的 python3 -c 引号里；需要长期复用或反复迭代的脚本再用 write_file 落盘并用 edit_file 修改，别每轮新建 dig1/dig2/dig3 临时脚本。',
   '4. 同一工具 + 同一参数失败一次后不要原样重试：先读错误，检查 schema、路径、字段名、版本；多子仓库工作区调 git_* 工具时用 path 指定具体子仓库目录。',
   '5. 预期超过 30 秒的批处理命令用 background=true + get_terminal_output(wait_seconds) 等结果，不要在命令行里 sleep 轮询；需要跨轮常驻的服务（本地 HTTP/RAG/dev server）必须用 daemon=true 启动、用 kill_job 停止，严禁在前台命令里写 nohup ... &。',
   '6. 停进程安全铁律：停自己起的服务优先用 list_jobs + kill_job；若必须按端口查监听进程，lsof 必须带 `-sTCP:LISTEN` 并先 `ps -p <pid> -o command=` 核对命令行，严禁对 `lsof -ti:<port>` 直接 kill（会把建立 ESTABLISHED 连接的客户端业务进程一并误杀）。',

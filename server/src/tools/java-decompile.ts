@@ -22,13 +22,13 @@ const MAX_BUFFER = 8 * 1024 * 1024;
 
 export const JAVA_DECOMPILE_SCHEMA: ToolSchema = {
   name: 'java_decompile',
-  description: 'Read/decompile Java files read-only. Default mode=source decompiles to Java source with the bundled CFR (no extra download); mode=bytecode uses JDK javap for bytecode-level disassembly. Pass a .class file path to decompile it; pass a .jar path with no class to list entries, then pass class (e.g. com.example.Foo or com/example/Foo.class) to decompile a class from that jar. Requires a JDK installed (java/javap/jar resolved from PATH, JAVA_HOME or standard install dirs).',
+  description: 'Read/decompile Java files read-only. ALWAYS prefer default mode=source (decompiles to clean Java source code via bundled CFR, no extra download). Only use mode=bytecode (JDK javap) as a fallback when CFR fails or when the user explicitly asks for JVM bytecode instructions. Pass a .class file path to decompile it; pass a .jar path with no class to list entries, then pass class (e.g. com.example.Foo or com/example/Foo.class) to decompile a class from that jar. Requires a JDK installed (java/javap/jar resolved from PATH, JAVA_HOME or standard install dirs).',
   parameters: {
     type: 'object',
     properties: {
       path: { type: 'string', description: 'Path to a .class file or .jar archive (absolute, or relative to workspace root)' },
       class: { type: 'string', description: 'For .jar only: fully qualified class name or entry path, e.g. com.example.Foo or com/example/Foo.class. Omit to list jar entries' },
-      mode: { type: 'string', enum: ['source', 'bytecode'], description: 'source (default): decompile to Java source via bundled CFR. bytecode: JDK javap disassembly with signatures/constants/instructions' },
+      mode: { type: 'string', enum: ['source', 'bytecode'], description: 'source (default, strongly preferred): decompile to readable Java source via bundled CFR. bytecode: JDK javap disassembly — ONLY use when CFR fails or user explicitly requests bytecode' },
       filter: { type: 'string', description: 'For jar entry listing only: case-insensitive substring to filter entry names' },
       signatures_only: { type: 'boolean', description: 'bytecode mode only: show class/field/method signatures without instructions (default false)' },
       verbose: { type: 'boolean', description: 'bytecode mode only: include constant pool, flags and line number tables (javap -v)' },

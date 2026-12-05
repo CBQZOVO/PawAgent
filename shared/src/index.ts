@@ -103,9 +103,20 @@ export function toolStepSummary(
     case 'list_dir': return path ? `列出 ${path}` : '列出目录';
     case 'search_file': return one(a.pattern) ? `查找 ${one(a.pattern)}` : '搜索文件';
     case 'search_content': return one(a.pattern) ? `搜索 ${one(a.pattern)}` : '搜索内容';
+    case 'java_decompile': {
+      const cls = one(a.class);
+      const shortCls = cls ? cls.replace(/\.class$/i, '').split(/[./\\]/).filter(Boolean).pop() || cls : '';
+      return shortCls ? `反编译 ${shortCls}` : (path ? `查看 ${fileLabel(path) || path}` : 'Java 反编译');
+    }
     case 'web_fetch': return one(a.url) ? `读取网页 ${one(a.url)}` : '读取网页';
     case 'open_browser': return one(a.url) ? `打开网页 ${one(a.url)}` : '打开内置浏览器';
     case 'run_command': return one(a.cmd) || '执行命令';
+    case 'run_python': {
+      const firstLine = typeof a.code === 'string'
+        ? a.code.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'))
+        : '';
+      return firstLine ? `运行 Python：${firstLine.slice(0, 40)}` : '执行 Python 脚本';
+    }
     case 'generate_image': return '生成图片';
     case 'render_mermaid': return one(a.title) ? `绘制图表：${one(a.title)}` : '绘制 Mermaid 图表';
     case 'git_status': return '查看仓库状态';

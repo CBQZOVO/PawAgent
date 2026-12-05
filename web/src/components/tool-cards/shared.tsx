@@ -1,4 +1,4 @@
-import { Brain, Check, FileDiff, FilePlus2, FileText, GitBranch, GitCommit, Globe2, History, Terminal, Trash2 } from 'lucide-react';
+import { Brain, Check, Code2, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, Terminal, Trash2 } from 'lucide-react';
 import type { ToolView } from '@paw/shared';
 import { parseUnifiedDiff, type DiffLine } from '../../lib/diff';
 import { containsMermaidBlock } from '../../lib/markdown-mermaid';
@@ -108,6 +108,7 @@ export const TOOL_ICONS: Record<string, typeof FileText> = {
   edit_file: FileDiff,
   delete_file: Trash2,
   run_command: Terminal,
+  run_python: Code2,
   get_terminal_output: Terminal,
   kill_job: Terminal,
   list_jobs: Terminal,
@@ -125,7 +126,8 @@ export const TOOL_ICONS: Record<string, typeof FileText> = {
   git_revert: GitCommit,
   list_dir: FileText,
   search_file: FileText,
-  search_content: FileText,
+  search_content: FileSearch,
+  java_decompile: FileCode2,
   search_parent_session: History,
 };
 
