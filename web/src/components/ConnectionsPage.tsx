@@ -6,6 +6,7 @@ import {
 import ConfirmDialog from './ConfirmDialog';
 import type { CredentialView } from './CredentialsPage';
 import Select from './Select';
+import { CREDENTIALS_CHANGED } from '../api/client';
 
 /**
  * 系统连接：把外部系统登记成一条连接，Agent 用 call_api 调它的接口。
@@ -272,6 +273,17 @@ export default function ConnectionsPage() {
   const [probeTarget, setProbeTarget] = useState<ConnView | null>(null);
   const [askDelete, setAskDelete] = useState<string | null>(null);
 
+  const loadCredentials = async () => {
+    try {
+      const cr = await fetch('/api/credentials');
+      if (!cr.ok) return;
+      const cd = await cr.json() as { credentials?: CredentialView[] };
+      setCredentials((cd.credentials || []).filter((v) => v.effectiveScopes.includes('connection')));
+    } catch {
+      /* 忽略偶发失败，保留当前列表 */
+    }
+  };
+
   const load = async () => {
     setLoading(true); setLoadError('');
     try {
@@ -298,7 +310,12 @@ export default function ConnectionsPage() {
       setLoading(false);
     }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    const onCredChanged = () => { void loadCredentials(); };
+    window.addEventListener(CREDENTIALS_CHANGED, onCredChanged);
+    return () => window.removeEventListener(CREDENTIALS_CHANGED, onCredChanged);
+  }, []);
 
   const findAuthProvider = (kind?: string) =>
     kind && kind !== 'http' ? authProviders.find((p) => p.kind === kind) : undefined;
@@ -316,6 +333,7 @@ export default function ConnectionsPage() {
     .filter((k) => autoHeaders.includes(k));
 
   const openNew = () => {
+    void loadCredentials();
     setDraft(emptyDraft());
     setHeaderRows([]);
     setSecret('');
@@ -323,6 +341,7 @@ export default function ConnectionsPage() {
   };
 
   const openEdit = (c: ConnView) => {
+    void loadCredentials();
     const { hasSecret: _hs, lastCall: _lc, ...rest } = c;
     setDraft({
       ...rest,

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import ConfirmDialog from './ConfirmDialog';
 import Select from './Select';
+import { CREDENTIALS_CHANGED } from '../api/client';
 
 export type CredentialType =
   | 'database'
@@ -250,6 +251,13 @@ export default function CredentialsPage() {
       setError('编码只能以小写字母开头，包含字母/数字/下划线/短横线（最长 41 字符）');
       return;
     }
+    if (!editingExisting) {
+      const conflict = list.find((c) => c.code === code);
+      if (conflict) {
+        setError(`编码「${code}」已被「${conflict.name}（${TYPE_META[conflict.type].label}）」占用，请换一个编码（如 ${code}_db / ${code}_app）或直接编辑原凭证`);
+        return;
+      }
+    }
 
     const config: Record<string, unknown> = { ...draft.config };
     const secrets: Record<string, string | null> = {};
@@ -300,6 +308,7 @@ export default function CredentialsPage() {
           description: draft.description.trim() || undefined,
           config,
           secrets: Object.keys(secrets).length > 0 ? secrets : undefined,
+          createOnly: !editingExisting,
         }),
       });
       const d = await r.json() as { error?: string; credentials?: CredentialView[] };
@@ -310,6 +319,7 @@ export default function CredentialsPage() {
       setDraft(null);
       if (d.credentials) setList(d.credentials);
       else await load();
+      window.dispatchEvent(new CustomEvent(CREDENTIALS_CHANGED));
     } finally {
       setSaving(false);
     }
@@ -322,6 +332,7 @@ export default function CredentialsPage() {
       throw new Error(d.error || `HTTP ${r.status}`);
     }
     await load();
+    window.dispatchEvent(new CustomEvent(CREDENTIALS_CHANGED));
   };
 
   const visible = filter === 'all' ? list : list.filter((c) => c.type === filter);

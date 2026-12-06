@@ -52,7 +52,7 @@ export const CREDENTIAL_SCOPES: readonly CredentialScope[] = [
 export const DEFAULT_SCOPES_BY_TYPE: Record<CredentialType, CredentialScope[]> = {
   database: ['sql_query'],
   kubeconfig: ['k8s'],
-  docker_registry: ['docker'],
+  docker_registry: ['docker', 'shell', 'python'],
   tls: ['connection', 'shell', 'python'],
   env: ['shell', 'python', 'mcp', 'connection'],
   custom: ['connection', 'shell', 'python', 'mcp'],
@@ -97,6 +97,8 @@ export interface UpsertCredentialInput {
    * - 字段未出现在对象中（或 secrets 本身为 undefined）：保留原值
    */
   secrets?: Record<string, string | null | undefined>;
+  /** 仅允许新建：若 code 已存在则抛 409 冲突，防止不同类型凭证误用同名 code 静默覆盖 */
+  createOnly?: boolean;
 }
 
 const SECRET_FILE_MODE = 0o600;
@@ -360,6 +362,17 @@ export function upsertCredential(input: UpsertCredentialInput): CredentialView {
     throw new Error(`不支持的凭证类型：${input.type}`);
   }
 
+  const list = loadCredentials();
+  const idx = list.findIndex((c) => c.code === code);
+  if (input.createOnly && idx >= 0) {
+    const existing = list[idx];
+    const err = new Error(
+      `编码「${code}」已被已有凭证（${existing.name} · ${existing.type}）占用，请换一个编码（如 ${code}_db / ${code}_app）或直接编辑原凭证`,
+    ) as Error & { status?: number };
+    err.status = 409;
+    throw err;
+  }
+
   const allSecrets = readAllSecrets();
   const nextBucket: Record<string, string> = { ...(allSecrets[code] ?? {}) };
 
@@ -395,8 +408,6 @@ export function upsertCredential(input: UpsertCredentialInput): CredentialView {
     updatedAt: Date.now(),
   };
 
-  const list = loadCredentials();
-  const idx = list.findIndex((c) => c.code === code);
   if (idx >= 0) list[idx] = meta;
   else list.push(meta);
 
@@ -549,6 +560,19 @@ export async function withKubeconfigCredential<T>(
   });
 }
 
+/**
+ * 规范化 Docker config.json 的 auths 键名：
+ * - Docker Hub 保留 https://index.docker.io/v1/
+ * - 私有仓库（Harbor/ACR 等）去掉协议头与尾部路径，只留 host[:port]，避免填写 https://registry.example.com/ 时 Docker CLI 匹配不到
+ */
+function normalizeDockerRegistryKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (/index\.docker\.io/i.test(trimmed)) return 'https://index.docker.io/v1/';
+  const withoutScheme = trimmed.replace(/^https?:\/\//i, '');
+  const hostPort = withoutScheme.split('/')[0]?.trim();
+  return hostPort || trimmed;
+}
+
 export async function withDockerRegistryCredential<T>(
   code: string,
   fn: (ctx: {
@@ -561,14 +585,17 @@ export async function withDockerRegistryCredential<T>(
   if (meta.type !== 'docker_registry') {
     throw new Error(`凭证 "${meta.code}" 类型为 ${meta.type}，不是 docker_registry 凭证`);
   }
-  const registry = optStr(meta.config.registry);
-  if (!registry) throw new Error(`凭证 "${meta.code}" 缺少 registry 地址`);
+  const rawRegistry = optStr(meta.config.registry);
+  if (!rawRegistry) throw new Error(`凭证 "${meta.code}" 缺少 registry 地址`);
+  const registry = normalizeDockerRegistryKey(rawRegistry);
   const username = optStr(meta.config.username) || '';
   const password = secrets.password || secrets.token || '';
   if (!password) throw new Error(`凭证 "${meta.code}" 尚未配置镜像仓库密码或 Token`);
 
   const authEncoded = Buffer.from(`${username}:${password}`, 'utf-8').toString('base64');
-  const dockerConfig = JSON.stringify({ auths: { [registry]: { auth: authEncoded } } }, null, 2);
+  const auths: Record<string, { auth: string }> = { [registry]: { auth: authEncoded } };
+  if (rawRegistry !== registry) auths[rawRegistry] = { auth: authEncoded };
+  const dockerConfig = JSON.stringify({ auths }, null, 2);
 
   return withTempCredDir('docker', async (dir) => {
     const cfgPath = path.join(dir, 'config.json');
@@ -586,8 +613,8 @@ function toEnvIdent(raw: string): string {
 }
 
 /**
- * 为 run_command / run_python 注入一个或多个凭证（支持 env / tls / custom）。
- * 若包含 tls 凭证，会在临时目录写出 0600 pem 文件并在执行结束后立即清理。
+ * 为 run_command / run_python 注入一个或多个凭证（支持 env / tls / custom / docker_registry）。
+ * 若包含 tls / docker_registry 凭证，会在临时目录写出 0600 文件并在执行结束后立即清理。
  */
 export async function withShellCredentials<T>(
   codes: string[],
@@ -600,11 +627,12 @@ export async function withShellCredentials<T>(
   }
 
   const resolved = cleanCodes.map((c) => resolveCredential(c, scope));
-  const needsTempDir = resolved.some((r) => r.meta.type === 'tls');
+  const needsTempDir = resolved.some((r) => r.meta.type === 'tls' || r.meta.type === 'docker_registry');
 
   const runWithDir = async (dir: string | null): Promise<T> => {
     const env: Record<string, string> = {};
     const secretsToRedact: string[] = [];
+    const dockerAuths: Record<string, { auth: string }> = {};
 
     for (const { meta, secrets } of resolved) {
       const prefix = toEnvIdent(meta.code);
@@ -622,6 +650,23 @@ export async function withShellCredentials<T>(
           env[`PAW_CRED_${prefix}_${toEnvIdent(k)}`] = v;
           secretsToRedact.push(v);
         }
+      } else if (meta.type === 'docker_registry' && dir) {
+        const rawRegistry = optStr(meta.config.registry);
+        if (!rawRegistry) throw new Error(`凭证 "${meta.code}" 缺少 registry 地址`);
+        const registry = normalizeDockerRegistryKey(rawRegistry);
+        const username = optStr(meta.config.username) || '';
+        const password = secrets.password || secrets.token || '';
+        if (!password) throw new Error(`凭证 "${meta.code}" 尚未配置镜像仓库密码或 Token`);
+        const authEncoded = Buffer.from(`${username}:${password}`, 'utf-8').toString('base64');
+        dockerAuths[registry] = { auth: authEncoded };
+        if (rawRegistry !== registry) dockerAuths[rawRegistry] = { auth: authEncoded };
+        env[`PAW_CRED_${prefix}_REGISTRY`] = registry;
+        if (username) env[`PAW_CRED_${prefix}_USERNAME`] = username;
+        env[`PAW_CRED_${prefix}_PASSWORD`] = password;
+        if (!env.PAW_DOCKER_REGISTRY) env.PAW_DOCKER_REGISTRY = registry;
+        if (!env.PAW_DOCKER_USERNAME && username) env.PAW_DOCKER_USERNAME = username;
+        if (!env.PAW_DOCKER_PASSWORD) env.PAW_DOCKER_PASSWORD = password;
+        secretsToRedact.push(password, authEncoded);
       } else if (meta.type === 'tls' && dir) {
         const subDir = path.join(dir, meta.code);
         mkdirSync(subDir, { recursive: true, mode: 0o700 });
@@ -652,6 +697,17 @@ export async function withShellCredentials<T>(
       } else {
         throw new Error(`凭证 "${meta.code}"（类型 ${meta.type}）不支持直接注入到 ${scope}`);
       }
+    }
+
+    if (dir && Object.keys(dockerAuths).length > 0) {
+      const dockerDir = path.join(dir, 'docker');
+      mkdirSync(dockerDir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(dockerDir, 'config.json'),
+        JSON.stringify({ auths: dockerAuths }, null, 2),
+        { encoding: 'utf-8', mode: SECRET_FILE_MODE },
+      );
+      env.DOCKER_CONFIG = dockerDir;
     }
 
     return fn({ env, secretsToRedact });

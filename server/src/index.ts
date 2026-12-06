@@ -588,10 +588,12 @@ app.put('/api/credentials/:code', async (c) => {
       scopes: body.scopes,
       config: body.config,
       secrets: body.secrets,
+      createOnly: body.createOnly === true,
     });
     return c.json({ ok: true, credential: saved, credentials: listCredentialViews() });
   } catch (e) {
-    return c.json({ error: (e as Error).message }, 400);
+    const err = e as Error & { status?: number };
+    return c.json({ error: err.message }, err.status === 409 ? 409 : 400);
   }
 });
 

@@ -230,6 +230,55 @@ try {
     assert.ok(prompt.title.includes('注入凭证：aws_dev'));
   });
 
+  await run('回归：docker_registry 凭证支持注入 shell/python（临时 DOCKER_CONFIG + 环境变量脱敏）并规范化带协议的仓库地址', async () => {
+    upsertCredential({
+      code: 'harbor_test',
+      type: 'docker_registry',
+      name: 'Harbor 测试',
+      config: { registry: 'https://registry.example.com/', username: 'robot$ci' },
+      secrets: { password: 'HarborSecret!888' },
+    });
+    let dockerCfgPath = '';
+    await withShellCredentials(['harbor_test'], 'shell', async ({ env, secretsToRedact }) => {
+      assert.ok(env.DOCKER_CONFIG, '必须注入临时 DOCKER_CONFIG');
+      dockerCfgPath = path.join(env.DOCKER_CONFIG, 'config.json');
+      const cfg = JSON.parse(readFileSync(dockerCfgPath, 'utf-8')) as { auths: Record<string, { auth: string }> };
+      assert.ok(cfg.auths['registry.example.com']?.auth, '带协议与斜杠的地址必须规范化出裸 host 键');
+      assert.equal(env.PAW_DOCKER_REGISTRY, 'registry.example.com');
+      assert.equal(env.PAW_DOCKER_USERNAME, 'robot$ci');
+      assert.equal(env.PAW_DOCKER_PASSWORD, 'HarborSecret!888');
+      assert.equal(env.PAW_CRED_HARBOR_TEST_PASSWORD, 'HarborSecret!888');
+      assert.ok(secretsToRedact.includes('HarborSecret!888'));
+    });
+    assert.equal(existsSync(dockerCfgPath), false, '执行结束后必须清理临时 DOCKER_CONFIG');
+  });
+
+  await run('回归：createOnly 模式下新增同名编码凭证不得静默覆盖已有凭证', () => {
+    upsertCredential({
+      code: 'crmdev',
+      type: 'database',
+      name: 'CRM 开发库',
+      config: { engine: 'postgres', host: '127.0.0.1', port: 5432, database: 'crm' },
+      secrets: { password: 'DbPassword!123' },
+      createOnly: true,
+    });
+    assert.throws(
+      () => upsertCredential({
+        code: 'crmdev',
+        type: 'custom',
+        name: 'CRM 业务系统',
+        config: { fields: { username: 'admin' } },
+        secrets: { password: 'AppPassword!456' },
+        createOnly: true,
+      }),
+      /已被已有凭证/,
+    );
+    // 原数据库凭证及其密文必须完好无损
+    const kept = resolveCredential('crmdev');
+    assert.equal(kept.meta.type, 'database');
+    assert.equal(kept.secrets.password, 'DbPassword!123');
+  });
+
   await run('删除凭证后元数据与密文一并清理', () => {
     assert.equal(deleteCredential('aws_dev'), true);
     assert.throws(() => resolveCredential('aws_dev'), /找不到凭证/);

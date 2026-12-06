@@ -124,7 +124,7 @@ export const RUN_COMMAND_SCHEMA: ToolSchema = {
       credentials: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional credential codes from list_credentials (env/tls/custom) to inject into foreground command env; outputs are automatically redacted',
+        description: 'Optional credential codes from list_credentials (env/tls/custom/docker_registry) to inject into foreground command env; outputs are automatically redacted',
       },
       timeout_ms: { type: 'number', description: 'Foreground timeout in ms (default 30000, max 300000)' },
       summary: { type: 'string', description: '用简体中文简述要执行什么，25字以内' },

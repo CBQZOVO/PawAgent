@@ -847,6 +847,7 @@ export async function logoutGateway(): Promise<void> {
 }
 
 export const PLUGINS_CHANGED = 'paw:plugins-changed';
+export const CREDENTIALS_CHANGED = 'paw:credentials-changed';
 
 export interface PluginPageInfo {
   key: string;
