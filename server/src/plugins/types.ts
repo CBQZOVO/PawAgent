@@ -9,6 +9,7 @@ import type {
   ConnectionSsoProvider,
 } from '../connections.js';
 import type { McpServerView } from '../mcp.js';
+import type { CredentialMeta } from '../credentials.js';
 import type { Memory } from '../tools/memory.js';
 import type { WorkLog } from '../tools/worklog.js';
 
@@ -140,6 +141,15 @@ export interface PluginHostApi {
     unregisterAuthProvider(kind: string): boolean;
     registerSsoProvider(provider: ConnectionSsoProvider): void;
     unregisterSsoProvider(type: string): boolean;
+  };
+
+  /**
+   * 凭证读取：仅供插件在服务端进程内按 code 取元数据与密文，
+   * 替代插件自行读 ~/.paw/*.json（避免结构变更时插件失效）。
+   * 密文只允许在服务端使用，绝不可回传前端或写入日志。
+   */
+  credentials: {
+    resolve(code: string): { meta: CredentialMeta; secrets: Record<string, string> };
   };
 
   /** 记忆库读写 */

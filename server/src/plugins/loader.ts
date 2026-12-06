@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import type { PluginRegistry } from '@paw/kernel';
 import { Hono } from 'hono';
 import { DATA_DIR } from '../paths.js';
+import { resolveCredential } from '../credentials.js';
 import {
   callConnection,
   getConnection,
@@ -411,6 +412,10 @@ export async function loadExternalPluginsFromDir(
           unregisterAuthProvider: unregisterConnectionAuthProvider,
           registerSsoProvider: registerConnectionSsoProvider,
           unregisterSsoProvider: unregisterConnectionSsoProvider,
+        },
+        credentials: {
+          // 复用服务端既有解析逻辑（含 code 归一化与作用域校验），插件不再自行读文件
+          resolve: (code: string) => resolveCredential(code, 'connection'),
         },
         memory: {
           list: listMemories,
