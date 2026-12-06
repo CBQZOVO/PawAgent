@@ -7,6 +7,8 @@ export type { ToolView, ViewMessage, Session } from '@paw/shared';
 const KEY = 'paw.sessions.v1';
 /** 会话模型选择单独存：Session 是 SQLite 真相源，模型只是本地输入偏好，不值得为此扩服务端 schema */
 const MODEL_KEY = 'paw.session-models.v1';
+/** 最近一次主动使用的模型：冷启动进入新对话时恢复，避免每次重开 Agent 都退回列表第一个 */
+const LAST_MODEL_KEY = 'paw.last-model.v1';
 
 export function loadSessions(): Session[] {
   try {
@@ -67,9 +69,49 @@ export function saveSessionModels(models: Record<string, string>): void {
   }
 }
 
+export function loadLastModel(): string {
+  try {
+    return localStorage.getItem(LAST_MODEL_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastModel(model: string): void {
+  if (!model) return;
+  try {
+    localStorage.setItem(LAST_MODEL_KEY, model);
+  } catch {
+    /* 隐私模式/超配额就算了 */
+  }
+}
+
+/** 从历史消息里倒序提取最近一次实际用过的模型（老会话/清缓存后也能还原） */
+export function lastMessageModel(messages?: readonly ViewMessage[]): string | undefined {
+  if (!messages?.length) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]?.model;
+    if (typeof m === 'string' && m) return m;
+  }
+  return undefined;
+}
+
+/** 按优先级挑第一个仍在可用列表里的模型；列表未就绪或全不可用时返回 fallback */
+export function resolvePreferredModel(
+  candidates: readonly (string | null | undefined)[],
+  available: readonly string[],
+  fallback: string,
+): string {
+  if (!available.length) return fallback;
+  for (const c of candidates) {
+    if (c && available.includes(c)) return c;
+  }
+  return fallback;
+}
+
 /** 网关模型列表会变：只恢复仍然可用的模型，否则沿用当前选择或兜底默认 */
 export function resolveSessionModel(saved: string | undefined, available: string[], fallback: string): string {
-  return saved && available.includes(saved) ? saved : fallback;
+  return resolvePreferredModel([saved], available, fallback);
 }
 
 /** 最近几轮带工具调用的助手消息保留精简后的真实 tool_calls + tool 结果对 */

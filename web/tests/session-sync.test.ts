@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
 import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
-import { loadSessionModels, resolveSessionModel, saveSessionModels } from '../src/lib/store.js';
+import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
 let pass = 0;
 const test = (label: string, fn: () => void) => {
@@ -208,6 +208,58 @@ test('回归：重开会话要恢复该会话上次选的模型', () => {
     // 模型从网关列表里挑：记住的仍在用就恢复；已下线就回退，不让选择器挂空模型
     assert.equal(resolveSessionModel(loadSessionModels().s1, ['glm-4.7', 'deepseek-v3'], 'deepseek-v3'), 'glm-4.7');
     assert.equal(resolveSessionModel('retired-model', ['glm-4.7', 'deepseek-v3'], 'deepseek-v3'), 'deepseek-v3');
+  } finally {
+    if (prev) g.localStorage = prev;
+    else delete g.localStorage;
+  }
+});
+
+test('回归：重开 Agent 冷启动与切换历史会话时记住上次使用的模型，不回退到列表第一个', () => {
+  const g = globalThis as unknown as { localStorage?: Storage };
+  const prev = g.localStorage;
+  const mem = new Map<string, string>();
+  g.localStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: (k) => { mem.delete(k); },
+  } as Storage;
+  try {
+    const available = ['first-model', 'claude-sonnet', 'deepseek-v3'];
+    saveLastModel('claude-sonnet');
+    assert.equal(loadLastModel(), 'claude-sonnet');
+
+    // 冷启动（无 activeId、无 currentModel）：优先恢复上次选的全局模型，不选列表第一个
+    assert.equal(
+      resolvePreferredModel([undefined, undefined, '', loadLastModel(), 'first-model'], available, available[0]),
+      'claude-sonnet',
+    );
+    // 上次全局模型已下线 → 再回退到网关默认/列表第一个
+    assert.equal(
+      resolvePreferredModel([undefined, undefined, '', 'retired', 'first-model'], available, available[0]),
+      'first-model',
+    );
+
+    // 切到旧会话（localStorage 里没记过，但历史消息里有 model）：从最后一条带 model 的消息恢复
+    const history: ViewMessage[] = [
+      { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], ts: 1 },
+      { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'ok' }], ts: 2, model: 'first-model' },
+      { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'ok2' }], ts: 3, model: 'deepseek-v3' },
+    ];
+    assert.equal(lastMessageModel(history), 'deepseek-v3');
+    assert.equal(
+      resolvePreferredModel([undefined, lastMessageModel(history), 'claude-sonnet', loadLastModel()], available, available[0]),
+      'deepseek-v3',
+    );
+    // 若用户已为该会话显式改选新模型（saved），优先于历史消息模型
+    assert.equal(
+      resolvePreferredModel(['claude-sonnet', lastMessageModel(history), 'first-model', loadLastModel()], available, available[0]),
+      'claude-sonnet',
+    );
+    // 模型列表尚未加载完（available 为空）时保持现状不误改
+    assert.equal(
+      resolvePreferredModel(['deepseek-v3'], [], 'claude-sonnet'),
+      'claude-sonnet',
+    );
   } finally {
     if (prev) g.localStorage = prev;
     else delete g.localStorage;

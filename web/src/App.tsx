@@ -9,7 +9,7 @@ import { widgetBlockFromEvent } from './lib/session-sync';
 import { clearAttachments } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
-import { loadSessionModels, resolveSessionModel, saveSessionModels, toChatMessages } from './lib/store';
+import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
 import { useAttachments } from './hooks/useAttachments';
 import { useSessions } from './hooks/useSessions';
 import Composer, { type BtwState, type QueuedMessage } from './components/Composer';
@@ -114,6 +114,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   /** 空串 = 还没拿到可用模型列表。别硬编码模型名：没权限时按钮还挂着它，误导用户 */
   const [model, setModel] = useState('');
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const modelsRef = useRef<ModelInfo[]>([]);
+  modelsRef.current = models;
   const [modelsRefreshing, setModelsRefreshing] = useState(false);
   const modelsRefreshingRef = useRef(false);
   const [modelSearch, setModelSearch] = useState('');
@@ -135,6 +137,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 模型选择要跨刷新保留：SQLite 不存输入偏好，单独落 localStorage，冷启动也能带回
   const sessionModelsRef = useRef<Map<string, string>>(null as unknown as Map<string, string>);
   if (!sessionModelsRef.current) sessionModelsRef.current = new Map(Object.entries(loadSessionModels()));
+  const lastModelRef = useRef<string>(null as unknown as string);
+  if (lastModelRef.current === null) lastModelRef.current = loadLastModel();
   const inputRef = useRef(input);
   inputRef.current = input;
   const modelRef = useRef(model);
@@ -144,16 +148,30 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     sessionModelsRef.current.set(id, mdl);
     persistSessionModels();
   };
+  const rememberLastModel = (mdl: string) => {
+    if (!mdl) return;
+    lastModelRef.current = mdl;
+    saveLastModel(mdl);
+  };
   const forgetSessionModel = (id: string) => {
     sessionModelsRef.current.delete(id);
     persistSessionModels();
   };
-  /** 模型列表异步到达：列表没加载时不改，等 refreshModels 再补一次，避免先点会话后加载列表的竞态 */
-  const applySessionModel = (id: string, available: string[]) => {
-    if (!id) return;
-    const saved = sessionModelsRef.current.get(id);
-    const next = resolveSessionModel(saved, available, modelRef.current);
-    if (next !== modelRef.current) {
+  /** 模型列表异步到达或会话详情补齐后应用模型：
+   *  优先级 = 该会话显式记住的模型 > 该会话历史消息最后用过的模型 > 当前模型 > 上次全局模型。
+   *  列表还没加载完时不动，等 refreshModels 再补一次，避免先点会话后加载列表的竞态。 */
+  const applySessionModel = (id: string, available: string[], messagesOverride?: ViewMessage[]) => {
+    if (!available.length) return;
+    const saved = id ? sessionModelsRef.current.get(id) : undefined;
+    const msgModel = id
+      ? lastMessageModel(messagesOverride ?? sessionsRef.current.find((s) => s.id === id)?.messages)
+      : undefined;
+    const next = resolvePreferredModel(
+      [saved, msgModel, modelRef.current, lastModelRef.current],
+      available,
+      modelRef.current,
+    );
+    if (next && next !== modelRef.current) {
       modelRef.current = next;
       setModel(next);
     }
@@ -173,12 +191,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setSelectedConnection(null);
       if (cur) {
         draftsRef.current.set(cur, inputRef.current);
-        if (modelRef.current) rememberSessionModel(cur, modelRef.current);
       }
       const draft = id ? (draftsRef.current.get(id) ?? '') : '';
       if (id) draftsRef.current.delete(id);
       if (inputRef.current !== draft) { inputRef.current = draft; setInput(draft); }
-      applySessionModel(id, models.map((m) => m.id));
+      // 切走时不盲目把当前模型写入旧会话：避免刚浏览一个尚未加载完的历史会话，就把默认/上个会话的模型污染给它
+      applySessionModel(id, modelsRef.current.map((m) => m.id));
     }
     currentSession.current = id;
     setActiveIdRaw(id);
@@ -494,7 +512,13 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 若在合并前拉，服务端快照会被 mergeSessions 的摘要版覆盖 → 正文永远空。
   useEffect(() => {
     if (!ready || !activeId) return;
-    void ensureLoaded(activeId);
+    let cancelled = false;
+    void ensureLoaded(activeId).then((full) => {
+      if (cancelled || !full || currentSession.current !== activeId) return;
+      // 老会话/清缓存后的会话只有摘要时没有 messages，正文拉回来后按最后一条消息补恢复模型
+      applySessionModel(activeId, modelsRef.current.map((m) => m.id), full.messages);
+    });
+    return () => { cancelled = true; };
   }, [ready, activeId]);
 
   /** 拉模型列表：失败时保留旧列表，别因为一次网关抖动把下拉清空 */
@@ -505,16 +529,24 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     try {
       const d = await getModels();
       if (d.models?.length) {
+        modelsRef.current = d.models;
         setModels(d.models);
-        // 只从网关实际返回的列表里选：default 可能是本地配置的旧模型（没权限网关不返回它）
-        const fallback = d.models.some((m) => m.id === d.default) ? d.default! : d.models[0].id;
-        if (!modelRef.current || !d.models.some((m) => m.id === modelRef.current)) {
-          modelRef.current = fallback;
-          setModel(fallback);
+        const available = d.models.map((m) => m.id);
+        const sid = currentSession.current;
+        const saved = sid ? sessionModelsRef.current.get(sid) : undefined;
+        const msgModel = sid ? lastMessageModel(sessionsRef.current.find((s) => s.id === sid)?.messages) : undefined;
+        // 只从网关实际返回的列表里选：会话记忆 > 会话历史消息模型 > 当前已选 > 上次全局模型 > 网关默认 > 列表第一个
+        const next = resolvePreferredModel(
+          [saved, msgModel, modelRef.current, lastModelRef.current, d.default],
+          available,
+          d.models[0].id,
+        );
+        if (next !== modelRef.current) {
+          modelRef.current = next;
+          setModel(next);
         }
-        // 冷启动/先点会话后拉到列表：用该会话记住的模型覆盖默认；模型已下线则保持当前有效选择
-        applySessionModel(currentSession.current, d.models.map((m) => m.id));
       } else if (!d.error) {
+        modelsRef.current = [];
         setModels([]);
       }
     } catch {
@@ -733,12 +765,19 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         targetId = createSession({ title: titleFromText(text), source, taskId, workspace: ws || undefined, permission: createdPermission });
         dispatchingIdsRef.current.delete('__creating__');
         dispatchingIdsRef.current.add(targetId);
-        if (mdl) rememberSessionModel(targetId, mdl);
+        if (mdl) {
+          rememberSessionModel(targetId, mdl);
+          rememberLastModel(mdl);
+        }
         switchSession(targetId);
       } else {
         if (runningIds.has(sid!)) {
           dispatchingIdsRef.current.delete(sid!);
           return;
+        }
+        if (mdl) {
+          rememberSessionModel(sid!, mdl);
+          rememberLastModel(mdl);
         }
         // 当前激活会话跟随用户界面选中的工作区（含 Composer 工作区芯片切换）；
         // 后台排队会话继续使用该会话自身绑定的工作区，避免切走查看其它会话时串工作区。
@@ -1278,6 +1317,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       } : s));
       setHandoffDrafts((prev) => new Map(prev).set(newSid, res.handoff));
       if (res.inherited.model && models.some((m) => m.id === res.inherited.model)) {
+        modelRef.current = res.inherited.model;
         setModel(res.inherited.model);
         rememberSessionModel(newSid, res.inherited.model);
       }
@@ -2182,6 +2222,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           onSelectModel={(id) => {
             modelRef.current = id;
             setModel(id);
+            rememberLastModel(id);
             // 模型选择按会话记忆：切回该会话时恢复，不把别的会话的选择带过来
             if (currentSession.current) rememberSessionModel(currentSession.current, id);
             setModelMenu(false); setModelSearch('');
