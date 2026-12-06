@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, Copy, Database, Download, Search, Table2, X } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
+import Select from '../Select';
 import {
   cellToText,
   filterAndSortRows,
@@ -266,13 +267,14 @@ export default function TableCard({ tool, busy, stopped }: CardProps) {
 
                 {filteredRows.length > PAGE_SIZES[0] && (
                   <div className="tbl-pager">
-                    <select
-                      value={pageSize}
-                      onChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }}
+                    <Select
+                      size="sm"
+                      value={String(pageSize)}
+                      onChange={(v) => { setPageSize(Number(v)); setPage(0); }}
                       aria-label="每页行数"
-                    >
-                      {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} 行/页</option>)}
-                    </select>
+                      menuMinWidth={96}
+                      options={PAGE_SIZES.map((n) => ({ value: String(n), label: `${n} 行/页` }))}
+                    />
                     <button type="button" disabled={safePage <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
                       上一页
                     </button>

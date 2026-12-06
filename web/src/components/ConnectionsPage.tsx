@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import ConfirmDialog from './ConfirmDialog';
 import type { CredentialView } from './CredentialsPage';
+import Select from './Select';
 
 /**
  * 系统连接：把外部系统登记成一条连接，Agent 用 call_api 调它的接口。
@@ -202,9 +203,12 @@ function ProbeDialog({ conn, onClose }: { conn: ConnView; onClose: () => void })
           </div>
 
           <div className="probe-row">
-            <select value={method} onChange={(e) => setMethod(e.target.value)}>
-              {METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
+            <Select
+              value={method}
+              onChange={setMethod}
+              options={METHODS.map((m) => ({ value: m, label: m }))}
+              aria-label="HTTP 方法"
+            />
             <input
               ref={inputRef}
               value={pathInput}
@@ -515,10 +519,9 @@ export default function ConnectionsPage() {
                 <div className="conn-row">
                   <label className="conn-field">
                     <span>类型</span>
-                    <select
+                    <Select
                       value={draft.kind || 'http'}
-                      onChange={(e) => {
-                        const kind = e.target.value;
+                      onChange={(kind) => {
                         const provider = findAuthProvider(kind);
                         const nextDraft: Draft = { ...draft, kind };
                         if (provider) {
@@ -538,15 +541,15 @@ export default function ConnectionsPage() {
                           }
                         }
                         setDraft(nextDraft);
-                      }}>
-                      <option value="http">自定义 HTTP</option>
-                      {authProviders.map((p) => (
-                        <option key={p.kind} value={p.kind}>{p.label}</option>
-                      ))}
-                      {draft.kind && draft.kind !== 'http' && !findAuthProvider(draft.kind) && (
-                        <option value={draft.kind}>{draft.kind}（外部插件未启用）</option>
-                      )}
-                    </select>
+                      }}
+                      options={[
+                        { value: 'http', label: '自定义 HTTP' },
+                        ...authProviders.map((p) => ({ value: p.kind, label: p.label })),
+                        ...(draft.kind && draft.kind !== 'http' && !findAuthProvider(draft.kind)
+                          ? [{ value: draft.kind, label: `${draft.kind}（外部插件未启用）` }]
+                          : []),
+                      ]}
+                    />
                   </label>
                   <label className="conn-field">
                     <span>说明 <em>Agent 靠这句话判断什么时候用它</em></span>
@@ -597,10 +600,11 @@ export default function ConnectionsPage() {
                     <div className="conn-row">
                       <label className="conn-field">
                         <span>认证方式</span>
-                        <select value={draft.auth.type}
-                          onChange={(e) => setDraft({ ...draft, auth: { type: e.target.value as ConnView['auth']['type'], name: draft.auth.name } })}>
-                          {Object.entries(AUTH_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                        </select>
+                        <Select
+                          value={draft.auth.type}
+                          onChange={(v) => setDraft({ ...draft, auth: { type: v as ConnView['auth']['type'], name: draft.auth.name } })}
+                          options={Object.entries(AUTH_LABEL).map(([k, v]) => ({ value: k, label: v }))}
+                        />
                       </label>
                       {(draft.auth.type === 'header' || draft.auth.type === 'query') && (
                         <label className="conn-field">
@@ -634,20 +638,21 @@ export default function ConnectionsPage() {
                 <div className="conn-row">
                   <label className="conn-field">
                     <span>绑定凭证</span>
-                    <select
+                    <Select
                       value={draft.credentialCode || ''}
-                      onChange={(e) => {
-                        const val = e.target.value || undefined;
+                      onChange={(v) => {
+                        const val = v || undefined;
                         setDraft({ ...draft, credentialCode: val, credentialSecretField: undefined });
                       }}
-                    >
-                      <option value="">不绑定（使用下方独立密钥）</option>
-                      {credentials.map((cr) => (
-                        <option key={cr.code} value={cr.code}>
-                          {cr.name} ({cr.code} · {cr.type})
-                        </option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: '', label: '不绑定（使用下方独立密钥）' },
+                        ...credentials.map((cr) => ({
+                          value: cr.code,
+                          label: cr.name,
+                          desc: `${cr.code} · ${cr.type}`,
+                        })),
+                      ]}
+                    />
                   </label>
                   {draft.credentialCode && (() => {
                     const matched = credentials.find((cr) => cr.code === draft.credentialCode);
@@ -655,15 +660,14 @@ export default function ConnectionsPage() {
                     return (
                       <label className="conn-field">
                         <span>映射密文字段 <em>可选，多密文字段时指定</em></span>
-                        <select
+                        <Select
                           value={draft.credentialSecretField || ''}
-                          onChange={(e) => setDraft({ ...draft, credentialSecretField: e.target.value || undefined })}
-                        >
-                          <option value="">自动匹配（Basic 自动拼 user:pass）</option>
-                          {matched.secretFields.map((f) => (
-                            <option key={f} value={f}>{f}</option>
-                          ))}
-                        </select>
+                          onChange={(v) => setDraft({ ...draft, credentialSecretField: v || undefined })}
+                          options={[
+                            { value: '', label: '自动匹配（Basic 自动拼 user:pass）' },
+                            ...matched.secretFields.map((f) => ({ value: f, label: f })),
+                          ]}
+                        />
                       </label>
                     );
                   })()}
@@ -675,9 +679,9 @@ export default function ConnectionsPage() {
                   <h4 className="conn-section-title">页面 SSO <span>打开业务页面时自动换票</span></h4>
                   <label className="conn-field">
                     <span>类型 <em>只影响内置浏览器打开业务页面</em></span>
-                    <select value={draft.sso?.type || ''}
-                      onChange={(e) => {
-                        const t = e.target.value;
+                    <Select
+                      value={draft.sso?.type || ''}
+                      onChange={(t) => {
                         if (!t) { setDraft({ ...draft, sso: undefined }); return; }
                         const sp = findSsoProvider(t);
                         const nextSso: ConnSsoView = { type: t };
@@ -685,15 +689,15 @@ export default function ConnectionsPage() {
                           nextSso[f.key] = draft.sso?.[f.key] ?? f.defaultValue ?? '';
                         }
                         setDraft({ ...draft, sso: nextSso });
-                      }}>
-                      <option value="">关闭</option>
-                      {ssoProviders.map((p) => (
-                        <option key={p.type} value={p.type}>{p.label}</option>
-                      ))}
-                      {draft.sso?.type && !findSsoProvider(draft.sso.type) && (
-                        <option value={draft.sso.type}>{draft.sso.type}（外部插件未启用）</option>
-                      )}
-                    </select>
+                      }}
+                      options={[
+                        { value: '', label: '关闭' },
+                        ...ssoProviders.map((p) => ({ value: p.type, label: p.label })),
+                        ...(draft.sso?.type && !findSsoProvider(draft.sso.type)
+                          ? [{ value: draft.sso.type, label: `${draft.sso.type}（外部插件未启用）` }]
+                          : []),
+                      ]}
+                    />
                   </label>
                   {activeSsoProvider && draft.sso && (
                     <div className="conn-row" style={{ flexWrap: 'wrap' }}>

@@ -4,6 +4,7 @@ import {
   Pencil, Plus, Server, ShieldCheck, Trash2, Upload, X,
 } from 'lucide-react';
 import ConfirmDialog from './ConfirmDialog';
+import Select from './Select';
 
 export type CredentialType =
   | 'database'
@@ -340,11 +341,10 @@ export default function CredentialsPage() {
       </header>
 
       <div className="manage-body">
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+        <div className="cred-filter-bar">
           <button
             type="button"
-            className={'mcp-refresh' + (filter === 'all' ? ' active' : '')}
-            style={filter === 'all' ? { fontWeight: 600, borderColor: 'var(--accent)' } : undefined}
+            className={'cred-filter-btn' + (filter === 'all' ? ' active' : '')}
             onClick={() => setFilter('all')}
           >
             全部 ({list.length})
@@ -355,8 +355,7 @@ export default function CredentialsPage() {
               <button
                 key={t}
                 type="button"
-                className={'mcp-refresh' + (filter === t ? ' active' : '')}
-                style={filter === t ? { fontWeight: 600, borderColor: 'var(--accent)' } : undefined}
+                className={'cred-filter-btn' + (filter === t ? ' active' : '')}
                 onClick={() => setFilter(t)}
               >
                 {TYPE_META[t].label}{count ? ` (${count})` : ''}
@@ -440,15 +439,16 @@ export default function CredentialsPage() {
                   </label>
                   <label className="conn-field">
                     <span>类型</span>
-                    <select
+                    <Select
                       value={draft.type}
                       disabled={editingExisting}
-                      onChange={(e) => switchDraftType(e.target.value as CredentialType)}
-                    >
-                      {ALL_TYPES.map((t) => (
-                        <option key={t} value={t}>{TYPE_META[t].label}</option>
-                      ))}
-                    </select>
+                      onChange={switchDraftType}
+                      options={ALL_TYPES.map((t) => ({
+                        value: t,
+                        label: TYPE_META[t].label,
+                        icon: <TypeIcon type={t} size={14} />,
+                      }))}
+                    />
                   </label>
                 </div>
                 <div className="conn-row">
@@ -477,14 +477,15 @@ export default function CredentialsPage() {
                   <div className="conn-row">
                     <label className="conn-field">
                       <span>引擎</span>
-                      <select
+                      <Select
                         value={asStr(draft.config.engine) || 'postgres'}
-                        onChange={(e) => setDraft({ ...draft, config: { ...draft.config, engine: e.target.value } })}
-                      >
-                        <option value="postgres">PostgreSQL</option>
-                        <option value="mysql">MySQL</option>
-                        <option value="sqlite">SQLite</option>
-                      </select>
+                        onChange={(v) => setDraft({ ...draft, config: { ...draft.config, engine: v } })}
+                        options={[
+                          { value: 'postgres', label: 'PostgreSQL' },
+                          { value: 'mysql', label: 'MySQL' },
+                          { value: 'sqlite', label: 'SQLite' },
+                        ]}
+                      />
                     </label>
                     <label className="conn-field">
                       <span>数据库名 / SQLite 路径</span>
@@ -563,7 +564,7 @@ export default function CredentialsPage() {
               {draft.type === 'kubeconfig' && (
                 <section className="conn-section">
                   <h4 className="conn-section-title">K8s 集群配置 <span>执行时临时挂载 KUBECONFIG，不改宿主机配置</span></h4>
-                  <div className="conn-row">
+                  <div className="conn-row-3">
                     <label className="conn-field">
                       <span>集群备注</span>
                       <input
@@ -590,9 +591,9 @@ export default function CredentialsPage() {
                     </label>
                   </div>
                   <label className="conn-field">
-                    <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span>
-                        <Lock size={12} /> kubeconfig YAML{' '}
+                    <span className="cred-label-bar">
+                      <span className="cred-label-left">
+                        <Lock size={12} /> kubeconfig YAML
                         <em>{existingSecretFields.includes('kubeconfig') && !clearedSecrets.kubeconfig ? '已保存，留空不改' : '必填'}</em>
                       </span>
                       <FileLoadButton
@@ -678,9 +679,9 @@ export default function CredentialsPage() {
                     const labels = { ca: 'CA 根证书 PEM', cert: '客户端证书 Cert PEM', key: '私钥 Key PEM' };
                     return (
                       <label className="conn-field" key={field}>
-                        <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span>
-                            {labels[field]}{' '}
+                        <span className="cred-label-bar">
+                          <span className="cred-label-left">
+                            {labels[field]}
                             <em>{existingSecretFields.includes(field) && !clearedSecrets[field] ? '已保存，留空不改' : '可选'}</em>
                           </span>
                           <FileLoadButton
@@ -719,57 +720,56 @@ export default function CredentialsPage() {
               {draft.type === 'env' && (
                 <section className="conn-section">
                   <h4 className="conn-section-title">环境变量 / 云服务 Token <span>按变量名注入到 run_command / run_python，输出自动脱敏</span></h4>
-                  {secretRows.map((row, idx) => (
-                    <div className="conn-row" key={idx} style={{ alignItems: 'center' }}>
-                      <input
-                        value={row.key}
-                        disabled={row.saved}
-                        placeholder="变量名，如 AWS_SECRET_ACCESS_KEY"
-                        style={{ flex: 1 }}
-                        onChange={(e) => {
-                          const next = [...secretRows];
-                          next[idx] = { ...row, key: e.target.value };
-                          setSecretRows(next);
-                        }}
-                      />
-                      <input
-                        type="password"
-                        value={row.value}
-                        disabled={row.cleared}
-                        placeholder={row.cleared ? '将在保存时删除' : (row.saved ? '已保存，留空不改' : '输入密文值')}
-                        style={{ flex: 1 }}
-                        onChange={(e) => {
-                          const next = [...secretRows];
-                          next[idx] = { ...row, value: e.target.value };
-                          setSecretRows(next);
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="conn-clear-secret"
-                        title={row.saved ? '标记删除' : '移除行'}
-                        onClick={() => {
-                          if (row.saved) {
+                  <div className="hdr-list">
+                    {secretRows.map((row, idx) => (
+                      <div className="hdr-row" key={idx}>
+                        <input
+                          value={row.key}
+                          disabled={row.saved}
+                          placeholder="变量名，如 AWS_SECRET_ACCESS_KEY"
+                          onChange={(e) => {
                             const next = [...secretRows];
-                            next[idx] = { ...row, cleared: !row.cleared, value: '' };
+                            next[idx] = { ...row, key: e.target.value };
                             setSecretRows(next);
-                          } else {
-                            setSecretRows(secretRows.filter((_, i) => i !== idx));
-                          }
-                        }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    className="mcp-refresh"
-                    style={{ alignSelf: 'flex-start' }}
-                    onClick={() => setSecretRows([...secretRows, { key: '', value: '' }])}
-                  >
-                    <Plus size={12} /> 添加变量
-                  </button>
+                          }}
+                        />
+                        <input
+                          type="password"
+                          value={row.value}
+                          disabled={row.cleared}
+                          placeholder={row.cleared ? '将在保存时删除' : (row.saved ? '已保存，留空不改' : '输入密文值')}
+                          onChange={(e) => {
+                            const next = [...secretRows];
+                            next[idx] = { ...row, value: e.target.value };
+                            setSecretRows(next);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className={'hdr-del' + (row.cleared ? ' active' : '')}
+                          title={row.saved ? (row.cleared ? '撤销删除' : '标记删除') : '移除行'}
+                          onClick={() => {
+                            if (row.saved) {
+                              const next = [...secretRows];
+                              next[idx] = { ...row, cleared: !row.cleared, value: '' };
+                              setSecretRows(next);
+                            } else {
+                              setSecretRows(secretRows.filter((_, i) => i !== idx));
+                            }
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="hdr-add"
+                      onClick={() => setSecretRows([...secretRows, { key: '', value: '' }])}
+                    >
+                      <Plus size={12} /> 添加变量
+                    </button>
+                  </div>
                 </section>
               )}
 
@@ -799,113 +799,124 @@ export default function CredentialsPage() {
                   </div>
 
                   {!editingExisting && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>快捷模板：</span>
-                      <button type="button" className="mcp-refresh" onClick={() => applyCustomTemplate('account')}>账号 + 密码</button>
-                      <button type="button" className="mcp-refresh" onClick={() => applyCustomTemplate('appkey')}>AppID + AppSecret</button>
-                      <button type="button" className="mcp-refresh" onClick={() => applyCustomTemplate('token')}>单 Token</button>
+                    <div className="cred-tpl-bar">
+                      <span className="cred-tpl-label">快捷模板</span>
+                      <button type="button" className="cred-tpl-btn" onClick={() => applyCustomTemplate('account')}>账号 + 密码</button>
+                      <button type="button" className="cred-tpl-btn" onClick={() => applyCustomTemplate('appkey')}>AppID + AppSecret</button>
+                      <button type="button" className="cred-tpl-btn" onClick={() => applyCustomTemplate('token')}>单 Token</button>
                     </div>
                   )}
 
-                  <div style={{ fontSize: 12, fontWeight: 500, marginTop: 4 }}>普通字段（非敏感，如 username / tenantId / appId）</div>
-                  {plainRows.map((row, idx) => (
-                    <div className="conn-row" key={`p-${idx}`} style={{ alignItems: 'center' }}>
-                      <input
-                        value={row.key}
-                        placeholder="字段名，如 username"
-                        style={{ flex: 1 }}
-                        onChange={(e) => {
-                          const next = [...plainRows];
-                          next[idx] = { ...row, key: e.target.value };
-                          setPlainRows(next);
-                        }}
-                      />
-                      <input
-                        value={row.value}
-                        placeholder="字段值"
-                        style={{ flex: 1 }}
-                        onChange={(e) => {
-                          const next = [...plainRows];
-                          next[idx] = { ...row, value: e.target.value };
-                          setPlainRows(next);
-                        }}
-                      />
-                      <button type="button" className="conn-clear-secret" onClick={() => setPlainRows(plainRows.filter((_, i) => i !== idx))}>
-                        <Trash2 size={13} />
-                      </button>
+                  <div className="cred-kv-group">
+                    <div className="cred-subhead">
+                      普通字段 <em>非敏感，如 username / tenantId / appId</em>
                     </div>
-                  ))}
-                  <button
-                    type="button"
-                    className="mcp-refresh"
-                    style={{ alignSelf: 'flex-start' }}
-                    onClick={() => setPlainRows([...plainRows, { key: '', value: '' }])}
-                  >
-                    <Plus size={12} /> 添加普通字段
-                  </button>
-
-                  <div style={{ fontSize: 12, fontWeight: 500, marginTop: 8 }}>
-                    <Lock size={12} style={{ verticalAlign: -2 }} /> 密文字段（如 password / appSecret / token，仅存 0600 文件）
-                  </div>
-                  {secretRows.map((row, idx) => (
-                    <div className="conn-row" key={`s-${idx}`} style={{ alignItems: 'center' }}>
-                      <input
-                        value={row.key}
-                        disabled={row.saved}
-                        placeholder="密文字段名，如 password"
-                        style={{ flex: 1 }}
-                        onChange={(e) => {
-                          const next = [...secretRows];
-                          next[idx] = { ...row, key: e.target.value };
-                          setSecretRows(next);
-                        }}
-                      />
-                      <input
-                        type="password"
-                        value={row.value}
-                        disabled={row.cleared}
-                        placeholder={row.cleared ? '将在保存时删除' : (row.saved ? '已保存，留空不改' : '输入密文')}
-                        style={{ flex: 1 }}
-                        onChange={(e) => {
-                          const next = [...secretRows];
-                          next[idx] = { ...row, value: e.target.value };
-                          setSecretRows(next);
-                        }}
-                      />
+                    <div className="hdr-list">
+                      {plainRows.map((row, idx) => (
+                        <div className="hdr-row" key={`p-${idx}`}>
+                          <input
+                            value={row.key}
+                            placeholder="字段名，如 username"
+                            onChange={(e) => {
+                              const next = [...plainRows];
+                              next[idx] = { ...row, key: e.target.value };
+                              setPlainRows(next);
+                            }}
+                          />
+                          <input
+                            value={row.value}
+                            placeholder="字段值"
+                            onChange={(e) => {
+                              const next = [...plainRows];
+                              next[idx] = { ...row, value: e.target.value };
+                              setPlainRows(next);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="hdr-del"
+                            title="移除字段"
+                            onClick={() => setPlainRows(plainRows.filter((_, i) => i !== idx))}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
                       <button
                         type="button"
-                        className="conn-clear-secret"
-                        onClick={() => {
-                          if (row.saved) {
-                            const next = [...secretRows];
-                            next[idx] = { ...row, cleared: !row.cleared, value: '' };
-                            setSecretRows(next);
-                          } else {
-                            setSecretRows(secretRows.filter((_, i) => i !== idx));
-                          }
-                        }}
+                        className="hdr-add"
+                        onClick={() => setPlainRows([...plainRows, { key: '', value: '' }])}
                       >
-                        <Trash2 size={13} />
+                        <Plus size={12} /> 添加普通字段
                       </button>
                     </div>
-                  ))}
-                  <button
-                    type="button"
-                    className="mcp-refresh"
-                    style={{ alignSelf: 'flex-start' }}
-                    onClick={() => setSecretRows([...secretRows, { key: '', value: '' }])}
-                  >
-                    <Plus size={12} /> 添加密文字段
-                  </button>
+                  </div>
+
+                  <div className="cred-kv-group">
+                    <div className="cred-subhead">
+                      <Lock size={12} /> 密文字段 <em>如 password / appSecret / token，仅存 0600 文件</em>
+                    </div>
+                    <div className="hdr-list">
+                      {secretRows.map((row, idx) => (
+                        <div className="hdr-row" key={`s-${idx}`}>
+                          <input
+                            value={row.key}
+                            disabled={row.saved}
+                            placeholder="密文字段名，如 password"
+                            onChange={(e) => {
+                              const next = [...secretRows];
+                              next[idx] = { ...row, key: e.target.value };
+                              setSecretRows(next);
+                            }}
+                          />
+                          <input
+                            type="password"
+                            value={row.value}
+                            disabled={row.cleared}
+                            placeholder={row.cleared ? '将在保存时删除' : (row.saved ? '已保存，留空不改' : '输入密文')}
+                            onChange={(e) => {
+                              const next = [...secretRows];
+                              next[idx] = { ...row, value: e.target.value };
+                              setSecretRows(next);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className={'hdr-del' + (row.cleared ? ' active' : '')}
+                            title={row.saved ? (row.cleared ? '撤销删除' : '标记删除') : '移除字段'}
+                            onClick={() => {
+                              if (row.saved) {
+                                const next = [...secretRows];
+                                next[idx] = { ...row, cleared: !row.cleared, value: '' };
+                                setSecretRows(next);
+                              } else {
+                                setSecretRows(secretRows.filter((_, i) => i !== idx));
+                              }
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="hdr-add"
+                        onClick={() => setSecretRows([...secretRows, { key: '', value: '' }])}
+                      >
+                        <Plus size={12} /> 添加密文字段
+                      </button>
+                    </div>
+                  </div>
                 </section>
               )}
 
               {error && <div className="conn-error"><ShieldCheck size={14} /> {error}</div>}
             </div>
 
-            <div className="modal-foot">
-              <button className="btn-ghost" onClick={() => setDraft(null)}>取消</button>
-              <button className="btn-primary" disabled={saving} onClick={() => void save()}>
+            <div className="conn-actions">
+              <span className="conn-actions-gap" />
+              <button type="button" className="btn-ghost" onClick={() => setDraft(null)}>取消</button>
+              <button type="button" className="btn-primary" disabled={saving} onClick={() => void save()}>
                 {saving ? '保存中…' : '保存凭证'}
               </button>
             </div>

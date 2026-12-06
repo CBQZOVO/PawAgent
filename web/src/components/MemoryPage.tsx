@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Brain, Calendar, Folder, Hash, NotebookPen, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import CodeEditor from './CodeEditor';
 import MarkdownPreview from './MarkdownPreview';
+import Select from './Select';
 
 /**
  * 记忆 · 工作日志 页面：顶部双 tab（外壳仿 TasksPage）。
@@ -242,10 +243,17 @@ export default function MemoryPage() {
                     </button>
                   )}
                 </div>
-                <select className="mem-select" value={wsFilter} onChange={(e) => setWsFilter(e.target.value)} title="按项目筛选">
-                  <option value="">全部项目</option>
-                  {wsOptions.map((ws) => <option key={ws} value={ws}>{projName(ws)}</option>)}
-                </select>
+                <Select
+                  size="sm"
+                  value={wsFilter}
+                  onChange={setWsFilter}
+                  title="按项目筛选"
+                  aria-label="按项目筛选"
+                  options={[
+                    { value: '', label: '全部项目' },
+                    ...wsOptions.map((ws) => ({ value: ws, label: projName(ws) })),
+                  ]}
+                />
                 {tab === 'worklog' && (
                   <div className="mem-seg" role="group" aria-label="时间范围">
                     {DAY_RANGES.map((r) => (
@@ -416,10 +424,15 @@ export default function MemoryPage() {
                   </label>
                   <label className="mem-field mem-field-ws">
                     <span>所属项目</span>
-                    <select className="mem-select" value={editing.workspace ?? ''} onChange={(e) => setEditing({ ...editing, workspace: e.target.value })}>
-                      <option value="">通用（跨项目）</option>
-                      {wsOptions.map((ws) => <option key={ws} value={ws}>{projName(ws)}</option>)}
-                    </select>
+                    <Select
+                      size="sm"
+                      value={editing.workspace ?? ''}
+                      onChange={(v) => setEditing({ ...editing, workspace: v })}
+                      options={[
+                        { value: '', label: '通用（跨项目）' },
+                        ...wsOptions.map((ws) => ({ value: ws, label: projName(ws) })),
+                      ]}
+                    />
                   </label>
                 </div>
               )}
