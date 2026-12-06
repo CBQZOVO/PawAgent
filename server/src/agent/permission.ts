@@ -243,6 +243,18 @@ export async function addWorkspacePermissionRule(
   return { ok: true, rule: parsed.raw, permission };
 }
 
+/** 从工具参数中提取引用的凭证编码列表（用于强审批拦截与审批卡展示） */
+function extractCredentialCodes(args: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  if (typeof args.credential === 'string' && args.credential.trim()) out.push(args.credential.trim());
+  if (Array.isArray(args.credentials)) {
+    for (const item of args.credentials) {
+      if (typeof item === 'string' && item.trim() && !out.includes(item.trim())) out.push(item.trim());
+    }
+  }
+  return out;
+}
+
 /**
  * 返回某次工具调用的完整权限裁决（含命中的规则 ID 与拒绝提示文案）。
  * 优先级（Fail-Closed）：
@@ -267,15 +279,33 @@ export function evaluateToolPermissionVerdict(
     };
   }
 
+  const injectedCreds = extractCredentialCodes(args);
+  const injectsCredIntoShell = (name === 'run_command' || name === 'run_python') && injectedCreds.length > 0;
   const isInternalSafe = INTERNAL_SAFE_TOOLS.has(name);
   const isPluginReadOnly = pawPlugins.isReadOnly(name, args);
   const isMcpReadOnly = isMcpToolReadOnly(name);
   const isMutatingApi = name === 'call_api' ? pawPlugins.isMutating('call_api', args) : true;
-  const isReadOnlyShell = name === 'run_command'
+  // 携带 credentials 的命令绝不能走只读自动放行（防止 `env`/`printenv` 套出密钥）
+  const isReadOnlyShell = !injectsCredIntoShell
+    && name === 'run_command'
     && typeof args.cmd === 'string'
     && isSafeReadOnlyShellCommand(args.cmd);
 
   const inSessionDeny = matchesPermissionRules(permission.deny, name, args, 'deny');
+  if (injectsCredIntoShell) {
+    if (inSessionDeny) {
+      return {
+        effect: 'deny',
+        matchedRuleId: 'explicit-deny',
+        reason: EXPLICIT_DENY_REASON,
+      };
+    }
+    return {
+      effect: 'ask',
+      matchedRuleId: 'credential-injection-approval',
+      reason: `向命令注入凭证（${injectedCreds.join(', ')}）需逐次人工确认`,
+    };
+  }
   if (permission.mode !== 'plan' && !inSessionDeny && wsAllow.length > 0
     && matchesPermissionRules(wsAllow, name, args, 'allow')) {
     return {
@@ -322,11 +352,13 @@ export function evaluateToolPermission(
 }
 
 export function formatApprovalPrompt(name: string, args: Record<string, unknown>): { title: string; detail: string } {
+  const creds = extractCredentialCodes(args);
+  const credTag = creds.length > 0 ? `（注入凭证：${creds.join(', ')}）` : '';
   if (name === 'run_command') {
     const cmd = String(args.cmd || '').trim();
     const flag = args.daemon ? '（常驻服务）' : args.background ? '（后台任务）' : '';
     return {
-      title: `执行终端命令${flag}`,
+      title: `执行终端命令${flag}${credTag}`,
       detail: cmd || '(空命令)',
     };
   }
@@ -334,7 +366,7 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     const code = String(args.code || '').trim();
     const preview = code.length > 500 ? code.slice(0, 500) + '\n…' : code;
     return {
-      title: '执行 Python 脚本',
+      title: `执行 Python 脚本${credTag}`,
       detail: preview || '(空代码)',
     };
   }
@@ -344,7 +376,7 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     const db = typeof args.database === 'string' && args.database.trim() ? `（${args.database.trim()}）` : '';
     const preview = sql.length > 500 ? sql.slice(0, 500) + '\n…' : sql;
     return {
-      title: `${readOnly ? '执行 SQL 查询' : '执行 SQL 变更'}${db}`,
+      title: `${readOnly ? '执行 SQL 查询' : '执行 SQL 变更'}${db}${credTag}`,
       detail: preview || '(空 SQL)',
     };
   }

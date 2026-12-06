@@ -2,6 +2,7 @@
 // 不提供简写；只读与写操作分开成工具，写操作由权限层强制逐次授权（FORCE_ASK_TOOLS）。
 import { readFile } from 'node:fs/promises';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
+import { withKubeconfigCredential } from '../credentials.js';
 import { checkPattern, execCli, isReadOnlyExecArgs, isReadOnlyK8sCpArgs, optNum, optStr, reqStr, RESOURCE_RE, workspaceFile } from './devops-common.js';
 import type { ServerToolExecCtx } from './types.js';
 
@@ -204,6 +205,45 @@ const schemas: ToolSchema[] = [
   },
 ];
 
+// 为所有依赖集群的 k8s 工具统一附加可选 credential 参数（kubeconfig 凭证编码）
+for (const s of schemas) {
+  if (s.name === 'k8s_validate') continue;
+  const props = (s.parameters?.properties ?? {}) as Record<string, unknown>;
+  if (!props.credential) {
+    props.credential = { type: 'string', description: 'Optional kubeconfig credential code from list_credentials (isolated via temporary KUBECONFIG)' };
+  }
+}
+
+async function execK8s(
+  argv: string[],
+  args: Record<string, unknown>,
+  id: string,
+  ctx: Ctx,
+  toolName: string,
+  timeout = 60000,
+): Promise<string> {
+  const credCode = optStr(args, 'credential');
+  if (!credCode) return execCli(argv, id, ctx, toolName, timeout);
+  return withKubeconfigCredential(credCode, async ({ env, context, namespace, secretsToRedact }) => {
+    const finalArgv = [...argv];
+    const isConfigCmd = finalArgv[1] === 'config';
+    if (context && !isConfigCmd && !finalArgv.includes('--context')) {
+      finalArgv.splice(1, 0, '--context', checkPattern(context, 'context'));
+    }
+    if (
+      namespace
+      && !isConfigCmd
+      && !finalArgv.includes('-n')
+      && !finalArgv.includes('--namespace')
+      && !finalArgv.includes('--all-namespaces')
+      && toolName !== 'k8s_cp'
+    ) {
+      finalArgv.push('-n', checkPattern(namespace, 'namespace'));
+    }
+    return execCli(finalArgv, id, ctx, toolName, timeout, { env, redact: secretsToRedact });
+  });
+}
+
 async function validate(args: Record<string, unknown>, ctx: Ctx): Promise<string> {
   const rel = reqStr(args, 'file', '文件');
   const abs = workspaceFile(rel, ctx.workspace || process.cwd(), '文件');
@@ -228,6 +268,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
 排查 Pod 问题按顺序：k8s_get → k8s_describe（看 Events / Conditions / 挂载）→ k8s_logs（必要时 previous=true）→ k8s_events，再决定是否变更。
 完整命令能力按领域拆分：k8s_get / describe / logs / events / config_query / rollout_query 只读；apply / delete / patch / exec / port_forward / cp / context / scale / rollout / set_env 写操作，Paw 不提供 zsh 风格简写。
 应用 YAML 前先 k8s_validate；所有写操作都会走授权卡片，先说明影响范围再调用。kubectl edit 需要交互式 TTY，Agent 请用 k8s_patch 或 k8s_apply 代替。
+如需访问指定集群，可先调 list_credentials(type="kubeconfig") 获取凭证编码，再通过 credential 参数传入（自动以临时 KUBECONFIG 隔离，不修改宿主机配置）。
 </devops-k8s-sop>`,
   tools: [
     {
@@ -244,14 +285,14 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         if (output) argv.push('-o', checkPattern(output, '输出格式', OUTPUT_RE));
         if (args.showLabels === true) argv.push('--show-labels');
         if (args.watch === true) argv.push('-w');
-        return execCli(argv, id, ctx as Ctx, 'k8s_get', args.watch === true ? 180000 : 60000);
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_get', args.watch === true ? 180000 : 60000);
       },
     },
     {
       schema: schemas[1],
       meta: { readOnly: true, prunable: true },
       execute: async (args, id, ctx) =>
-        execCli(['kubectl', 'describe', res(args), nm(args), ...nsArgs(args)], id, ctx as Ctx, 'k8s_describe'),
+        execK8s(['kubectl', 'describe', res(args), nm(args), ...nsArgs(args)], args, id, ctx as Ctx, 'k8s_describe'),
     },
     {
       schema: schemas[2],
@@ -268,7 +309,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         argv.push('--tail', String(optNum(args, 'tail', 200, 1, 5000)));
         if (args.previous === true) argv.push('--previous');
         if (args.follow === true) argv.push('-f');
-        return execCli(argv, id, ctx as Ctx, 'k8s_logs', args.follow === true ? 180000 : 60000);
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_logs', args.follow === true ? 180000 : 60000);
       },
     },
     {
@@ -277,7 +318,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
       execute: async (args, id, ctx) => {
         const argv = ['kubectl', 'get', 'events', '--sort-by=.lastTimestamp', ...nsArgs(args)];
         if (args.watch === true) argv.push('-w');
-        return execCli(argv, id, ctx as Ctx, 'k8s_events', args.watch === true ? 180000 : 60000);
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_events', args.watch === true ? 180000 : 60000);
       },
     },
     {
@@ -291,7 +332,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
           const output = optStr(args, 'output');
           if (output) argv.push('-o', checkPattern(output, '输出格式', OUTPUT_RE));
         }
-        return execCli(argv, id, ctx as Ctx, 'k8s_config_query');
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_config_query');
       },
     },
     {
@@ -301,7 +342,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         const a = action(args, ['status', 'history']);
         const kind = checkPattern(reqStr(args, 'kind', '工作负载类型'), '工作负载类型', /^(deployment|daemonset|statefulset)$/);
         const argv = ['kubectl', 'rollout', a, `${kind}/${nm(args)}`, ...nsArgs(args)];
-        return execCli(argv, id, ctx as Ctx, 'k8s_rollout_query');
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_rollout_query');
       },
     },
     {
@@ -317,7 +358,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         const fileArgs = targetPath(args, c, 'file', 'YAML 文件');
         const pathArgs = fileArgs.length ? fileArgs : targetPath(args, c, 'kustomize', 'kustomize 目录');
         if (!pathArgs.length) throw new Error('缺少 file 或 kustomize');
-        return execCli(['kubectl', 'apply', ...pathArgs, ...nsArgs(args)], id, c, 'k8s_apply', 180000);
+        return execK8s(['kubectl', 'apply', ...pathArgs, ...nsArgs(args)], args, id, c, 'k8s_apply', 180000);
       },
     },
     {
@@ -332,7 +373,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         else argv.push(res(args), nm(args));
         argv.push(...nsArgs(args));
         if (args.force === true) argv.push('--force', '--grace-period=0');
-        return execCli(argv, id, c, 'k8s_delete', 180000);
+        return execK8s(argv, args, id, c, 'k8s_delete', 180000);
       },
     },
     {
@@ -343,8 +384,8 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         if (patch.includes('\0')) throw new Error('patch 不能包含空字符');
         const patchType = optStr(args, 'patchType') || 'strategic';
         if (!['strategic', 'merge', 'json'].includes(patchType)) throw new Error('patchType 不合法');
-        return execCli(['kubectl', 'patch', `${res(args)}/${nm(args)}`, '-p', patch,
-          '--type', patchType, ...nsArgs(args)], id, ctx as Ctx, 'k8s_patch', 180000);
+        return execK8s(['kubectl', 'patch', `${res(args)}/${nm(args)}`, '-p', patch,
+          '--type', patchType, ...nsArgs(args)], args, id, ctx as Ctx, 'k8s_patch', 180000);
       },
     },
     {
@@ -355,7 +396,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         const container = optStr(args, 'container');
         if (container) argv.push('-c', checkPattern(container, '容器名'));
         argv.push('--', reqStr(args, 'command', '命令'), ...cmdArgs(args));
-        return execCli(argv, id, ctx as Ctx, 'k8s_exec', 180000);
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_exec', 180000);
       },
     },
     {
@@ -364,7 +405,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
       execute: async (args, id, ctx) => {
         const ports = checkPattern(reqStr(args, 'ports', '端口映射'), '端口映射', /^\d+:\d+$/);
         const argv = ['kubectl', 'port-forward', `${res(args)}/${nm(args)}`, ports, ...nsArgs(args)];
-        return execCli(argv, id, ctx as Ctx, 'k8s_port_forward', 300000);
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_port_forward', 300000);
       },
     },
     {
@@ -373,7 +414,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
       execute: async (args, id, ctx) => {
         const from = checkPattern(reqStr(args, 'from', '源路径'), '源路径', COPY_PATH_RE);
         const to = checkPattern(reqStr(args, 'to', '目标路径'), '目标路径', COPY_PATH_RE);
-        return execCli(['kubectl', 'cp', from, to], id, ctx as Ctx, 'k8s_cp', 180000);
+        return execK8s(['kubectl', 'cp', from, to], args, id, ctx as Ctx, 'k8s_cp', 180000);
       },
     },
     {
@@ -393,7 +434,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         } else {
           argv.push(nm(args, 'context', 'context'));
         }
-        return execCli(argv, id, ctx as Ctx, 'k8s_context', 180000);
+        return execK8s(argv, args, id, ctx as Ctx, 'k8s_context', 180000);
       },
     },
     {
@@ -404,8 +445,8 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         const replicas = typeof raw === 'number' ? raw : Number(raw);
         if (!Number.isInteger(replicas) || replicas < 0 || replicas > 1000) throw new Error('replicas 必须是 0-1000 的整数');
         const kind = checkPattern(reqStr(args, 'kind', '工作负载类型'), '工作负载类型', /^(deployment|statefulset|replicaset)$/);
-        return execCli(['kubectl', 'scale', `${kind}/${nm(args)}`, `--replicas=${replicas}`, ...nsArgs(args)],
-          id, ctx as Ctx, 'k8s_scale', 180000);
+        return execK8s(['kubectl', 'scale', `${kind}/${nm(args)}`, `--replicas=${replicas}`, ...nsArgs(args)],
+          args, id, ctx as Ctx, 'k8s_scale', 180000);
       },
     },
     {
@@ -414,7 +455,7 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
       execute: async (args, id, ctx) => {
         const a = action(args, ['restart', 'undo']);
         const kind = checkPattern(reqStr(args, 'kind', '工作负载类型'), '工作负载类型', /^(deployment|daemonset|statefulset)$/);
-        return execCli(['kubectl', 'rollout', a, `${kind}/${nm(args)}`, ...nsArgs(args)], id, ctx as Ctx, 'k8s_rollout', 180000);
+        return execK8s(['kubectl', 'rollout', a, `${kind}/${nm(args)}`, ...nsArgs(args)], args, id, ctx as Ctx, 'k8s_rollout', 180000);
       },
     },
     {
@@ -424,8 +465,8 @@ export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
         const key = checkPattern(reqStr(args, 'envKey', '环境变量名'), '环境变量名', /^[A-Za-z_][A-Za-z0-9_]*$/);
         const value = reqStr(args, 'envValue', '环境变量值');
         if (value.includes('\0')) throw new Error('envValue 不能包含空字符');
-        return execCli(['kubectl', 'set', 'env', `${res(args)}/${nm(args)}`, `${key}=${value}`, ...nsArgs(args)],
-          id, ctx as Ctx, 'k8s_set_env', 180000);
+        return execK8s(['kubectl', 'set', 'env', `${res(args)}/${nm(args)}`, `${key}=${value}`, ...nsArgs(args)],
+          args, id, ctx as Ctx, 'k8s_set_env', 180000);
       },
     },
   ],

@@ -38,6 +38,16 @@ import {
   reconnectMcpServer, reloadMcp, upsertMcpServer, type McpServerConfig,
 } from './mcp.js';
 import {
+  CREDENTIAL_SCOPES,
+  CREDENTIAL_TYPES,
+  DEFAULT_SCOPES_BY_TYPE,
+  deleteCredential,
+  listCredentialViews,
+  upsertCredential,
+  type CredentialType,
+  type UpsertCredentialInput,
+} from './credentials.js';
+import {
   getConnectionAuthProvider,
   getConnectionSsoProvider,
   listConnectionAuthProviderViews,
@@ -547,6 +557,52 @@ app.post('/api/mcp/import', async (c) => {
 app.post('/api/mcp/reload', async (c) => {
   await reloadMcp();
   return c.json({ ok: true, ...mcpSnapshot() });
+});
+
+// ---------------------------------------------------------------- 凭证管理
+// 元数据落 ~/.paw/credentials.json，密文分离存 ~/.paw/credential-secrets.json（0600），
+// 绝不回传前端或暴露给模型；各工具按 code 引用注入。
+app.get('/api/credentials', (c) => {
+  const rawType = c.req.query('type');
+  const filter = rawType && (CREDENTIAL_TYPES as readonly string[]).includes(rawType)
+    ? (rawType as CredentialType)
+    : undefined;
+  return c.json({
+    credentials: listCredentialViews(filter),
+    types: CREDENTIAL_TYPES,
+    scopes: CREDENTIAL_SCOPES,
+    defaultScopesByType: DEFAULT_SCOPES_BY_TYPE,
+  });
+});
+
+app.put('/api/credentials/:code', async (c) => {
+  const code = c.req.param('code');
+  const body = await c.req.json().catch(() => null) as Partial<UpsertCredentialInput> | null;
+  if (!body || typeof body !== 'object') return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+  try {
+    const saved = upsertCredential({
+      code,
+      type: body.type as CredentialType,
+      name: body.name,
+      description: body.description,
+      scopes: body.scopes,
+      config: body.config,
+      secrets: body.secrets,
+    });
+    return c.json({ ok: true, credential: saved, credentials: listCredentialViews() });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+app.delete('/api/credentials/:code', (c) => {
+  try {
+    const existed = deleteCredential(c.req.param('code'));
+    if (!existed) return c.json({ error: '凭证不存在' }, 404);
+    return c.json({ ok: true, credentials: listCredentialViews() });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
 });
 
 // ---------------------------------------------------------------- 系统连接

@@ -296,7 +296,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [forkAsk, setForkAsk] = useState<{ sid: string; msgId: string } | null>(null);
   const [globalAllowAsk, setGlobalAllowAsk] = useState<PermissionAskItem | null>(null);
   /** 工具页默认 tab（侧栏入口可指定；页面内切换由子页自己管） */
-  const [toolsTab, setToolsTab] = useState<'mcp' | 'skills' | 'plugins' | 'connections' | 'permissions'>('mcp');
+  const [toolsTab, setToolsTab] = useState<ToolsTab>('mcp');
   const [tasksTab, setTasksTab] = useState<'tasks' | 'runs'>('tasks');
   // Agent / IDE 模式：不记忆，永远从 Agent 开始。
   // 编辑器（IDE）是「手动打开」的动作，不是默认界面 —— 跟 WorkBuddy 一致：

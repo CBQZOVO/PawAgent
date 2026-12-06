@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
+import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
 import { RUN_PYTHON_SCHEMA, executeRunPython } from '../tools/python.js';
 import { SQL_QUERY_SCHEMA, executeSqlQuery } from '../tools/sql.js';
@@ -120,6 +121,11 @@ export const RUN_COMMAND_SCHEMA: ToolSchema = {
       cmd: { type: 'string', description: 'Shell command to run' },
       background: { type: 'boolean', description: 'Run batch job in background and return job_id immediately (aborted if user stops the turn)' },
       daemon: { type: 'boolean', description: 'Start a persistent background server/service that survives across turns until kill_job(job_id) is called' },
+      credentials: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional credential codes from list_credentials (env/tls/custom) to inject into foreground command env; outputs are automatically redacted',
+      },
       timeout_ms: { type: 'number', description: 'Foreground timeout in ms (default 30000, max 300000)' },
       summary: { type: 'string', description: '用简体中文简述要执行什么，25字以内' },
     },
@@ -135,26 +141,47 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
       meta: { mutating: true, prunable: true },
       execute: async (args, id, ctx) => {
         const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
+        const credCodes = Array.isArray(args.credentials)
+          ? args.credentials.filter((v): v is string => typeof v === 'string' && !!v.trim())
+          : [];
         if (args.background === true || args.daemon === true) {
+          if (credCodes.length > 0) {
+            throw new Error('携带 credentials 注入时不支持 background/daemon 后台模式，请在前台执行');
+          }
           return startBackgroundJob(String(args.cmd), wsRoot || homedir(), ctx.signal, { daemon: args.daemon === true });
         }
         const timeout = Math.min(300000, Math.max(1000, Number(args.timeout_ms) || 30000));
         const cmdStr = String(args.cmd);
-        const { stdout, stderr } = await runShell(cmdStr, {
-          timeout, cwd: wsRoot || homedir(), signal: ctx.signal,
-          onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_command', progress }),
+        return withShellCredentials(credCodes, 'shell', async ({ env: credEnv, secretsToRedact }) => {
+          let stdout = '';
+          let stderr = '';
+          try {
+            const res = await runShell(cmdStr, {
+              timeout, cwd: wsRoot || homedir(), signal: ctx.signal,
+              env: Object.keys(credEnv).length > 0 ? credEnv : undefined,
+              onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_command', progress }),
+            });
+            stdout = res.stdout;
+            stderr = res.stderr;
+          } catch (e) {
+            if (secretsToRedact.length > 0) {
+              throw new Error(redactSecrets((e as Error).message || String(e), secretsToRedact));
+            }
+            throw e;
+          }
+          const daemonHint = /\bnohup\b[\s\S]*&/.test(cmdStr)
+            ? '\n[提示：常驻服务请优先用 run_command(daemon=true) 启动，便于通过 list_jobs / kill_job 管理且不会被轮次超时误杀]'
+            : '';
+          const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(cmdStr)
+            ? '\n[提示：数据库查询请优先用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格）]'
+            : '';
+          const logHint = /\b(tail|head)\b[^\n]*\.(log|out)\b/i.test(cmdStr)
+            ? '\n[提示：查看服务日志请优先用 read_log（支持尾部高效读取、级别/正则/时间过滤与多行异常堆栈聚合）]'
+            : '';
+          const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint + sqlHint + logHint;
+          const safeOut = secretsToRedact.length > 0 ? redactSecrets(rawOut, secretsToRedact) : rawOut;
+          return spillLargeOutput(safeOut, { toolName: 'run_command' });
         });
-        const daemonHint = /\bnohup\b[\s\S]*&/.test(cmdStr)
-          ? '\n[提示：常驻服务请优先用 run_command(daemon=true) 启动，便于通过 list_jobs / kill_job 管理且不会被轮次超时误杀]'
-          : '';
-        const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(cmdStr)
-          ? '\n[提示：数据库查询请优先用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格）]'
-          : '';
-        const logHint = /\b(tail|head)\b[^\n]*\.(log|out)\b/i.test(cmdStr)
-          ? '\n[提示：查看服务日志请优先用 read_log（支持尾部高效读取、级别/正则/时间过滤与多行异常堆栈聚合）]'
-          : '';
-        const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint + sqlHint + logHint;
-        return spillLargeOutput(rawOut, { toolName: 'run_command' });
       },
     },
     {

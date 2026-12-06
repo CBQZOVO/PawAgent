@@ -12,6 +12,7 @@ import ProviderMenu from './ProviderMenu';
 import AccountStatus from './AccountStatus';
 import WorkspacePicker from './WorkspacePicker';
 import Tips from './Tips';
+import type { ToolsTab } from './ToolsPage';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
 
 /** 侧栏宽度：Agent 默认 260px；IDE 模式固定 360px 起步，可拖到 440px */
@@ -111,8 +112,8 @@ function Sidebar({
   onTasks: () => void;
   onMemory: () => void;
   page: 'chat' | 'tools' | 'tasks' | 'memory' | 'plugin';
-  toolsTab: 'mcp' | 'skills' | 'plugins' | 'connections' | 'permissions';
-  onPage: (p: 'chat' | 'tools', tab?: 'mcp' | 'skills' | 'plugins' | 'connections' | 'permissions') => void;
+  toolsTab: ToolsTab;
+  onPage: (p: 'chat' | 'tools', tab?: ToolsTab) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   ideMode: boolean;

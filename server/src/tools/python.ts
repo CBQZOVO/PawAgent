@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
+import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { buildShellEnv } from './background.js';
 import { getWorkspaceRoot, resolveToolPath } from '../workspace.js';
 
@@ -22,6 +23,11 @@ export const RUN_PYTHON_SCHEMA: ToolSchema = {
         description: 'Optional command-line arguments passed as sys.argv[1:]',
       },
       cwd: { type: 'string', description: 'Optional working directory (absolute, or relative to workspace root; defaults to workspace root)' },
+      credentials: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional credential codes from list_credentials (env/tls/custom) to inject as environment variables; outputs are automatically redacted',
+      },
       timeout_ms: { type: 'number', description: 'Execution timeout in ms (default 30000, max 300000)' },
       summary: { type: 'string', description: '用简体中文简述要执行什么，25字以内' },
     },
@@ -109,6 +115,9 @@ export async function executeRunPython(
 
   const timeout = Math.min(300_000, Math.max(1000, Number(args.timeout_ms) || 30_000));
   const scriptArgs = Array.isArray(args.args) ? args.args.map((v) => String(v)) : [];
+  const credCodes = Array.isArray(args.credentials)
+    ? args.credentials.filter((v): v is string => typeof v === 'string' && !!v.trim())
+    : [];
   const pythonBin = await findPythonBin(cwd);
 
   const tmpFile = path.join(os.tmpdir(), `paw-py-${process.pid}-${Date.now()}-${++tempSeq}.py`);
@@ -119,24 +128,30 @@ export async function executeRunPython(
       ? [pythonBin, '-3', '-u', tmpFile, ...scriptArgs]
       : [pythonBin, '-u', tmpFile, ...scriptArgs];
 
-    const { stdout, stderr } = await opts.runCli(argv, {
-      cwd,
-      timeout,
-      signal: opts.signal,
-      onProgress: opts.onProgress,
-      env: {
-        PYTHONUTF8: '1',
-        PYTHONIOENCODING: 'utf-8',
-      },
+    return await withShellCredentials(credCodes, 'python', async ({ env: credEnv, secretsToRedact }) => {
+      try {
+        const { stdout, stderr } = await opts.runCli(argv, {
+          cwd,
+          timeout,
+          signal: opts.signal,
+          onProgress: opts.onProgress,
+          env: {
+            ...credEnv,
+            PYTHONUTF8: '1',
+            PYTHONIOENCODING: 'utf-8',
+          },
+        });
+        const cleanErr = cleanTracebackPaths(stderr, tmpFile);
+        const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(code) && /\bsubprocess\b/.test(code)
+          ? '\n[提示：数据库查询请改用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格，且多条只读查询可并发执行）]'
+          : '';
+        const rawOut = stdout + (cleanErr ? '\n[stderr]\n' + cleanErr : '') + sqlHint;
+        return secretsToRedact.length ? redactSecrets(rawOut, secretsToRedact) : rawOut;
+      } catch (e) {
+        const msg = cleanTracebackPaths((e as Error).message || String(e), tmpFile);
+        throw new Error(secretsToRedact.length ? redactSecrets(msg, secretsToRedact) : msg);
+      }
     });
-    const cleanErr = cleanTracebackPaths(stderr, tmpFile);
-    const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(code) && /\bsubprocess\b/.test(code)
-      ? '\n[提示：数据库查询请改用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格，且多条只读查询可并发执行）]'
-      : '';
-    return stdout + (cleanErr ? '\n[stderr]\n' + cleanErr : '') + sqlHint;
-  } catch (e) {
-    const msg = cleanTracebackPaths((e as Error).message || String(e), tmpFile);
-    throw new Error(msg);
   } finally {
     await unlink(tmpFile).catch(() => {});
   }

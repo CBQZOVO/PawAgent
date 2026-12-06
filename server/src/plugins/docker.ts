@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
+import { withDockerRegistryCredential } from '../credentials.js';
 import { checkPattern, execCli, isReadOnlyDockerManageArgs, NAME_RE, optNum, optStr, reqStr, workspaceFile } from './devops-common.js';
 import type { ServerToolExecCtx } from './types.js';
 
@@ -28,6 +29,7 @@ const P = {
   force: { type: 'boolean', description: '强制删除，不交互确认（-f）' },
   file: { type: 'string', description: '工作区内相对 compose 文件路径；不传则让 Docker 自动发现' },
   services: { type: 'array', items: { type: 'string' }, description: '只针对这些服务' },
+  credential: { type: 'string', description: 'Optional docker_registry credential code from list_credentials (isolated via temporary DOCKER_CONFIG)' },
   summary: summaryProp,
 };
 
@@ -63,6 +65,20 @@ function composeBase(args: Record<string, unknown>, ctx: Ctx): string[] {
   return argv;
 }
 
+async function execDockerWithCred(
+  argv: string[],
+  args: Record<string, unknown>,
+  id: string,
+  ctx: Ctx,
+  toolName: string,
+  timeout = 60000,
+): Promise<string> {
+  const credCode = optStr(args, 'credential');
+  if (!credCode) return execCli(argv, id, ctx, toolName, timeout);
+  return withDockerRegistryCredential(credCode, async ({ env, secretsToRedact }) =>
+    execCli(argv, id, ctx, toolName, timeout, { env, redact: secretsToRedact }));
+}
+
 const schemas: ToolSchema[] = [
   {
     name: 'docker_container_query',
@@ -94,7 +110,7 @@ const schemas: ToolSchema[] = [
     parameters: { type: 'object', properties: {
       action: { ...P.action, enum: ['build', 'pull', 'push', 'tag', 'rm', 'prune'] },
       target: P.target, image: P.image, tag: P.tag, context: P.context,
-      dockerfile: P.dockerfile, summary: summaryProp,
+      dockerfile: P.dockerfile, credential: P.credential, summary: summaryProp,
     }, required: ['action'] },
   },
   {
@@ -146,7 +162,7 @@ const schemas: ToolSchema[] = [
       action: { ...P.action, enum: ['build', 'up', 'down', 'restart', 'rm', 'run', 'stop', 'start', 'kill', 'pull', 'exec'] },
       file: P.file, services: P.services, build: P.build, watch: P.watch,
       volumes: P.volumes, force: P.force, command: P.command, args: P.args, target: P.target,
-      summary: summaryProp,
+      credential: P.credential, summary: summaryProp,
     }, required: ['action'] },
   },
   {
@@ -263,7 +279,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
           const df = optStr(args, 'dockerfile');
           if (df) argv.push('-f', workspaceFile(df, cwd, 'Dockerfile'));
           argv.push(workspaceFile(optStr(args, 'context') || '.', cwd, '构建上下文'));
-          return execCli(argv, id, ctx as Ctx, 'docker_image_manage', 300000);
+          return execDockerWithCred(argv, args, id, ctx as Ctx, 'docker_image_manage', 300000);
         }
         if (a === 'tag') {
           const src = checkPattern(reqStr(args, 'target', '源镜像'), '源镜像');
@@ -272,7 +288,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
         }
         if (a === 'pull' || a === 'push') {
           const image = checkPattern(reqStr(args, args.image !== undefined ? 'image' : 'target', '镜像名'), '镜像名');
-          return execCli(['docker', 'image', a, image], id, ctx as Ctx, 'docker_image_manage', 300000);
+          return execDockerWithCred(['docker', 'image', a, image], args, id, ctx as Ctx, 'docker_image_manage', 300000);
         }
         const image = checkPattern(reqStr(args, args.image !== undefined ? 'image' : 'target', '镜像名'), '镜像名');
         return execCli(['docker', 'image', 'rm', image], id, ctx as Ctx, 'docker_image_manage', 180000);
@@ -358,7 +374,7 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
         } else {
           argv.push(...serviceArgs(args));
         }
-        return execCli(argv, id, ctx as Ctx, 'docker_compose_manage', 300000);
+        return execDockerWithCred(argv, args, id, ctx as Ctx, 'docker_compose_manage', 300000);
       },
     },
     {

@@ -10,6 +10,13 @@
 //   - 响应超过 16k 字符截断，避免把上下文一次性撑爆
 import { chmodSync, existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  isCredentialSecretsFile,
+  listCredentialViews,
+  normalizeCredentialCode,
+  resolveConnectionCredential,
+  type ResolvedCredential,
+} from './credentials.js';
 import { DATA_DIR } from './paths.js';
 
 const FILE = path.join(DATA_DIR, 'connections.json');
@@ -45,6 +52,10 @@ export interface Connection {
   sso?: ConnectionSso;
   /** 固定附加的请求头（非敏感；敏感值走 secret） */
   headers?: Record<string, string>;
+  /** 可选：绑定凭证库里的凭证编码（支持 custom / env），未配置独立密钥时自动使用该凭证 */
+  credentialCode?: string;
+  /** 可选：当绑定凭证包含多个密文字段时，指定映射到 secret 的字段名 */
+  credentialSecretField?: string;
   timeoutMs?: number;
   /** 允许插件透传保存自定义配置块（如特定协议的配置对象），禁用插件时不丢失用户配置 */
   [key: string]: unknown;
@@ -98,6 +109,8 @@ export interface ConnectionAuthContext {
   body: string | Uint8Array;
   headers: Record<string, string>;
   secret: string | null;
+  /** 当连接绑定了凭证库凭证时，透传完整凭证（fields + secrets）给自定义认证/SSO 插件 */
+  credential?: ResolvedCredential;
   setHeader(name: string, value: string): void;
   deleteHeader(name: string): void;
 }
@@ -122,6 +135,7 @@ export interface ConnectionSsoProvider extends ConnectionSsoProviderView {
   resolveSsoUrl?(ctx: {
     conn: Connection;
     secret: string | null;
+    credential?: ResolvedCredential;
     targetPath?: string;
     query?: Record<string, string>;
   }): Promise<{ url: string; partition?: string; title?: string }>;
@@ -198,6 +212,7 @@ const lastCalls = new Map<string, LastCall>();
 const SECRET_FILE_MODE = 0o600;
 const RESERVED_CONN_KEYS = new Set([
   'code', 'kind', 'name', 'baseUrl', 'description', 'auth', 'sso', 'headers', 'timeoutMs',
+  'credentialCode', 'credentialSecretField',
   'hasSecret', 'lastCall',
 ]);
 
@@ -247,6 +262,13 @@ function normalize(c: Partial<Connection>): Connection {
     if (!RESERVED_CONN_KEYS.has(k) && v !== undefined) extras[k] = v;
   }
 
+  const credentialCode = typeof c.credentialCode === 'string' && c.credentialCode.trim()
+    ? normalizeCredentialCode(c.credentialCode)
+    : undefined;
+  const credentialSecretField = credentialCode && typeof c.credentialSecretField === 'string' && c.credentialSecretField.trim()
+    ? c.credentialSecretField.trim()
+    : undefined;
+
   const normalized: Connection = {
     ...extras,
     code,
@@ -257,6 +279,8 @@ function normalize(c: Partial<Connection>): Connection {
     auth: { type: kind === 'http' ? authType : 'none', name: kind === 'http' ? authName : undefined },
     sso: normalizeSso(c.sso, code),
     headers,
+    credentialCode,
+    credentialSecretField,
     timeoutMs: Math.min(120000, Math.max(1000, Number(c.timeoutMs) || 30000)),
   };
 
@@ -334,8 +358,9 @@ export async function hasSecret(code: string): Promise<boolean> {
   return !!fileSecrets()[code];
 }
 
-/** 防止 body_file 把本地凭据文件外发出去 */
+/** 防止 body_file 把本地凭据文件（secrets.json / credential-secrets.json）外发出去 */
 export function isSecretsFile(absPath: string): boolean {
+  if (isCredentialSecretsFile(absPath)) return true;
   const target = path.resolve(absPath);
   const secret = path.resolve(SECRETS_FILE);
   if (target === secret) return true;
@@ -344,6 +369,17 @@ export function isSecretsFile(absPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+async function resolveConnectionSecret(conn: Connection): Promise<{ secret: string | null; credential?: ResolvedCredential }> {
+  const direct = await getSecret(conn.code);
+  if (!conn.credentialCode) return { secret: direct };
+  const resolved = resolveConnectionCredential(conn.credentialCode, {
+    authType: conn.auth.type,
+    secretField: conn.credentialSecretField,
+  });
+  // 若连接自身也填了独立密钥则优先独立密钥，但仍透传绑定凭证给自定义插件
+  return { secret: direct ?? resolved.secret, credential: resolved.credential };
 }
 
 // ---------------------------------------------------------------- 调用
@@ -425,7 +461,7 @@ async function applyAuth(
   body: string | Uint8Array,
   headers: Record<string, string>,
 ): Promise<void> {
-  const secret = await getSecret(conn.code);
+  const { secret, credential } = await resolveConnectionSecret(conn);
   const kind = conn.kind || 'http';
   if (kind !== 'http') {
     const provider = authProviders.get(kind);
@@ -439,6 +475,7 @@ async function applyAuth(
       body,
       headers,
       secret,
+      credential,
       setHeader: (name, value) => setHeader(headers, name, value),
       deleteHeader: (name) => deleteHeader(headers, name),
     });
@@ -452,7 +489,7 @@ async function applyAuth(
   const sso = conn.sso ? ssoProviders.get(conn.sso.type) : undefined;
   if (sso?.applySsoAuth) {
     await sso.applySsoAuth({
-      conn, url, method, body, headers, secret,
+      conn, url, method, body, headers, secret, credential,
       setHeader: (name, value) => setHeader(headers, name, value),
       deleteHeader: (name) => deleteHeader(headers, name),
     });
@@ -637,8 +674,9 @@ export async function resolveBusinessPageUrl(
   if (!sso?.resolveSsoUrl) {
     return { url: fallback, partition: `persist:conn-${code}`, title: opts.title };
   }
+  const { secret, credential } = await resolveConnectionSecret(conn);
   const resolved = await sso.resolveSsoUrl({
-    conn, secret: await getSecret(code), targetPath, query: opts.query,
+    conn, secret, credential, targetPath, query: opts.query,
   });
   const url = new URL(resolved.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('SSO 插件返回了非 http(s) 地址');
@@ -764,11 +802,16 @@ export async function testConnection(code: string, opts: TestOptions = {}): Prom
 
 export async function listConnectionViews(): Promise<ConnectionView[]> {
   const list = loadConnections();
-  return Promise.all(list.map(async (c) => ({
-    ...c,
-    hasSecret: await hasSecret(c.code),
-    lastCall: lastCalls.get(c.code),
-  })));
+  const credMap = new Map(listCredentialViews().map((v) => [v.code, v]));
+  return Promise.all(list.map(async (c) => {
+    const direct = await hasSecret(c.code);
+    const boundHas = c.credentialCode ? Boolean(credMap.get(c.credentialCode)?.hasSecret) : false;
+    return {
+      ...c,
+      hasSecret: direct || boundHas,
+      lastCall: lastCalls.get(c.code),
+    };
+  }));
 }
 
 export function connectionCatalogText(): string {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Boxes, Check, ChevronDown, FolderGit2, Link2, Plug, Plus, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import { Boxes, Check, ChevronDown, FolderGit2, KeyRound, Link2, Plug, Plus, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import type { WorkspacePermission } from '@paw/shared';
 import {
   getKnownToolNames,
@@ -13,10 +13,11 @@ import McpPage from './McpPage';
 import SkillsPage from './SkillsPage';
 import PluginsPage from './PluginsPage';
 import ConnectionsPage from './ConnectionsPage';
+import CredentialsPage from './CredentialsPage';
 
-export type ToolsTab = 'mcp' | 'skills' | 'plugins' | 'connections' | 'permissions';
+export type ToolsTab = 'mcp' | 'skills' | 'plugins' | 'connections' | 'credentials' | 'permissions';
 
-const TABS: ToolsTab[] = ['mcp', 'skills', 'plugins', 'connections', 'permissions'];
+const TABS: ToolsTab[] = ['mcp', 'skills', 'plugins', 'connections', 'credentials', 'permissions'];
 
 const QUICK_RULE_EXAMPLES = [
   'run_command(pnpm *)',
@@ -375,7 +376,7 @@ export default function ToolsPage({
       <div className="tools-nav">
         <div className="tools-nav-head">
           <strong>工具中心</strong>
-          <span>集中管理 MCP、技能、插件、系统连接与权限许可</span>
+          <span>集中管理 MCP、技能、插件、系统连接、凭证与权限许可</span>
         </div>
         <div className="tools-nav-tabs">
           <button className={'tools-nav-tab' + (tab === 'mcp' ? ' active' : '')} onClick={() => setTab('mcp')}>
@@ -390,6 +391,9 @@ export default function ToolsPage({
           <button className={'tools-nav-tab' + (tab === 'connections' ? ' active' : '')} onClick={() => setTab('connections')}>
             <Link2 size={15} /> 系统连接
           </button>
+          <button className={'tools-nav-tab' + (tab === 'credentials' ? ' active' : '')} onClick={() => setTab('credentials')}>
+            <KeyRound size={15} /> 凭证管理
+          </button>
           <button className={'tools-nav-tab' + (tab === 'permissions' ? ' active' : '')} onClick={() => setTab('permissions')}>
             <ShieldCheck size={15} /> 权限许可
           </button>
@@ -402,6 +406,7 @@ export default function ToolsPage({
             {t === 'skills' && <SkillsPage />}
             {t === 'plugins' && <PluginsPage />}
             {t === 'connections' && <ConnectionsPage />}
+            {t === 'credentials' && <CredentialsPage />}
             {t === 'permissions' && (
               <div className="perm-page">
                 <section className="perm-card">

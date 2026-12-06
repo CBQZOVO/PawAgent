@@ -4,6 +4,7 @@ import {
   Pencil, Plus, Send, ShieldCheck, Trash2, X, Zap,
 } from 'lucide-react';
 import ConfirmDialog from './ConfirmDialog';
+import type { CredentialView } from './CredentialsPage';
 
 /**
  * 系统连接：把外部系统登记成一条连接，Agent 用 call_api 调它的接口。
@@ -57,6 +58,8 @@ interface Draft {
   auth: { type: 'none' | 'bearer' | 'header' | 'basic' | 'query'; name?: string };
   sso?: ConnSsoView;
   headers?: Record<string, string>;
+  credentialCode?: string;
+  credentialSecretField?: string;
   timeoutMs?: number;
   [key: string]: unknown;
 }
@@ -252,6 +255,7 @@ export default function ConnectionsPage() {
   const [list, setList] = useState<ConnView[]>([]);
   const [authProviders, setAuthProviders] = useState<AuthProviderView[]>([]);
   const [ssoProviders, setSsoProviders] = useState<SsoProviderView[]>([]);
+  const [credentials, setCredentials] = useState<CredentialView[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
 
@@ -267,7 +271,10 @@ export default function ConnectionsPage() {
   const load = async () => {
     setLoading(true); setLoadError('');
     try {
-      const r = await fetch('/api/connections');
+      const [r, cr] = await Promise.all([
+        fetch('/api/connections'),
+        fetch('/api/credentials').catch(() => null),
+      ]);
       const d = await r.json() as {
         connections?: ConnView[];
         authProviders?: AuthProviderView[];
@@ -276,6 +283,10 @@ export default function ConnectionsPage() {
       setList(d.connections || []);
       setAuthProviders(d.authProviders || []);
       setSsoProviders(d.ssoProviders || []);
+      if (cr && cr.ok) {
+        const cd = await cr.json() as { credentials?: CredentialView[] };
+        setCredentials((cd.credentials || []).filter((v) => v.effectiveScopes.includes('connection')));
+      }
     } catch {
       setLoadError('加载连接列表失败，请检查服务后重试');
       setList([]);
@@ -441,6 +452,7 @@ export default function ConnectionsPage() {
                       ? <span className="mcp-card-badge">{c.hasSecret ? (provider.badgeSigned || '已授权') : (provider.badgeUnsigned || '未设密钥')}</span>
                       : c.hasSecret && <span className="mcp-card-badge">已授权</span>}
                     {c.sso && findSsoProvider(c.sso.type) && <span className="mcp-card-badge">可开页面</span>}
+                    {c.credentialCode && <span className="mcp-card-badge">凭证:{c.credentialCode}</span>}
                   </div>
                   <div className="mcp-card-url">{c.baseUrl}</div>
                   {c.description && <div className="conn-desc">{c.description}</div>}
@@ -615,6 +627,47 @@ export default function ConnectionsPage() {
                     )}
                   </>
                 )}
+              </section>
+
+              <section className="conn-section">
+                <h4 className="conn-section-title">关联凭证 <span>可选：直接复用「凭证管理」里的业务系统凭证或云 Token</span></h4>
+                <div className="conn-row">
+                  <label className="conn-field">
+                    <span>绑定凭证</span>
+                    <select
+                      value={draft.credentialCode || ''}
+                      onChange={(e) => {
+                        const val = e.target.value || undefined;
+                        setDraft({ ...draft, credentialCode: val, credentialSecretField: undefined });
+                      }}
+                    >
+                      <option value="">不绑定（使用下方独立密钥）</option>
+                      {credentials.map((cr) => (
+                        <option key={cr.code} value={cr.code}>
+                          {cr.name} ({cr.code} · {cr.type})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {draft.credentialCode && (() => {
+                    const matched = credentials.find((cr) => cr.code === draft.credentialCode);
+                    if (!matched || matched.secretFields.length <= 1) return null;
+                    return (
+                      <label className="conn-field">
+                        <span>映射密文字段 <em>可选，多密文字段时指定</em></span>
+                        <select
+                          value={draft.credentialSecretField || ''}
+                          onChange={(e) => setDraft({ ...draft, credentialSecretField: e.target.value || undefined })}
+                        >
+                          <option value="">自动匹配（Basic 自动拼 user:pass）</option>
+                          {matched.secretFields.map((f) => (
+                            <option key={f} value={f}>{f}</option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })()}
+                </div>
               </section>
 
               {(ssoProviders.length > 0 || draft.sso) && (

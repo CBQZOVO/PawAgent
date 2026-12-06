@@ -3,6 +3,7 @@
 // 内置 SELECT 自动 LIMIT 防呆与结构化表格输出（直接由前端 TableCard 渲染为可排序/搜索/导出的交互表格）。
 import type { ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
+import { redactSecrets, resolveDatabaseCredential } from '../credentials.js';
 import { normalizeCell, type PawTablePayload, type TableCell } from './render-table.js';
 import type { PythonRunner } from './python.js';
 
@@ -13,7 +14,8 @@ export const SQL_QUERY_SCHEMA: ToolSchema = {
     type: 'object',
     properties: {
       sql: { type: 'string', description: 'SQL statement to execute' },
-      engine: { type: 'string', enum: ['postgres', 'mysql', 'sqlite'], description: 'Database engine (default: postgres)' },
+      credential: { type: 'string', description: 'Optional database credential code from list_credentials (injects engine/host/port/database/user/password securely without exposing password)' },
+      engine: { type: 'string', enum: ['postgres', 'mysql', 'sqlite'], description: 'Database engine (default: postgres, or from credential)' },
       database: { type: 'string', description: 'Database name (or file path for sqlite)' },
       docker_container: { type: 'string', description: 'Optional Docker container name/ID to run psql/mysql inside via docker exec' },
       host: { type: 'string', description: 'Database host (optional, ignored for sqlite)' },
@@ -175,13 +177,20 @@ export async function executeSqlQuery(
   const rawSql = typeof args.sql === 'string' ? args.sql.trim() : '';
   if (!rawSql) throw new Error('缺少 sql 参数：请提供要执行的 SQL 语句');
 
-  const engine = (args.engine === 'mysql' || args.engine === 'sqlite' ? args.engine : 'postgres') as 'postgres' | 'mysql' | 'sqlite';
-  const database = typeof args.database === 'string' && args.database.trim() ? args.database.trim() : '';
-  const container = typeof args.docker_container === 'string' && args.docker_container.trim() ? args.docker_container.trim() : '';
-  const host = typeof args.host === 'string' && args.host.trim() ? args.host.trim() : '';
-  const port = typeof args.port === 'number' && Number.isFinite(args.port) ? String(Math.floor(args.port)) : '';
-  const user = typeof args.user === 'string' && args.user.trim() ? args.user.trim() : '';
-  const password = typeof args.password === 'string' ? args.password : '';
+  const credCode = typeof args.credential === 'string' && args.credential.trim() ? args.credential.trim() : '';
+  const cred = credCode ? resolveDatabaseCredential(credCode) : null;
+  const secretsToRedact = cred?.secretsToRedact ?? [];
+
+  const explicitEngine = args.engine === 'mysql' || args.engine === 'sqlite' || args.engine === 'postgres' ? args.engine : undefined;
+  const engine = (explicitEngine ?? cred?.engine ?? 'postgres') as 'postgres' | 'mysql' | 'sqlite';
+  const database = (typeof args.database === 'string' && args.database.trim() ? args.database.trim() : '') || cred?.database || '';
+  const container = (typeof args.docker_container === 'string' && args.docker_container.trim() ? args.docker_container.trim() : '') || cred?.dockerContainer || '';
+  const host = (typeof args.host === 'string' && args.host.trim() ? args.host.trim() : '') || cred?.host || '';
+  const port = typeof args.port === 'number' && Number.isFinite(args.port)
+    ? String(Math.floor(args.port))
+    : (cred?.port ? String(cred.port) : '');
+  const user = (typeof args.user === 'string' && args.user.trim() ? args.user.trim() : '') || cred?.user || '';
+  const password = (typeof args.password === 'string' && args.password ? args.password : '') || cred?.password || '';
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(args.limit) || DEFAULT_LIMIT)));
   const timeout = Math.min(120_000, Math.max(1000, Number(args.timeout_ms) || 30_000));
 
@@ -230,13 +239,24 @@ export async function executeSqlQuery(
   }
 
   const started = Date.now();
-  const { stdout, stderr } = await opts.runCli(argv, {
-    cwd: opts.cwd,
-    timeout,
-    signal: opts.signal,
-    onProgress: opts.onProgress,
-    env: Object.keys(env).length ? env : undefined,
-  });
+  let stdout = '';
+  let stderr = '';
+  try {
+    const res = await opts.runCli(argv, {
+      cwd: opts.cwd,
+      timeout,
+      signal: opts.signal,
+      onProgress: opts.onProgress,
+      env: Object.keys(env).length ? env : undefined,
+    });
+    stdout = secretsToRedact.length ? redactSecrets(res.stdout, secretsToRedact) : res.stdout;
+    stderr = secretsToRedact.length ? redactSecrets(res.stderr, secretsToRedact) : res.stderr;
+  } catch (e) {
+    if (secretsToRedact.length) {
+      throw new Error(redactSecrets((e as Error).message || String(e), secretsToRedact));
+    }
+    throw e;
+  }
   const durationMs = Date.now() - started;
 
   const grid = engine === 'mysql'

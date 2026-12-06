@@ -1,6 +1,7 @@
 // Docker/K8s 内置插件共用：参数校验、工作区路径校验、子进程调用。
 // 所有 CLI 参数都走 argv 数组（不经 shell），避免用户参数拼进命令造成注入。
 import path from 'node:path';
+import { redactSecrets } from '../credentials.js';
 import { resolveBin } from '../tools/background.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import { runCli } from './shell.js';
@@ -110,20 +111,31 @@ export function isReadOnlyK8sCpArgs(args: Record<string, unknown>): boolean {
 }
 
 export async function execCli(
-  argv: string[], id: string, ctx: ServerToolExecCtx, toolName: string, timeout = 60000,
+  argv: string[],
+  id: string,
+  ctx: ServerToolExecCtx,
+  toolName: string,
+  timeout = 60000,
+  opts?: { env?: NodeJS.ProcessEnv; redact?: readonly string[] },
 ): Promise<string> {
   const cwd = ctx.workspace || await getWorkspaceRoot() || process.cwd();
+  const redact = opts?.redact ?? [];
   try {
     const { stdout, stderr } = await runCli([resolveBin(argv[0]), ...argv.slice(1)], {
       cwd,
       timeout,
       signal: ctx.signal,
       onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: toolName, progress }),
+      env: opts?.env,
     });
-    return stdout + (stderr ? `\n[stderr]\n${stderr}` : '');
+    const out = stdout + (stderr ? `\n[stderr]\n${stderr}` : '');
+    return redact.length > 0 ? redactSecrets(out, redact) : out;
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
     if (err.code === 'ENOENT') throw new Error(`未找到 ${argv[0]}，请先安装并确保它在 PATH 中`);
+    if (redact.length > 0) {
+      throw new Error(redactSecrets(err.message || String(e), redact));
+    }
     throw e;
   }
 }
