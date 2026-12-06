@@ -136,6 +136,61 @@ await test('主路径：open_browser 命中已配置 SSO 的系统 URL 时自动
   }
 });
 
+await test('回归：open_browser 传连接的完整页面地址（path 正好等于 basePath、带 hash 路由）被路径前缀校验挡下', async () => {
+  const ssoType = 'test-sso-provider-fullurl';
+  const connCode = 'test_sso_sys_fullurl';
+  const seen: string[] = [];
+  registerConnectionSsoProvider({
+    type: ssoType,
+    label: 'Test SSO',
+    resolveSsoUrl: async ({ targetPath }) => {
+      seen.push(String(targetPath));
+      return {
+        url: `http://127.0.0.1:19877/sso/login?next=${encodeURIComponent(String(targetPath))}`,
+        partition: `persist:conn-${connCode}`,
+      };
+    },
+  });
+  saveConnections([
+    ...loadConnections().filter((c) => c.code !== connCode),
+    {
+      code: connCode,
+      kind: 'generic',
+      name: '测试完整地址系统',
+      // baseUrl 本身就是具体页面：路径前缀校验会把「正好等于 basePath」的地址判成越界
+      baseUrl: 'http://127.0.0.1:19877/platform/runtime/sys/web/index.html#/main',
+      auth: { type: 'none' },
+      sso: { type: ssoType },
+    },
+  ]);
+
+  try {
+    const openTool = webPlugin.tools.find((t) => t.schema.name === 'open_browser')!;
+    const emitted: unknown[] = [];
+    const full = 'http://127.0.0.1:19877/platform/runtime/sys/web/index.html#/main';
+    await openTool.execute(
+      { url: full, connection: connCode },
+      'call-full',
+      { workspace: process.cwd(), emit: (ev: unknown) => emitted.push(ev) } as never,
+    );
+    assert.deepEqual(seen, ['/platform/runtime/sys/web/index.html#/main'], 'hash 路由必须原样传给 SSO 换票');
+    assert.equal(emitted.length, 1);
+
+    // 不传 connection 时走自动匹配，同样要原样打开
+    seen.length = 0;
+    emitted.length = 0;
+    await openTool.execute(
+      { url: full },
+      'call-full-auto',
+      { workspace: process.cwd(), emit: (ev: unknown) => emitted.push(ev) } as never,
+    );
+    assert.deepEqual(seen, ['/platform/runtime/sys/web/index.html#/main']);
+    assert.equal(emitted.length, 1);
+  } finally {
+    unregisterConnectionSsoProvider(ssoType);
+  }
+});
+
 await test('回归：browser_act 可在已登录页面执行任意 JS，不能用 allow_session 整工具常驻放行', async () => {
   assert.ok(!sanitizeGlobalAllow(['browser_act']).includes('browser_act'), 'browser_act 不得进全局白名单');
   const prompt = formatApprovalPrompt('browser_act', { action: 'eval', script: 'return document.cookie' });

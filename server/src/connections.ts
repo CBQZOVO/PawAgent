@@ -409,9 +409,9 @@ function buildUrl(conn: Connection, p: string, query?: Record<string, unknown>):
     ? new URL('/' + rest, base.origin)
     : new URL(basePath + '/' + rest, base.origin);
   if (url.origin !== base.origin) throw new Error('path 越出了连接配置的域名');
-  if (basePath && !url.pathname.startsWith(basePath === '/' ? '/' : basePath + '/')) {
-    throw new Error(`path 越出了连接的路径前缀 ${basePath}`);
-  }
+  // 不做路径前缀校验：连接的 baseUrl 常常本身就是某个具体页面（如 …/index.html#/main），
+  // Agent 传完整地址时 path 正好等于 basePath，校验会把它判成越界，逼 Agent 自己改 URL。
+  // 页面只在浏览器里打开、不带密钥请求头，锁住 origin 就够了。
   for (const [k, v] of Object.entries(query || {})) {
     if (v === undefined || v === null) continue;
     url.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));

@@ -54,7 +54,7 @@
 
 ## 2. 安全边界
 
-1. **域名与路径前缀锁死（防 SSRF）**：`call_api` 的 `path` 仅接受相对路径；带协议（`http://`）、以 `//` 开头、或解析后越出 `baseUrl` origin 与路径前缀的请求一律拒绝。
+1. **域名锁死（防 SSRF）**：`call_api` 的 `path` 仅接受相对路径；带协议（`http://`）、以 `//` 开头、或解析后越出 `baseUrl` origin 的请求一律拒绝。不做路径前缀校验：连接的 `baseUrl` 常常本身就是某个具体页面（如 `…/index.html#/main`），前缀校验会把「正好等于 basePath」的地址误判成越界。
 2. **敏感请求头保护**：模型传入的 `headers` 会自动过滤 `Authorization`、`Host`、`Cookie`、`Content-Length`；所有请求头采用大小写不敏感覆盖合并，避免重复头导致上游报错。
 3. **响应体积上限**：读取响应流上限 `2 MB`，回填模型的正文截断至 `16,000` 字符（SSE 流式超时时保留已收到的部分数据）。
 4. **URL 脱敏回显**：工具返回只输出 `METHOD <code><path> → status · ms`，不回显完整 URL，避免 `query` 认证密钥泄露到上下文。

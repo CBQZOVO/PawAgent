@@ -136,7 +136,8 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
           const query: Record<string, string> = {};
           if (/^https?:\/\//i.test(targetPath)) {
             const u = new URL(targetPath);
-            targetPath = u.pathname;
+            // hash 路由（#/main）必须原样带上：SPA 的真实页面在 hash 里，丢了就只打开外壳
+            targetPath = `${u.pathname}${u.hash}`;
             for (const [k, v] of u.searchParams.entries()) query[k] = v;
           } else {
             const qIdx = targetPath.indexOf('?');
@@ -161,15 +162,18 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
         if (url) {
           const matched = matchConnectionByUrl(url);
           if (matched?.hasSso) {
+            // 同样按 Agent 传的完整地址原样换票（保留 hash 路由），不让它去拼相对路径
+            const target = new URL(url);
+            const targetPath = `${target.pathname}${target.hash}`;
             const resolved = await resolveBusinessPageUrl(matched.conn.code, {
-              path: matched.path,
+              path: targetPath,
               query: matched.query,
               title,
             });
             ctx.emit({
               type: 'open_browser',
               url: resolved.url,
-              key: `sso:${matched.conn.code}:${matched.path}`,
+              key: `sso:${matched.conn.code}:${targetPath}`,
               partition: resolved.partition,
               ...(resolved.title ? { title: resolved.title } : {}),
             });

@@ -217,7 +217,7 @@ interface WidgetBridgeEnvelope {
 固化到 `ContentBlock.connectionCode` 后，历史会话刷新或用户在其他会话切换系统连接时，旧卡片依然准确请求当时绑定的外部系统。
 
 #### 2. 服务端原始透传代理
-- 在 `server/src/connections.ts` 抽取底层 `fetchConnectionRaw(code, opts)`：完整复用 `baseUrl` 拼接、防 SSRF 域名/路径前缀锁死、敏感头剥离（`Authorization` / `Cookie` / `Host`）、以及 `auth` / `ConnectionAuthProvider` 密钥注入；**保留原始状态码、`Content-Type` 与二进制流（不做 16k 截断）**，满足文件下载、二进制预览与大 JSON 需求。
+- 在 `server/src/connections.ts` 抽取底层 `fetchConnectionRaw(code, opts)`：完整复用 `baseUrl` 拼接、防 SSRF 域名锁死、敏感头剥离（`Authorization` / `Cookie` / `Host`）、以及 `auth` / `ConnectionAuthProvider` 密钥注入；**保留原始状态码、`Content-Type` 与二进制流（不做 16k 截断）**，满足文件下载、二进制预览与大 JSON 需求。
 - 在 `server/src/index.ts` 注册 `ALL /api/connections/:code/proxy/*`。
 - **作用域收敛**：通过校验请求携带的部件绑定关系（或白名单 `allowedConnections`），阻止未授权部件跨连接探测 `connections.json` 中的其他系统。
 
