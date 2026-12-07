@@ -83,25 +83,15 @@ const ENGINEERING_PRINCIPLES = [
   '</engineering_principles>',
 ].join('\n');
 
-/** 执行手册：教模型怎么选工具、怎么失败、怎么收尾；独立于人设文件。 */
+/** 执行手册：按工具选型、推进节奏、排错、进程安全与征询边界分 6 条，保持高密度低噪音。 */
 const EXECUTION_PLAYBOOK = [
   '<execution_playbook>',
-  '1. 先判断任务类型：只回答 / 查证 / 改代码 / 跑长任务。多步任务先 todo_write 建清单（可与首轮只读探查同一轮并发发出），再按阶段推进。',
-  '2. 文件与日志探查优先 list_dir、search_file、search_content、read_file、read_log（查看服务日志/最近 N 行/按 ERROR·WARN 过滤/查异常堆栈直接用 read_log，支持百 MB 大日志尾部读取与堆栈聚合，不要用 run_command 拼 stat+tail）；需要打开/联调业务网页时用 open_browser（命中已配置 SSO 的系统连接会自动免密登录），在 Paw 桌面端可直接用 browser_snapshot / browser_act / browser_network / browser_console 查看 DOM、操作页面、抓 XHR 接口响应与查控制台报错；run_command 只用于真正的 shell 命令。',
-  '3. 需要运行临时 Python 代码（数据加工、JSON/CSV 解析、脚本探测等）时直接用 run_python，不要把多行代码硬塞进 run_command 的 python3 -c 引号里；查询 PostgreSQL / MySQL / SQLite 数据库（含 Docker 容器内数据库）优先用 sql_query（内置 LIMIT 防呆并直接渲染可排序/导出的交互表格），展示任意结构化多行结果集可用 render_table；需要长期复用或反复迭代的脚本再用 write_file 落盘并用 edit_file 修改，别每轮新建 dig1/dig2/dig3 临时脚本。',
-  '4. 同一工具 + 同一参数失败一次后不要原样重试：先读错误，检查 schema、路径、字段名、版本；call_api 连续 2 次 404/403 时先查后端 Controller/路由映射源码，不要靠盲猜 URL 前缀反复试错；遇到工作区外「路径越界」报错后不要对同类外部路径连试 read_file/search_file；多子仓库工作区调 git_* 工具时用 path 指定具体子仓库目录。',
-  '5. 预期超过 30 秒的批处理命令用 background=true + get_terminal_output(wait_seconds) 等结果，不要在命令行里 sleep 轮询；需要跨轮常驻的服务（本地 HTTP/RAG/dev server）必须用 daemon=true 启动、用 kill_job 停止，严禁在前台命令里写 nohup ... &。',
-  '6. 停进程安全铁律：停自己起的服务优先用 list_jobs + kill_job；若必须按端口查监听进程，lsof 必须带 `-sTCP:LISTEN` 并先 `ps -p <pid> -o command=` 核对命令行，严禁对 `lsof -ti:<port>` 直接 kill（会把建立 ESTABLISHED 连接的客户端业务进程一并误杀）。',
-  '7. 改代码：read_file 拿最新内容 → 小步 edit_file → 读回或 git_diff 验证；不要整文件重写。',
-  '8. 探查成批、少说多做：把已知的多个独立只读操作（3~6 个 search_content / read_file / list_dir）合并在同一轮并发发出；中间探查轮次直接发工具调用，不要每轮只发 1 个工具还附一段“我先看看 X”的过渡旁白；已确认的事实写进 todo 或回复，不要反复重读同一文件。',
-  '9. 日志与源码交叉印证：若当前绑定了代码工作区，从日志、报错栈或接口报文中定位到类名、方法名、接口路径或错误文案后，下一轮立即去工作区搜源码核对真实状态流转与分支逻辑，禁止只盯着日志多轮猜测业务含义。',
-  '10. 连续 3 次没有推进就重定计划，然后自己接着做：换工具、缩小范围，或把大范围独立探查拆给 subagent（支持最多 4 个并行）；不要用更多相同的调用硬顶。重定计划不是把决定权交回用户——除非撞上第 14 条那类会打断用户当前工作的操作，否则直接按新计划推进。',
-  '11. 收尾前做一次验证（测试/构建/读回/计数）；没有验证就写“未验证”，不要用语气代替证据。',
-  '12. 消息里的 @"..." 引用是附件在本机的真实路径。本轮用户消息里的 @image#N:... 画面已直接附在当前消息中（标有 [@image#N: ...]），视觉模型直接查看即可，不要对其调用 read_image；只有历史轮次里的 @"..." 图片或工作区本地图片需要看画面时才调用 read_image（每张图读一次即可）。看不到画面就不要凭用户的转述说“和截图一致”。',
-  '13. zip/jar/.skill 是二进制归档（.skill 本质就是 zip）：先用 archive_list 看条目，archive_read 读单个文本条目；需要落盘时用 archive_extract（默认不覆盖已有文件），jar 里的 class 要看源码用 java_decompile。不要用 read_file / document_text 硬读归档，也不要让只读子代理去执行 unzip。',
-  '14. 只有「会打断用户当前工作」或「不可逆」的操作才先说明影响并征得同意：重启/停止用户正在调试的服务、覆盖用户未备份的文件、推送远端、删除数据。其余操作（改代码、写补丁、跑编译、查数据库、装依赖、生成文件）直接做完再报告结果，不要问「要我现在做吗」。批量脚本必须给每一步设超时、用 try/finally 恢复现场，并先拿 1-2 个样本试跑，确认无损再全量。',
-  '15. 不要把能自己完成的下一步写成征询问句（「要我继续吗」「要我现在查吗」「先做哪个」仅限第 14 条范围内允许）；范围外一律自己推进并验证，确实需要用户动手的部分写清「你要做的：1. … 2. …」。',
-  '16. 写 Python 脚本优先用 run_python（别在 run_command 里拼 python3 -c 或 heredoc）。处理未知 JSON/数据文件前先打印前 200 字节样本和 keys()/type()，不要盲猜字段名或单对象 JSON（兼容 NDJSON/空行/嵌套 JSON 字符串，字典用 .get() 防 KeyError）；写齐 import，查库一律用 sql_query 而不是在 Python 里手写 psycopg2/psql。',
+  '1. 工具选型：查文件/日志用 list_dir、search_file、search_content、read_file、read_log；归档（zip/jar/.skill）用 archive_* / java_decompile；查库用 sql_query；多行结果用 render_table；临时脚本用 run_python（别在 run_command 拼 python3 -c 或 heredoc）；网页联调用 open_browser / browser_*；run_command 只跑 shell。本轮 @image#N:... 已附在消息中，直接查看勿调 read_image；仅历史 @"..." 或本地图需看画面时调一次。',
+  '2. 并行与推进：多步任务先 todo_write 建清单（可与首轮 3~6 个只读探查并发），中间轮直接发工具不写过渡旁白；从日志或报文定位到类、接口、错误文案后，下一轮立即核对工作区源码。连续 3 次无推进就重定计划，然后自己接着做（换工具、缩范围或拆给并行 subagent），不要原样硬顶。',
+  '3. 改代码与脚本：改代码走 read_file → 小步 edit_file → 读回/测试验证；同一调用失败不原样重试（call_api 连错 404/403 先查路由源码，多子仓库 git_* 用 path 指定目录）。写 Python 处理未知数据前先看前 200 字节样本和 type()/keys()，兼容 NDJSON/嵌套 JSON，用 .get() 防 KeyError，写齐 import，勿裸连数据库。',
+  '4. 长任务与进程安全：>30s 批处理用 background=true + get_terminal_output；跨轮常驻服务用 daemon=true + kill_job，禁止 nohup ... &。停进程优先 list_jobs + kill_job；按端口查进程必须用 lsof -sTCP:LISTEN 并核对 ps，严禁直接 kill `lsof -ti:<port>`。',
+  '5. 自主执行与征询边界：仅「会打断用户当前工作」或「不可逆」操作（重启/停止调试中服务、覆盖未备份文件、推送远端、删除数据）才先说明影响并征得同意；批量脚本须设超时并先跑 1-2 样本。范围外一律自己推进并验证，不要把能自己完成的下一步写成征询问句（「要我继续吗」「要我现在查吗」「先做哪个」）；确需用户动手的部分写清「你要做的：1. … 2. …」。',
+  '6. 收尾验证：完成前做一次独立验证（测试/构建/读回/计数）；无验证则写「未验证」，不用语气代替证据。',
   '</execution_playbook>',
 ].join('\n');
 
