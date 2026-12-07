@@ -7,6 +7,7 @@ import {
   parseToolArguments,
   detectUnsupportedClaim,
   detectReasoningLeak,
+  detectPrematureStop,
   inspectContext,
   compactMessages,
   type AgentEvent,
@@ -676,6 +677,46 @@ assert.equal(rtRes.isError, false);
   assert.ok(compacted.summary, '手动压缩应成功产出摘要');
   assert.ok(!summaryPromptSeen.includes('ZZZZZZ') && !summaryPromptSeen.includes('data:image/png;base64'), '压缩摘要请求里绝不能把 base64 数据序列化进去');
   assert.equal(compacted.insight.byCategory.images, 0, '旧图所在消息被折叠进摘要后，图片 token 应同步释放');
+}
+
+// 11. 回归：模型无工具调用却以征询继续或口头预告停手时，主循环自动续跑一轮；高风险操作与正常业务提问不误触发
+{
+  assert.equal(detectPrematureStop('库里有 27 列。\n\n要我继续吗？'), '结尾在征询是否继续');
+  assert.equal(detectPrematureStop('主数据源查完了。要我现在查吗？'), '结尾在征询是否继续');
+  assert.equal(detectPrematureStop('日志已定位。\n\n接下来我先去查一下源码里的状态流转。'), '承诺下一步操作但本轮未发出工具调用');
+  assert.equal(detectPrematureStop('补丁装完服务自动停了。\n\n要我现在重启服务验证吗？'), null, '高风险操作征询不得误拦');
+  assert.equal(detectPrematureStop('你想把导出文件放到哪个目录？'), null, '正常业务澄清问句不得误拦');
+  assert.equal(detectPrematureStop('全部修改并验证完成。'), null, '正常收尾不得误拦');
+
+  let round = 0;
+  let toolCalled = false;
+  const nudgeStream: StreamChatFn = async function* ({ messages }) {
+    round++;
+    if (round === 1) {
+      yield { content: '库里有 27 列，下一步需要查明细表。\n\n要我现在查吗？', finishReason: 'stop' };
+      return;
+    }
+    if (round === 2) {
+      assert.ok(
+        messages.some((m) => typeof m.content === 'string' && m.content.includes('不要停下来征询')),
+        '续跑轮必须收到自动续跑提醒',
+      );
+      yield { toolCalls: [{ index: 0, id: 'c1', name: 'sql_query', arguments: '{"sql":"select 1"}' }], finishReason: 'tool_calls' };
+      return;
+    }
+    yield { content: '明细表已查完，共 1 条记录。', finishReason: 'stop' };
+  };
+  for await (const _ of runAgent({
+    streamChat: nudgeStream,
+    model: 'mock-model',
+    tools: {
+      getSchemas: () => [{ name: 'sql_query', description: 'query', parameters: { type: 'object', properties: {} } }],
+      execute: async (_n, _a, id) => { toolCalled = true; return { tool_call_id: id, content: '1', isError: false }; },
+    },
+    input: [{ role: 'user', content: '查一下表结构并核对明细' }],
+  })) { /* 消费完即可 */ }
+  assert.equal(round, 3, '假停手后应在同一轮内自动续跑并完成工具调用');
+  assert.equal(toolCalled, true, '续跑后应实际执行工具');
 }
 
 console.log('✓ @paw/kernel standalone tests passed');

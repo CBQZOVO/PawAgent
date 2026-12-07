@@ -235,6 +235,34 @@ await atest('系统提示包含证据纪律：没证据不许说完成', async (
   assert.match(prompt, /list_dir、search_file/);
 });
 
+// 回归：模型在正文末尾征询「要我继续吗」后停手，用户被迫连回 4 次「继续」
+// （2026-12-07 会话 bpdp8t1r 实锤：minimax-m4 连续 6 轮以「要我现在查吗 / 要我继续吗 / 先做哪个」
+//   收尾；网关 debug.log 双向确认历史里 45 条 assistant 正文有 30 条结尾在征询。
+//   同一段历史换 glm-5.3-flash 就不问，说明是「保守提示词 + 高顺从度模型」的交互，
+//   所以修法是给征询划出明确边界，而不是只靠模型自觉。）
+await atest('回归：系统提示给征询划边界，禁止把下一步变成问句', async () => {
+  const { loadPersonaPrompt } = await import('../src/persona.js');
+  const prompt = await loadPersonaPrompt(null);
+
+  // 1) 旧措辞「停下来重定计划」会把决定权交回用户，必须已改为「自己接着做」
+  assert.ok(!/停下来重定计划/.test(prompt), '不应再出现「停下来重定计划」');
+  assert.match(prompt, /重定计划，然后自己接着做/);
+
+  // 2) 征得同意必须限定在「打断用户当前工作 / 不可逆」，而不是任何有副作用的操作
+  assert.ok(!/在正在提供服务的环境上做会改变运行状态的操作/.test(prompt), '旧的无边界措辞应已移除');
+  assert.match(prompt, /会打断用户当前工作/);
+  assert.match(prompt, /不可逆/);
+
+  // 3) 明确禁止范围外的征询，并要求给可执行分派
+  assert.match(prompt, /不要把能自己完成的下一步写成征询问句/);
+  assert.match(prompt, /要我继续吗/);
+  assert.match(prompt, /你要做的/);
+
+  // 4) 「还没验证」不能当停手借口
+  assert.match(prompt, /不是停手理由/);
+  assert.match(prompt, /缺证据就去拿证据/);
+});
+
 await atest('AsyncQueue：push 后消费、close 后正常结束', async () => {
   const q = new AsyncQueue<number>();
   q.push(1); q.push(2); q.close();
@@ -546,6 +574,51 @@ test('assistantHistoryText：保留脚本路径、daemon job_id、中断与未�
   assert.match(rich, /本轮被用户中途停止/);
 });
 
+// 回归：历史正文结尾的征询问句被逐轮喂回模型，模型照着模仿「要我继续吗」后停手
+// （2026-12-07 会话 bpdp8t1r 实锤：网关 debug.log 里 45 条 assistant 历史正文有 30 条以征询收尾；
+//   assistantFinalText 只留最后一个 tool-call 之后的结尾段，于是模型看到的「自己」就是爱抛问题的角色。
+//   实测该会话 49 轮正文里末尾问号句占 22%，剥离后降到 4%。）
+test('回归：历史正文结尾的征询问句被剥离', () => {
+  const ask = (text: string) => assistantFinalText({ content: [{ type: 'text' as const, text }] });
+
+  // 1) 纯征询问句整句剥掉，不留半句
+  assert.equal(ask('库里有 27 列。\n\n要我继续吗？'), '库里有 27 列。');
+  assert.equal(ask('补丁同步要动 zip 和 .data，然后重建补丁。要我继续吗？还是先重装验证筛选生效再说？'),
+    '补丁同步要动 zip 和 .data，然后重建补丁。');
+  assert.equal(ask('先做哪个？'), '先做哪个？', '剥空时必须退回原文，不能产出空历史');
+
+  // 2) 陈述句预告不剥（"我先查这两项"是行动承诺，不是抛回问题）
+  assert.equal(ask('补丁是旧的。\n\n我先查这两项。'), '补丁是旧的。\n\n我先查这两项。');
+
+  // 3) 含「用户专属操作」的问句保留：execution_playbook 第 14 条范围内真需要用户拍板
+  assert.equal(
+    ask('补丁装完服务自动停了。\n\n要我现在重启服务验证吗？'),
+    '补丁装完服务自动停了。\n\n要我现在重启服务验证吗？',
+  );
+  assert.match(ask('要覆盖你未备份的文件吗？'), /覆盖/);
+
+  // 4) 正常业务澄清问句必须保留，不能按问号一刀切误删
+  assert.equal(ask('已准备好导出脚本。\n\n你想把导出文件放到哪个目录？'), '已准备好导出脚本。\n\n你想把导出文件放到哪个目录？');
+  assert.equal(ask('环境都通了。\n\n这个库用 PostgreSQL 还是 MySQL？'), '环境都通了。\n\n这个库用 PostgreSQL 还是 MySQL？');
+
+  // 5) 中间的问句不受影响，只处理末尾
+  assert.equal(ask('这个字段是 varchar 吗？已确认是。\n\n全部改完。'), '这个字段是 varchar 吗？已确认是。\n\n全部改完。');
+});
+
+// 回归：带工具调用的轮次，征询问句同样从结尾段剥离
+test('回归：带工具调用的轮次也剥离结尾征询问句', () => {
+  const msg = {
+    content: [
+      { type: 'tool-call' as const, id: 't1', name: 'sql_query', args: { sql: 'select 1' }, ok: true, output: '27' },
+      { type: 'text' as const, text: '主数据源 27 列，JSCXDM 没了。\n\n要我现在查吗？' },
+    ],
+  };
+  assert.equal(assistantFinalText(msg), '主数据源 27 列，JSCXDM 没了。');
+  // 历史消息里同样不带这句
+  const hist = assistantHistoryMessages(msg, { includeToolCalls: false, turnIndex: 2 });
+  assert.equal(hist[0].content, '主数据源 27 列，JSCXDM 没了。');
+});
+
 test('assistantFinalText & assistantHistoryMessages：剥离中间过程与伪造记录，最近轮次保留真实 tool_calls 对', () => {
   const msg = {
     content: [
@@ -582,6 +655,60 @@ test('assistantFinalText & assistantHistoryMessages：剥离中间过程与伪�
   assert.equal(recent[2].tool_call_id, 'hist_7_1');
   assert.equal(recent[3].role, 'assistant');
   assert.equal(recent[3].content, '最终结论：全部通过。');
+});
+
+// 回归：历史压缩的省略标记被模型抄进新工具参数，命令带着 `…` 去执行
+// （2026-12-07 会话 bpdp8t1r 实锤：旧实现保留 120 字前缀再接 `… [已省略 N 字]`，
+//   模型把这串当成合法路径/代码原样复制进新的 run_command/run_python，
+//   `cd .../tax-otf-person…` 报 No such file，run_python 报 unterminated string literal。
+//   网关 debug.log 双向确认：请求里历史 arguments 带标记，响应里模型新吐的参数也带标记。）
+test('回归：历史压缩的省略标记被模型抄进新工具参数', () => {
+  // 真实故障里 cmd 是 314 字符，超过 240 的压缩阈值
+  const longCmd = 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-personalincometax && ls -la patch-all/output && md5 patch-all/output/*.gs && echo "=== patchfiles ===" && ls -la /Users/bollo/Workspaces/02-midware/crmdev/tools/update/patchfiles/';
+  assert.ok(longCmd.length > 240, `测试数据必须超过压缩阈值，实际 ${longCmd.length}`);
+  const msg = {
+    content: [
+      { type: 'tool-call' as const, id: 't1', name: 'run_command', args: { cmd: longCmd, summary: '看产物' }, ok: true, output: 'ok' },
+      { type: 'text' as const, text: '查完了。' },
+    ],
+  };
+  const hist = assistantHistoryMessages(msg, { includeToolCalls: true, turnIndex: 3 });
+  const args = hist[0].tool_calls![0].arguments;
+
+  // 1) 仍是合法 JSON（模型不能因为解析失败而重试）
+  const parsed = JSON.parse(args);
+  // 2) 不留任何前缀：模型拿不到「看起来像合法路径」的半截字符串去照抄
+  assert.ok(!args.includes('tax-otf-person'), `不应保留路径前缀：${args}`);
+  assert.ok(!args.includes('…'), `不应出现省略符：${args}`);
+  assert.ok(!args.includes('已省略'), `不应出现旧版省略标记：${args}`);
+  // 3) 整段替换成不可能被当成字面量的占位符，且短字段（语义锚点）保留
+  assert.equal(parsed.cmd, `<omitted ${longCmd.length} chars>`);
+  assert.equal(parsed.summary, '看产物');
+});
+
+// 回归：历史库里已落库的污染参数（模型照抄产生的）必须被清洗，否则污染自我强化
+// （同一次会话：这些参数已短于压缩阈值，不会再被压缩逻辑覆盖，只能显式洗掉标记。）
+test('回归：历史库中已污染的省略标记被清洗', () => {
+  const polluted = 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-person… [已省略 230 字]';
+  const msg = {
+    content: [
+      { type: 'tool-call' as const, id: 't1', name: 'run_command', args: { cmd: polluted, summary: '看产物' }, ok: false, output: 'Tool error: No such file or directory' },
+      { type: 'tool-call' as const, id: 't2', name: 'run_python', args: { code: "Z='/tmp/a… [已省略 2893 字]'", items: ['a', '… (+5 items)'] }, ok: false, output: 'SyntaxError' },
+      { type: 'text' as const, text: '查完了。' },
+    ],
+  };
+  const hist = assistantHistoryMessages(msg, { includeToolCalls: true, turnIndex: 4 });
+  const args = hist[0].tool_calls![0].arguments;
+  const parsed = JSON.parse(args);
+
+  assert.ok(!args.includes('…'), `污染标记应被清洗：${args}`);
+  assert.ok(!args.includes('已省略'), `污染标记应被清洗：${args}`);
+  // 标记换成中性占位符，但保留参数其余部分供模型判断
+  assert.equal(parsed.cmd, 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-person<omitted>');
+  // 数组里的污染项同样清洗
+  const args2 = hist[0].tool_calls![1].arguments;
+  assert.ok(!args2.includes('…'), `数组内污染标记应被清洗：${args2}`);
+  assert.deepEqual(JSON.parse(args2).items, ['a', '<omitted>']);
 });
 
 await atest('web_fetch：htmlToText 剥标签/实体/脚本', async () => {

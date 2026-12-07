@@ -96,6 +96,27 @@ export function detectReasoningLeak(text: string): string[] {
   return leaked ? ['正文混入了内部推演草稿或乱码'] : [];
 }
 
+const PREMATURE_STOP_USER_ONLY_RE = /(重启|停止|杀掉|kill|覆盖|删除|删掉|清空|推送|push|部署|上线|回滚|revert|改线上|生产环境|不可逆|打断|会影响你|正在调试)/i;
+const PREMATURE_STOP_SOLICITATION_RE = /(?:(?:要我|需要我|要不要我|是否需要我)(?:现在|直接|先|接着)?(?:继续|查|看|改|修|跑|做|执行|帮|验证|接着|处理|动手)[^。！？!?\n]{0,20}|是否继续|先做哪个|还是先[^。！？!?\n]{1,30}再说)[？?]\s*$/;
+const PREMATURE_STOP_PROMISE_RE = /(?:^|[。！？!?\n])\s*(?:接下来|下面|现在|我先|让我先?|先去|马上)(?:我(?:来|先|去|将|会))?(?:去|来)?(?:查|看|检查|搜|读|改|修|跑|执行|验证|测试|分析|对比|核对|确认)[^。！？!?\n]{1,40}[。…：:]?\s*$/;
+
+/**
+ * 检测模型无工具调用就准备收尾时的两类高置信度「假停手」：
+ * 1) 结尾抛回「要我继续吗 / 先做哪个」等越界征询；
+ * 2) 结尾口头承诺「接下来我先查…」却未发出任何工具调用。
+ * 含高风险/需用户拍板操作（重启、删除、覆盖、推送等）或正常业务提问时返回 null，不误触发。
+ */
+export function detectPrematureStop(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const tail = trimmed.slice(-240);
+  const lastSegment = tail.split(/\n+/).filter((line) => line.trim()).pop()?.trim() || tail;
+  if (PREMATURE_STOP_USER_ONLY_RE.test(lastSegment)) return null;
+  if (PREMATURE_STOP_SOLICITATION_RE.test(lastSegment)) return '结尾在征询是否继续';
+  if (PREMATURE_STOP_PROMISE_RE.test(lastSegment)) return '承诺下一步操作但本轮未发出工具调用';
+  return null;
+}
+
 function claimGuardReminder(reasons: string[], evidence: ClaimEvidence): string {
   return `<system-reminder priority="highest">\n上一条正文已被系统判定不可信：${reasons.join('；')}。\n`
     + `本轮工具记录：${evidence.wrote ? '有成功的文件写入' : '无成功的文件写入'}；${evidence.verified ? '有成功的编译/测试输出' : '无成功的编译/测试输出'}。\n`
@@ -242,6 +263,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   let seenImages = indexContextImages(messages);
   let totalDuplicateImageCalls = 0;
   let todoNudged = false;
+  let prematureStopNudged = false;
   /** 整轮累计的完成性证据：写文件与验证输出都必须在当前 turn 内真实成功过 */
   let turnWrote = false;
   let turnVerified = false;
@@ -357,8 +379,21 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
           content: `你的任务清单还有 ${unfinished.length} 项没标完成：\n`
             + unfinished.map((t) => `- ${t.content}（${t.status === 'in_progress' ? '进行中' : '待办'}）`).join('\n')
             + '\n\n上面的正文已经发给用户了，不要重复。'
-            + '如果这些事其实已经做完，调用 todo_write 重新提交完整清单（全部标 completed）；'
-            + '如果确实没做或做不了，直接说明原因，别让清单停在半路。',
+            + '如果还没做完，直接调用工具继续完成剩余项并验证结果；'
+            + '如果已经做完，调用 todo_write 重新提交完整清单（全部标 completed）；'
+            + '只有确实做不了或需要用户拍板时才说明原因。',
+        });
+        continue;
+      }
+      const prematureStopReason = toolSchemas.length > 0 ? detectPrematureStop(answerText) : null;
+      if (prematureStopReason && !prematureStopNudged && round < maxRounds - 1) {
+        prematureStopNudged = true;
+        messages.push({ role: 'assistant', content: answerText, reasoning_content: reasoningText || undefined });
+        messages.push({
+          role: 'user',
+          content: `<system-reminder>\n不要停下来征询「要我继续吗」或只口头预告下一步（检测到：${prematureStopReason}）。`
+            + '上面的正文已经发给用户了，不要重复；请直接调用工具完成剩余步骤并验证结果。'
+            + '只有涉及重启正在调试的服务、覆盖未备份文件、推送远端、删除数据，或缺少只有用户知道的信息时才停下等待。\n</system-reminder>',
         });
         continue;
       }

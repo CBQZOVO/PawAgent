@@ -498,11 +498,44 @@ const IGNORED_HISTORY_TOOLS = new Set(['ask_user', 'load_skill', 'describe_image
 const VALID_TOOL_NAME_RE = /^[a-zA-Z0-9_.-]+$/;
 
 /**
+ * 历史正文结尾的「征询继续」套话：只剥离明确的越界征询（如「要我继续吗 / 要我现在查吗 / 先做哪个」），
+ * 绝不按宽泛的问号一刀切，避免误删「导出到哪个目录？」「用 MySQL 还是 PostgreSQL？」等正常业务澄清问题。
+ *
+ * 唯一保护：句子里出现「用户专属操作」就整句保留 —— 那是 execution_playbook 第 14 条范围内
+ * 真需要用户拍板的事（重启你正在调试的服务、覆盖未备份文件、推送远端、删数据）。
+ */
+const USER_ONLY_ACTION_RE = /(重启|停止|杀掉|kill|覆盖|删除|删掉|清空|推送|push|部署|上线|回滚|revert|改线上|生产环境|不可逆|打断|会影响你|正在调试)/i;
+const TRAILING_SOLICITATION_RE = /(?:(?:要我|需要我|要不要我|是否需要我)(?:现在|直接|先|接着)?(?:继续|查|看|改|修|跑|做|执行|帮|验证|接着|处理|动手)[^。！？!?\n]{0,20}|是否继续|先做哪个|还是先[^。！？!?\n]{1,30}再说)[？?]\s*$/;
+
+/** 末尾这句是不是「征询是否继续」套话：仅命中明确征询模式，且不含用户专属操作 */
+function isTrailingSolicitation(sentence: string): boolean {
+  const s = sentence.trim();
+  if (!s || s.length > 160) return false;
+  if (!TRAILING_SOLICITATION_RE.test(s)) return false;
+  return !USER_ONLY_ACTION_RE.test(s);
+}
+
+function stripTrailingSolicitation(text: string): string {
+  // 句末标点跟随前一句（lookbehind），末尾空段丢弃；至少留一段，剥空了就退回原文
+  const parts = text.split(/(?<=[。！？!?\n])/);
+  const original = parts.join('').trim();
+  while (parts.length > 1) {
+    const last = parts[parts.length - 1];
+    if (!last.trim()) { parts.pop(); continue; }
+    if (!isTrailingSolicitation(last)) break;
+    parts.pop();
+  }
+  const out = parts.join('').trim();
+  return out || original;
+}
+
+/**
  * 历史助手消息的「最终回复正文」：
  * - 若本轮调用过工具，只取最后一个 tool-call 之后的 text 块，避免把中间过程独白（“先跑一下…再看一下…”）
  *   拼成一整段纯文本发回模型，诱发长会话里模型用纯文本假装执行工具的模仿幻觉。
  * - 若末尾没有文本（如 ask_user 或中途停止），退回最后一个非空 text 块。
  * - 同时剥离历史上可能残留/被模型模仿吐出的 `[本轮工具记录：...]` 尾巴，防止继续污染后续轮次。
+ * - 剥离结尾的征询问句（见 `isTrailingQuestion`），避免历史把「抛回问题」当成可模仿的收尾范式。
  */
 export function assistantFinalText(m: Pick<ViewMessage, 'content'>): string {
   const blocks = m.content || [];
@@ -510,7 +543,7 @@ export function assistantFinalText(m: Pick<ViewMessage, 'content'>): string {
   for (let i = blocks.length - 1; i >= 0; i--) {
     if (blocks[i].type === 'tool-call') { lastToolIdx = i; break; }
   }
-  const clean = (s: string) => s.replace(LEAKED_TOOL_DIGEST_RE, '').trim();
+  const clean = (s: string) => stripTrailingSolicitation(s.replace(LEAKED_TOOL_DIGEST_RE, '').trim());
   if (lastToolIdx < 0) return clean(messageText(m));
 
   const tail = blocks
@@ -527,14 +560,38 @@ export function assistantFinalText(m: Pick<ViewMessage, 'content'>): string {
   return '';
 }
 
+/**
+ * 历史 args 里残留的省略标记。
+ * 历史库（sessions.messages）存的是模型吐出的原文，旧版压缩产出的 `前缀… [已省略 N 字]` 一旦被模型照抄进
+ * 新调用，就会连同标记一起落库；这些参数通常已短于压缩阈值，不会再被压缩逻辑覆盖，必须显式清洗。
+ */
+const LEAKED_OMISSION_RE = /…\s*(?:\[已省略\s*\d+\s*字\]|\(\+\d+\s*items\))/g;
+
+/**
+ * 超长历史参数整段替换成占位符，**绝不保留任何前缀**。
+ *
+ * 2026-12-07 会话 bpdp8t1r 实锤：旧实现是 `${v.slice(0,120)}… [已省略 N 字]`，这段「看起来像合法路径/代码」的
+ * 字符串作为 assistant tool_calls 的 arguments 进入历史后，模型分不清它是系统省略标记还是可照抄的写法，
+ * 于是新调用原样复制 → `cd .../tax-otf-person…` 报 No such file、run_python 报 unterminated string literal。
+ * 而且是自我强化循环：某轮出现后每轮历史都带着它，模型越抄越顺手。
+ * 语义锚点由 summary/title 等短字段承载，这里不需要留前缀。
+ */
+function omitArg(what: string, len: number): string {
+  return `<omitted ${len} ${what}>`;
+}
+
 function compactHistoryToolArgs(args?: Record<string, unknown>): string {
   if (!args || typeof args !== 'object') return '{}';
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
-    if (typeof v === 'string' && v.length > 240) {
-      out[k] = `${v.slice(0, 120)}… [已省略 ${v.length} 字]`;
-    } else if (Array.isArray(v) && v.length > 12) {
-      out[k] = [...v.slice(0, 10), `… (+${v.length - 10} items)`];
+    if (typeof v === 'string') {
+      const cleaned = v.replace(LEAKED_OMISSION_RE, '<omitted>');
+      out[k] = cleaned.length > 240 ? omitArg('chars', cleaned.length) : cleaned;
+    } else if (Array.isArray(v)) {
+      const kept = (v.length > 12 ? v.slice(0, 10) : v)
+        .map((item) => (typeof item === 'string' ? item.replace(LEAKED_OMISSION_RE, '<omitted>') : item));
+      if (v.length > 12) kept.push(omitArg('items', v.length - 10));
+      out[k] = kept;
     } else {
       out[k] = v;
     }
