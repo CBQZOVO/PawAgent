@@ -15,6 +15,20 @@ export function inlineMediaSrc(content: string, mime: string) {
   return `data:${mime};base64,${content}`;
 }
 
+/**
+ * chip 上显示的名字：只留文件名，目录路径和文件夹的尾斜杠都去掉。
+ * `name` 本身必须原样保留——占位符 `@"名"`、去重键、后端识别「显式引用」都靠它，
+ * 这里只影响渲染，完整路径仍在 title 提示里。
+ */
+export function chipLabel(name: string): string {
+  const range = /:\d+(?:-\d+)?$/.exec(name);
+  const suffix = range ? range[0] : '';
+  const path = range ? name.slice(0, -suffix.length) : name;
+  const isDir = /[\\/]$/.test(path);
+  const base = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+  return base + (isDir ? '/' : '') + suffix;
+}
+
 /** 判重键：名字+大小只用于展示；本地路径/内容指纹用来区分两个同名同大小的不同文件 */
 function dedupeKey(a: Attachment) {
   const c = a.content || '';

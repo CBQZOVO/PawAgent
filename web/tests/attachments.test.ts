@@ -2,7 +2,7 @@
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
 import type { Attachment } from '@paw/shared';
-import { addAttachments, attachmentRefs, clearAttachments, removeAttachment } from '../src/lib/attachments.js';
+import { addAttachments, attachmentRefs, chipLabel, clearAttachments, removeAttachment } from '../src/lib/attachments.js';
 
 const img = (name: string, size = 1000): Attachment => ({ name, size, mime: 'image/png', content: 'base64...', kind: 'image' });
 const file = (name: string, size = 500): Attachment => ({ name, size, mime: 'text/markdown', content: '# content', kind: 'file' });
@@ -83,4 +83,20 @@ test('越界删除(-1 / 99)不崩溃', () => {
   assert.equal(removeAttachment(a, 99), a);
 });
 
-console.log(`\n${pass}/9 通过`);
+// 回归：IDE 右键「添加到 Paw 对话」的 chip 只显示文件名，不显示整条相对路径
+test('回归：chip 只显示文件名，不显示路径', () => {
+  assert.equal(
+    chipLabel('tax-off-incomecalcalcdraft-api/src/main/java/com/inspur/gs/tax/incomecalcalc/draft/api/entity/TaxjssjgsresultEntity.java'),
+    'TaxjssjgsresultEntity.java');
+  // 代码片段：行号范围要保留
+  assert.equal(chipLabel('src/main/java/com/foo/Bar.java:36-42'), 'Bar.java:36-42');
+  // 文件夹：保留尾斜杠
+  assert.equal(chipLabel('src/main/java/com/foo/'), 'foo/');
+  // Windows 路径
+  assert.equal(chipLabel('src\\main\\Foo.java'), 'Foo.java');
+  // 本来就没有路径的（粘贴/上传的普通附件）原样返回
+  assert.equal(chipLabel('简历.md'), '简历.md');
+  assert.equal(chipLabel(''), '');
+});
+
+console.log(`\n${pass} 通过`);

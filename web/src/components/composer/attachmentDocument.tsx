@@ -2,7 +2,7 @@ import { Folder, Image, X } from 'lucide-react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Schema, type Node } from 'prosemirror-model';
 import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
-import { attachmentKey } from '../../lib/attachments';
+import { attachmentKey, chipLabel } from '../../lib/attachments';
 import { extOf, fileBadgeStyle } from '../../lib/file-preview';
 
 const icons = {
@@ -37,7 +37,8 @@ export const schema = new Schema({ nodes: {
         chip.append(badge);
       }
       const label = document.createElement('span');
-      label.textContent = node.attrs.name;
+      // 只显示文件名，完整路径留在 title 里（name 仍是身份键，不能改）
+      label.textContent = chipLabel(node.attrs.name);
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.setAttribute('aria-label', `移除 ${node.attrs.name}`);

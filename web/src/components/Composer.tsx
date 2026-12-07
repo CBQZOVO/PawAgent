@@ -5,6 +5,7 @@ import FileBadge from './FileBadge';
 import type { Attachment, ContextReading, HandoffContext, SessionPermission, ViewMessage } from '@paw/shared';
 import { getSkills, WORKSPACE_CHANGED, type ModelInfo, type SkillSummary } from '../api/client';
 import { filesFromDataTransfer, hasDroppedFiles } from '../lib/dnd-files';
+import { chipLabel } from '../lib/attachments';
 import ModelMenu from './ModelMenu';
 import WorkspacePicker from './WorkspacePicker';
 import ComposerEditor, { type ComposerFocus } from './composer/ComposerEditor';
@@ -176,6 +177,7 @@ export default function Composer({
 
   return (
     <div className="composer-wrap">
+      <div className="composer-shell">
       {btwState && (
         <div className="btw-card">
           <div className="btw-head">
@@ -236,9 +238,9 @@ export default function Composer({
                   <div className="queue-item-body">
                     {item.text && <span className="queue-item-text">{item.text}</span>}
                     {item.attachments.map((a, idx) => (
-                      <span className="queue-chip" key={`${item.id}-a-${idx}`}>
+                      <span className="queue-chip" key={`${item.id}-a-${idx}`} title={a.name}>
                         {a.kind === 'image' ? <ImageIcon size={11} /> : a.mime === 'inode/directory' ? <Folder size={11} /> : <FileBadge name={a.name} size={11} />}
-                        {a.name}
+                        {chipLabel(a.name)}
                       </span>
                     ))}
                     {item.skillIds.map((s) => (
@@ -387,126 +389,138 @@ export default function Composer({
           </div>
         )}
         <div className="composer-bar">
-          <input ref={fileRef} type="file" multiple hidden
-            onChange={(e) => { onAddFiles(e.target.files); e.target.value = ''; focusRef.current?.focus(); }} />
-          <button type="button" className="attach-btn" disabled={compacting} onClick={() => fileRef.current?.click()} title="上传文件">
-            <Paperclip size={15} />
-          </button>
-          {/* 技能选择按钮 + 下拉 */}
-          <div className="skill-wrap" ref={skillWrapRef}>
-            <button className={'attach-btn' + (selectedSkills.length ? ' active' : '')}
-              onClick={() => setSkillMenu((v) => !v)} title="选择技能">
-              <Sparkles size={15} />
-            </button>
-            {skillMenu && (
-              <div className="skill-menu popup-up">
-                <input autoFocus value={skillSearch} onChange={(e) => setSkillSearch(e.target.value)} placeholder="搜索技能…" />
-                <div className="skill-list">
-                  {filteredSkills.map((s) => (
-                    <button key={s.id} className={'skill-opt' + (selectedSkills.includes(s.id) ? ' selected' : '')}
-                      onClick={() => onToggleSkill(s.id)}>
-                      <span>
-                        <strong>
-                          {s.name}
-                          {s.source === 'workspace' && <em className="skill-source-tag">项目</em>}
-                        </strong>
-                        <small>{s.description.slice(0, 50)}</small>
-                      </span>
-                      {selectedSkills.includes(s.id) && <Check size={13} />}
-                    </button>
-                  ))}
-                  {filteredSkills.length === 0 && <div className="popup-hint">没有匹配的技能</div>}
-                </div>
-                {selectedSkills.length > 0 && <button className="skill-clear" onClick={() => { onClearSkills(); setSkillMenu(false); }}>清除已选</button>}
+          {/* 工具与运行模式组：宽屏居左，窄屏独立成上行并允许内部自然折行，绝不挤压发送按钮 */}
+          <div className="composer-tools">
+            <div className="composer-tool-group">
+              <input ref={fileRef} type="file" multiple hidden
+                onChange={(e) => { onAddFiles(e.target.files); e.target.value = ''; focusRef.current?.focus(); }} />
+              <button type="button" className="attach-btn" disabled={compacting} onClick={() => fileRef.current?.click()} title="上传文件">
+                <Paperclip size={15} />
+              </button>
+              {/* 技能选择按钮 + 下拉 */}
+              <div className="skill-wrap" ref={skillWrapRef}>
+                <button type="button" className={'attach-btn' + (selectedSkills.length ? ' active' : '')}
+                  onClick={() => setSkillMenu((v) => !v)} title="选择技能">
+                  <Sparkles size={15} />
+                </button>
+                {skillMenu && (
+                  <div className="skill-menu popup-up">
+                    <input autoFocus value={skillSearch} onChange={(e) => setSkillSearch(e.target.value)} placeholder="搜索技能…" />
+                    <div className="skill-list">
+                      {filteredSkills.map((s) => (
+                        <button key={s.id} className={'skill-opt' + (selectedSkills.includes(s.id) ? ' selected' : '')}
+                          onClick={() => onToggleSkill(s.id)}>
+                          <span>
+                            <strong>
+                              {s.name}
+                              {s.source === 'workspace' && <em className="skill-source-tag">项目</em>}
+                            </strong>
+                            <small>{s.description.slice(0, 50)}</small>
+                          </span>
+                          {selectedSkills.includes(s.id) && <Check size={13} />}
+                        </button>
+                      ))}
+                      {filteredSkills.length === 0 && <div className="popup-hint">没有匹配的技能</div>}
+                    </div>
+                    {selectedSkills.length > 0 && <button className="skill-clear" onClick={() => { onClearSkills(); setSkillMenu(false); }}>清除已选</button>}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-          {/* 系统连接选择：这条消息要不要指定一个连接 */}
-          <div className="skill-wrap conn-wrap" ref={connWrapRef}>
-            <button className={'attach-btn' + (selectedConnection ? ' active' : '')}
-              onClick={() => setConnMenu((v) => !v)} title="选择系统连接">
-              <Link2 size={15} />
-            </button>
-            {selectedConnection && (
-              <span className="conn-picked" onClick={() => setConnMenu(true)} title="点击更换">
-                {conns.find((c) => c.code === selectedConnection)?.name || selectedConnection}
-              </span>
-            )}
-            {connMenu && (
-              <div className="skill-menu popup-up conn-menu">
-                <div className="skill-list">
-                  {conns.map((c) => (
-                    <button key={c.code} className={'skill-opt' + (selectedConnection === c.code ? ' selected' : '')}
-                      onClick={() => { onSelectConnection(c.code); setConnMenu(false); }}>
-                      <span>
-                        <strong>{c.name}</strong>
-                        <small>{c.code} · {c.kind && c.kind !== 'http' ? c.kind.toUpperCase() : 'HTTP'}</small>
-                      </span>
-                      {selectedConnection === c.code && <Check size={13} />}
-                    </button>
-                  ))}
-                  {conns.length === 0 && <div className="popup-hint">还没有配置系统连接</div>}
-                </div>
+              {/* 系统连接选择：这条消息要不要指定一个连接 */}
+              <div className="skill-wrap conn-wrap" ref={connWrapRef}>
+                <button type="button" className={'attach-btn' + (selectedConnection ? ' active' : '')}
+                  onClick={() => setConnMenu((v) => !v)} title="选择系统连接">
+                  <Link2 size={15} />
+                </button>
                 {selectedConnection && (
-                  <button className="skill-clear" onClick={() => { onSelectConnection(null); setConnMenu(false); }}>
-                    不使用连接
+                  <span className="conn-picked" onClick={() => setConnMenu(true)} title="点击更换">
+                    {conns.find((c) => c.code === selectedConnection)?.name || selectedConnection}
+                  </span>
+                )}
+                {connMenu && (
+                  <div className="skill-menu popup-up conn-menu">
+                    <div className="skill-list">
+                      {conns.map((c) => (
+                        <button key={c.code} className={'skill-opt' + (selectedConnection === c.code ? ' selected' : '')}
+                          onClick={() => { onSelectConnection(c.code); setConnMenu(false); }}>
+                          <span>
+                            <strong>{c.name}</strong>
+                            <small>{c.code} · {c.kind && c.kind !== 'http' ? c.kind.toUpperCase() : 'HTTP'}</small>
+                          </span>
+                          {selectedConnection === c.code && <Check size={13} />}
+                        </button>
+                      ))}
+                      {conns.length === 0 && <div className="popup-hint">还没有配置系统连接</div>}
+                    </div>
+                    {selectedConnection && (
+                      <button className="skill-clear" onClick={() => { onSelectConnection(null); setConnMenu(false); }}>
+                        不使用连接
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            {(onSetPermissionMode || onTogglePlan || onToggleBtw) && (
+              <div className="composer-mode-group">
+                {onSetPermissionMode && (
+                  <div className="skill-wrap perm-wrap" ref={permWrapRef}>
+                    <button
+                      type="button"
+                      className={'composer-mode-btn' + (permissionMode && permissionMode !== 'default' ? ' active' : '')}
+                      onClick={() => setPermMenu((v) => !v)}
+                      title={`当前权限：${PERMISSION_MODES.find((p) => p.mode === (permissionMode ?? 'default'))?.label}（点击切换）`}
+                    >
+                      {permissionMode === 'plan' ? <Eye size={13} /> : <Shield size={13} />}
+                      <span className="composer-mode-label">{PERMISSION_MODES.find((p) => p.mode === (permissionMode ?? 'default'))?.label.replace('模式', '')}</span>
+                    </button>
+                    {permMenu && (
+                      <div className="skill-menu popup-up perm-menu">
+                        <div className="skill-list">
+                          {PERMISSION_MODES.map((p) => (
+                            <button
+                              key={p.mode}
+                              className={'skill-opt' + ((permissionMode ?? 'default') === p.mode ? ' selected' : '')}
+                              onClick={() => { onSetPermissionMode(p.mode); setPermMenu(false); }}
+                            >
+                              <span><strong>{p.label}</strong><small>{p.hint}</small></span>
+                              {(permissionMode ?? 'default') === p.mode && <Check size={13} />}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {onTogglePlan && (
+                  <button
+                    type="button"
+                    className={'composer-mode-btn plan-arm-pill' + (planArmed ? ' active' : '')}
+                    aria-pressed={planArmed}
+                    onClick={onTogglePlan}
+                    title={planArmed ? '已启用计划模式（本次发送生效，点击取消）' : '计划模式：点选后发送消息时生效，只读出方案不执行；发送后可再批准执行'}
+                  >
+                    <Eye size={13} />
+                    <span>计划</span>
+                    {planArmed && <span className="plan-arm-dot" aria-hidden="true" />}
+                  </button>
+                )}
+                {onToggleBtw && (
+                  <button
+                    type="button"
+                    className={'composer-mode-btn btw-toggle-chip' + (btwMode ? ' active' : '')}
+                    onClick={onToggleBtw}
+                    title="切换 /btw 只读旁路问答（不调工具、不写入主对话，主任务运行中也可随时问）"
+                  >
+                    /btw
                   </button>
                 )}
               </div>
             )}
+            <WorkspacePicker variant="chip" />
           </div>
-          {onSetPermissionMode && (
-            <div className="skill-wrap perm-wrap" ref={permWrapRef}>
-              <button
-                type="button"
-                className={'attach-btn perm-chip' + (permissionMode && permissionMode !== 'default' ? ' active' : '')}
-                onClick={() => setPermMenu((v) => !v)}
-                title={`当前权限：${PERMISSION_MODES.find((p) => p.mode === (permissionMode ?? 'default'))?.label}（点击切换）`}
-              >
-                {permissionMode === 'plan' ? <Eye size={15} /> : <Shield size={15} />}
-                <span className="perm-chip-label">{PERMISSION_MODES.find((p) => p.mode === (permissionMode ?? 'default'))?.label.replace('模式', '')}</span>
-              </button>
-              {permMenu && (
-                <div className="skill-menu popup-up perm-menu">
-                  <div className="skill-list">
-                    {PERMISSION_MODES.map((p) => (
-                      <button
-                        key={p.mode}
-                        className={'skill-opt' + ((permissionMode ?? 'default') === p.mode ? ' selected' : '')}
-                        onClick={() => { onSetPermissionMode(p.mode); setPermMenu(false); }}
-                      >
-                        <span><strong>{p.label}</strong><small>{p.hint}</small></span>
-                        {(permissionMode ?? 'default') === p.mode && <Check size={13} />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-          <WorkspacePicker variant="chip" />
+          {/* 主操作区：仅保留上下文用量、模型选择、发送/停止，保证极限窄宽下也能单行锚定在框内 */}
           <div className="composer-actions">
-            {onTogglePlan && (
-              <button
-                type="button"
-                className={'plan-arm-pill' + (planArmed ? ' active' : '')}
-                aria-pressed={planArmed}
-                onClick={onTogglePlan}
-                title="计划模式：点选后发送消息时生效，只读出方案不执行；发送后可再批准执行"
-              >
-                <Eye size={13} /> 计划{planArmed ? '（待发送）' : ''}
-              </button>
-            )}
-            {onToggleBtw && (
-              <button
-                type="button"
-                className={'btw-toggle-chip' + (btwMode ? ' active' : '')}
-                onClick={onToggleBtw}
-                title="切换 /btw 只读旁路问答（不调工具、不写入主对话，主任务运行中也可随时问）"
-              >
-                /btw
-              </button>
-            )}
             <ContextMeter key={`${contextSessionId}/${contextTurn?.id ?? ''}`} sessionId={contextSessionId}
               turn={contextTurn} messages={contextMessages} live={contextReading}
               disabled={busy || compacting} onCompact={onCompact} onHandoff={onHandoff} />
@@ -514,30 +528,34 @@ export default function Composer({
               model={model} models={models} open={modelMenu} search={modelSearch} refreshing={modelsRefreshing}
               onToggle={onToggleModel} onClose={onCloseModel} onSearch={onModelSearch} onSelect={onSelectModel}
             />
-            {busy ? (
-              <>
-                {canSend && (
-                  <button
-                    className={'send-btn' + (isBtwSend ? '' : ' enqueue')}
-                    onClick={() => onSend(input)}
-                    title={isBtwSend ? '立即发起 /btw 只读提问 (Enter)' : '加入待发送队列 (Enter)'}
-                  >
-                    <ArrowUp size={15} />
+            <div className="composer-submit">
+              {busy ? (
+                <>
+                  {canSend && (
+                    <button
+                      type="button"
+                      className={'send-btn' + (isBtwSend ? '' : ' enqueue')}
+                      onClick={() => onSend(input)}
+                      title={isBtwSend ? '立即发起 /btw 只读提问 (Enter)' : '加入待发送队列 (Enter)'}
+                    >
+                      <ArrowUp size={15} />
+                    </button>
+                  )}
+                  <button type="button" className="send-btn stop" onClick={onStop} title="停止">
+                    <Square size={13} fill="currentColor" />
                   </button>
-                )}
-                <button className="send-btn stop" onClick={onStop} title="停止">
-                  <Square size={13} fill="currentColor" />
+                </>
+              ) : (
+                <button type="button" className="send-btn" onClick={() => onSend(input)} disabled={!canSend} title={readingFiles ? '正在读取附件…' : '发送'}>
+                  <ArrowUp size={16} />
                 </button>
-              </>
-            ) : (
-              <button className="send-btn" onClick={() => onSend(input)} disabled={!canSend} title={readingFiles ? '正在读取附件…' : '发送'}>
-                <ArrowUp size={16} />
-              </button>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </div>
       <div className="footnote">内容由 AI 生成，重要信息请核对 Sources 链接</div>
+      </div>
     </div>
   );
 }

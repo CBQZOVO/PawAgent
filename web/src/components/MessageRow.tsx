@@ -5,7 +5,7 @@ import { messageText, splitAttachmentPlaceholders, type ContentBlock, type Permi
 import { extractSources } from '../lib/search-results';
 import { extractSkillRefs } from '../lib/skill-refs';
 import { interleavePermissionAsks } from '../lib/session-sync';
-import { attachmentKey } from '../lib/attachments';
+import { attachmentKey, chipLabel } from '../lib/attachments';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
 import MessageEditor from './composer/MessageEditor';
@@ -184,7 +184,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
                 style={onPreviewAttachment ? { cursor: 'pointer' } : undefined}
                 title={a.kind === 'image' ? undefined : a.name}>
                 {a.kind === 'image' ? <span className="attach-img-icon">▣</span> : a.mime === 'inode/directory' ? <Folder size={12} /> : <FileBadge name={a.name} size={12} />}
-                <span className="bubble-chip-name">{a.name}</span>
+                <span className="bubble-chip-name">{chipLabel(a.name)}</span>
               </span>;
             })}
           </AttachmentHoverArea>
