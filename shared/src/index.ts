@@ -561,50 +561,38 @@ export function assistantFinalText(m: Pick<ViewMessage, 'content'>): string {
 }
 
 /**
- * 历史 args 里残留的省略标记。
- * 历史库（sessions.messages）存的是模型吐出的原文，旧版压缩产出的 `前缀… [已省略 N 字]` 一旦被模型照抄进
- * 新调用，就会连同标记一起落库；这些参数通常已短于压缩阈值，不会再被压缩逻辑覆盖，必须显式清洗。
- */
-const LEAKED_OMISSION_RE = /…\s*(?:\[已省略\s*\d+\s*字\]|\(\+\d+\s*items\))/g;
-
-/**
- * 超长历史参数整段替换成占位符，**绝不保留任何前缀**。
+ * 历史库（sessions.messages）里残留的省略占位符：
+ * 2026-12-07 会话 bpdp8t1r 实锤：在 assistant.tool_calls[].arguments 里把超长 code/cmd 替换成
+ * `<omitted N chars>` 或 `前缀… [已省略 N 字]` 并配对成功的 tool 结果后，模型会通过 in-context learning
+ * 学会直接传 `{"code":"<omitted 1725 chars>"}` / `{"cmd":"<omitted 626 chars>"}` 偷懒调工具！
  *
- * 2026-12-07 会话 bpdp8t1r 实锤：旧实现是 `${v.slice(0,120)}… [已省略 N 字]`，这段「看起来像合法路径/代码」的
- * 字符串作为 assistant tool_calls 的 arguments 进入历史后，模型分不清它是系统省略标记还是可照抄的写法，
- * 于是新调用原样复制 → `cd .../tax-otf-person…` 报 No such file、run_python 报 unterminated string literal。
- * 而且是自我强化循环：某轮出现后每轮历史都带着它，模型越抄越顺手。
- * 语义锚点由 summary/title 等短字段承载，这里不需要留前缀。
+ * 根治策略：
+ * 1) 绝不在 assistant.tool_calls 中合成任何省略占位符；
+ * 2) 最近几轮里 <=3000 字符的常规脚本/命令完整保留真实参数，让模型看到合法可执行范例；
+ * 3) 真正超过阈值的超大调用（如大文件 write_file）或历史库里已落库的污染调用，直接不放进 tool_calls 回放，
+ *    只保留本轮最终文字结论，彻底斩断占位符模仿循环。
  */
-function omitArg(what: string, len: number): string {
-  return `<omitted ${len} ${what}>`;
+const LEAKED_OMISSION_RE = /<omitted(?:\s+\d+\s+(?:chars|items))?>|…\s*(?:\[已省略\s*\d+\s*字\]|\(\+\d+\s*items\))/;
+const HISTORY_ARG_STR_MAX = 3000;
+const HISTORY_ARG_JSON_MAX = 3600;
+
+function hasLeakedOmission(val: unknown): boolean {
+  if (typeof val === 'string') return LEAKED_OMISSION_RE.test(val);
+  if (Array.isArray(val)) return val.some((item) => hasLeakedOmission(item));
+  if (val && typeof val === 'object') return Object.values(val).some((item) => hasLeakedOmission(item));
+  return false;
 }
 
-function compactHistoryToolArgs(args?: Record<string, unknown>): string {
+function compactHistoryToolArgs(args?: Record<string, unknown>): string | null {
   if (!args || typeof args !== 'object') return '{}';
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(args)) {
-    if (typeof v === 'string') {
-      const cleaned = v.replace(LEAKED_OMISSION_RE, '<omitted>');
-      out[k] = cleaned.length > 240 ? omitArg('chars', cleaned.length) : cleaned;
-    } else if (Array.isArray(v)) {
-      const kept = (v.length > 12 ? v.slice(0, 10) : v)
-        .map((item) => (typeof item === 'string' ? item.replace(LEAKED_OMISSION_RE, '<omitted>') : item));
-      if (v.length > 12) kept.push(omitArg('items', v.length - 10));
-      out[k] = kept;
-    } else {
-      out[k] = v;
-    }
+  if (hasLeakedOmission(args)) return null;
+  for (const v of Object.values(args)) {
+    if (typeof v === 'string' && v.length > HISTORY_ARG_STR_MAX) return null;
+    if (Array.isArray(v) && v.length > 50) return null;
   }
   try {
-    const json = JSON.stringify(out);
-    if (json.length <= 600) return json;
-    // 超长时只保留关键定位字段，确保仍为合法 JSON
-    const slim: Record<string, unknown> = {};
-    for (const k of ['path', 'cmd', 'query', 'pattern', 'url', 'job_id', 'connection', 'method', 'description', 'subagent_name', 'background', 'daemon']) {
-      if (k in out) slim[k] = out[k];
-    }
-    return JSON.stringify(slim);
+    const json = JSON.stringify(args);
+    return json.length <= HISTORY_ARG_JSON_MAX ? json : null;
   } catch {
     return '{}';
   }
@@ -655,17 +643,24 @@ export function assistantHistoryMessages(
   const toolMessages: ChatMessage[] = [];
   for (let i = 0; i < keptTools.length; i++) {
     const t = keptTools[i];
+    const compactedArgs = compactHistoryToolArgs(t.args);
+    // 超大参数或含历史省略占位符的毒调用跳过回放，绝不向模型展示「传占位符也能调工具」的错误范例
+    if (compactedArgs === null) continue;
     const callId = `hist_${turnIdx}_${i}`;
     toolCalls.push({
       id: callId,
       name: t.name,
-      arguments: compactHistoryToolArgs(t.args),
+      arguments: compactedArgs,
     });
     toolMessages.push({
       role: 'tool',
       tool_call_id: callId,
       content: compactHistoryToolOutput(t),
     });
+  }
+
+  if (!toolCalls.length) {
+    return finalProse ? [{ role: 'assistant', content: finalProse }] : [];
   }
 
   const out: ChatMessage[] = [

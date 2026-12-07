@@ -152,6 +152,9 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
         }
         const timeout = Math.min(300000, Math.max(1000, Number(args.timeout_ms) || 30000));
         const cmdStr = String(args.cmd);
+        if (/<omitted(?:\s+\d+\s+(?:chars|items))?>|…\s*\[已省略\s*\d+\s*字\]/.test(cmdStr)) {
+          throw new Error('cmd 中包含历史压缩占位符（<omitted ...> / … [已省略]），不能原样复制执行，请写出完整的 shell 命令');
+        }
         return withShellCredentials(credCodes, 'shell', async ({ env: credEnv, secretsToRedact }) => {
           let stdout = '';
           let stderr = '';

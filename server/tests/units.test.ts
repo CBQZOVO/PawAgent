@@ -657,58 +657,40 @@ test('assistantFinalText & assistantHistoryMessages：剥离中间过程与伪�
   assert.equal(recent[3].content, '最终结论：全部通过。');
 });
 
-// 回归：历史压缩的省略标记被模型抄进新工具参数，命令带着 `…` 去执行
-// （2026-12-07 会话 bpdp8t1r 实锤：旧实现保留 120 字前缀再接 `… [已省略 N 字]`，
-//   模型把这串当成合法路径/代码原样复制进新的 run_command/run_python，
-//   `cd .../tax-otf-person…` 报 No such file，run_python 报 unterminated string literal。
-//   网关 debug.log 双向确认：请求里历史 arguments 带标记，响应里模型新吐的参数也带标记。）
-test('回归：历史压缩的省略标记被模型抄进新工具参数', () => {
-  // 真实故障里 cmd 是 314 字符，超过 240 的压缩阈值
+// 回归：绝不在 assistant.tool_calls 中合成省略占位符，避免模型学会传 `<omitted N chars>` 偷懒调工具
+// （2026-12-07 会话 bpdp8t1r 实锤：240 字阈值把最近 4 轮几乎所有 run_python/run_command 都改成了
+//   `{"code":"<omitted 1781 chars>"}` 配对成功结果，模型直接学会了传 `{"code":"<omitted 1725 chars>"}`！）
+test('回归：常规长脚本完整保留真实参数，超大调用跳过回放，绝不向模型合成省略占位符', () => {
   const longCmd = 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-personalincometax && ls -la patch-all/output && md5 patch-all/output/*.gs && echo "=== patchfiles ===" && ls -la /Users/bollo/Workspaces/02-midware/crmdev/tools/update/patchfiles/';
-  assert.ok(longCmd.length > 240, `测试数据必须超过压缩阈值，实际 ${longCmd.length}`);
+  const hugeContent = 'x'.repeat(4500);
   const msg = {
     content: [
       { type: 'tool-call' as const, id: 't1', name: 'run_command', args: { cmd: longCmd, summary: '看产物' }, ok: true, output: 'ok' },
+      { type: 'tool-call' as const, id: 't2', name: 'write_file', args: { path: '/tmp/big.txt', content: hugeContent }, ok: true, output: '已写入' },
       { type: 'text' as const, text: '查完了。' },
     ],
   };
   const hist = assistantHistoryMessages(msg, { includeToolCalls: true, turnIndex: 3 });
+  assert.equal(hist[0].tool_calls?.length, 1, '超大 write_file 应跳过回放，只保留常规长度的 run_command');
   const args = hist[0].tool_calls![0].arguments;
-
-  // 1) 仍是合法 JSON（模型不能因为解析失败而重试）
-  const parsed = JSON.parse(args);
-  // 2) 不留任何前缀：模型拿不到「看起来像合法路径」的半截字符串去照抄
-  assert.ok(!args.includes('tax-otf-person'), `不应保留路径前缀：${args}`);
-  assert.ok(!args.includes('…'), `不应出现省略符：${args}`);
-  assert.ok(!args.includes('已省略'), `不应出现旧版省略标记：${args}`);
-  // 3) 整段替换成不可能被当成字面量的占位符，且短字段（语义锚点）保留
-  assert.equal(parsed.cmd, `<omitted ${longCmd.length} chars>`);
-  assert.equal(parsed.summary, '看产物');
+  assert.ok(!args.includes('<omitted') && !args.includes('…') && !args.includes('已省略'), `绝不能出现占位符：${args}`);
+  assert.equal(JSON.parse(args).cmd, longCmd, '314 字常规命令应完整保留');
 });
 
-// 回归：历史库里已落库的污染参数（模型照抄产生的）必须被清洗，否则污染自我强化
-// （同一次会话：这些参数已短于压缩阈值，不会再被压缩逻辑覆盖，只能显式洗掉标记。）
-test('回归：历史库中已污染的省略标记被清洗', () => {
-  const polluted = 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-person… [已省略 230 字]';
+// 回归：历史库里已落库的污染调用（含 `<omitted N chars>` 或 `… [已省略]`）必须直接跳过回放，切断自我强化循环
+test('回归：历史库中已污染的省略占位符调用被彻底过滤不回放', () => {
   const msg = {
     content: [
-      { type: 'tool-call' as const, id: 't1', name: 'run_command', args: { cmd: polluted, summary: '看产物' }, ok: false, output: 'Tool error: No such file or directory' },
-      { type: 'tool-call' as const, id: 't2', name: 'run_python', args: { code: "Z='/tmp/a… [已省略 2893 字]'", items: ['a', '… (+5 items)'] }, ok: false, output: 'SyntaxError' },
+      { type: 'tool-call' as const, id: 't1', name: 'run_command', args: { cmd: 'cd /tmp/a… [已省略 230 字]' }, ok: false, output: 'No such file' },
+      { type: 'tool-call' as const, id: 't2', name: 'run_python', args: { code: '<omitted 1725 chars>' }, ok: false, output: 'SyntaxError' },
       { type: 'text' as const, text: '查完了。' },
     ],
   };
   const hist = assistantHistoryMessages(msg, { includeToolCalls: true, turnIndex: 4 });
-  const args = hist[0].tool_calls![0].arguments;
-  const parsed = JSON.parse(args);
-
-  assert.ok(!args.includes('…'), `污染标记应被清洗：${args}`);
-  assert.ok(!args.includes('已省略'), `污染标记应被清洗：${args}`);
-  // 标记换成中性占位符，但保留参数其余部分供模型判断
-  assert.equal(parsed.cmd, 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-person<omitted>');
-  // 数组里的污染项同样清洗
-  const args2 = hist[0].tool_calls![1].arguments;
-  assert.ok(!args2.includes('…'), `数组内污染标记应被清洗：${args2}`);
-  assert.deepEqual(JSON.parse(args2).items, ['a', '<omitted>']);
+  assert.equal(hist.length, 1, '全部为毒调用时应退化为仅保留最终回复文本');
+  assert.equal(hist[0].role, 'assistant');
+  assert.equal(hist[0].tool_calls, undefined);
+  assert.equal(hist[0].content, '查完了。');
 });
 
 await atest('web_fetch：htmlToText 剥标签/实体/脚本', async () => {
