@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import os from 'node:os';
-import { executeRunPython, findPythonBin } from '../src/tools/python.js';
+import { executeRunPython, findPythonBin, pythonErrorHint } from '../src/tools/python.js';
 import { runCli, shellPlugin } from '../src/plugins/shell.js';
 import { formatApprovalPrompt, sanitizeGlobalAllow } from '../src/agent/permission.js';
 
@@ -70,5 +70,24 @@ if (hasPython) {
 } else {
   console.log('↷ 跳过实机 Python 执行用例（本机未检测到 python3 / python）');
 }
+
+await test('回归：code 含历史压缩占位符时前置拦截，不报无意义 SyntaxError', async () => {
+  await assert.rejects(
+    () => executeRunPython({ code: '<omitted 977 chars>' }, { workspace: os.tmpdir(), runCli }),
+    /历史压缩占位符/,
+  );
+  await assert.rejects(
+    () => executeRunPython({ code: "p = '/tmp/a… [已省略 200 字]'" }, { workspace: os.tmpdir(), runCli }),
+    /历史压缩占位符/,
+  );
+});
+
+await test('回归：高频 Python 报错（JSONDecodeError / string indices / KeyError / 裸连库）附带精准修复提示', () => {
+  assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Extra data: line 2', 'json.loads(s)'), /NDJSON|raw_decode/);
+  assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Expecting value: line 1', 'json.loads(s)'), /为空|非 JSON/);
+  assert.match(pythonErrorHint("TypeError: string indices must be integers, not 'str'", 'x["a"]'), /双重 JSON/);
+  assert.match(pythonErrorHint("KeyError: 'ID'", 'd["ID"]'), /\.get\(\)/);
+  assert.match(pythonErrorHint('psycopg2.OperationalError: password authentication failed', 'psycopg2.connect()'), /sql_query/);
+});
 
 console.log(`\n${pass}/${total} 通过`);

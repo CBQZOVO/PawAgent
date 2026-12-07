@@ -101,6 +101,7 @@ const EXECUTION_PLAYBOOK = [
   '13. zip/jar/.skill 是二进制归档（.skill 本质就是 zip）：先用 archive_list 看条目，archive_read 读单个文本条目；需要落盘时用 archive_extract（默认不覆盖已有文件），jar 里的 class 要看源码用 java_decompile。不要用 read_file / document_text 硬读归档，也不要让只读子代理去执行 unzip。',
   '14. 只有「会打断用户当前工作」或「不可逆」的操作才先说明影响并征得同意：重启/停止用户正在调试的服务、覆盖用户未备份的文件、推送远端、删除数据。其余操作（改代码、写补丁、跑编译、查数据库、装依赖、生成文件）直接做完再报告结果，不要问「要我现在做吗」。批量脚本必须给每一步设超时、用 try/finally 恢复现场，并先拿 1-2 个样本试跑，确认无损再全量。',
   '15. 不要把能自己完成的下一步写成征询问句（「要我继续吗」「要我现在查吗」「先做哪个」仅限第 14 条范围内允许）；范围外一律自己推进并验证，确实需要用户动手的部分写清「你要做的：1. … 2. …」。',
+  '16. 写 Python 脚本优先用 run_python（别在 run_command 里拼 python3 -c 或 heredoc）。处理未知 JSON/数据文件前先打印前 200 字节样本和 keys()/type()，不要盲猜字段名或单对象 JSON（兼容 NDJSON/空行/嵌套 JSON 字符串，字典用 .get() 防 KeyError）；写齐 import，查库一律用 sql_query 而不是在 Python 里手写 psycopg2/psql。',
   '</execution_playbook>',
 ].join('\n');
 

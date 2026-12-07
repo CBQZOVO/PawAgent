@@ -26,7 +26,7 @@ export const RUN_PYTHON_SCHEMA: ToolSchema = {
       credentials: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional credential codes from list_credentials (env/tls/custom) to inject as environment variables; outputs are automatically redacted',
+        description: 'Optional credential codes from list_credentials (env/tls/custom/docker_registry) to inject as environment variables; outputs are automatically redacted',
       },
       timeout_ms: { type: 'number', description: 'Execution timeout in ms (default 30000, max 300000)' },
       summary: { type: 'string', description: '用简体中文简述要执行什么，25字以内' },
@@ -84,6 +84,30 @@ export async function findPythonBin(cwd: string): Promise<string> {
 
 let tempSeq = 0;
 
+/** 拦截历史压缩占位符被模型原样照抄进 code（避免白跑解释器并报无意义 SyntaxError） */
+const OMITTED_PLACEHOLDER_RE = /<omitted\s+\d+\s+(?:chars|items)>|…\s*\[已省略\s*\d+\s*字\]/;
+
+/** 根据高频 Python 报错追加 1 行精准修复指引，帮助模型一次改对而不是反复盲猜 */
+export function pythonErrorHint(errMsg: string, code: string): string {
+  if (/JSONDecodeError:\s*Extra data/.test(errMsg)) {
+    return '输入可能是 NDJSON（每行一个 JSON）或拼接 JSON，请先 print(repr(text[:200])) 确认格式，再按行解析或用 json.JSONDecoder().raw_decode 循环读取。';
+  }
+  if (/JSONDecodeError:\s*Expecting value/.test(errMsg)) {
+    return '输入为空或非 JSON（如子命令无输出/带前缀日志），请先检查退出码与 stderr 并 print(repr(raw[:200]))。';
+  }
+  if (/TypeError:\s*string indices must be integers/.test(errMsg)) {
+    return '对象实际是 str 而非 dict（常见于双重 JSON 编码或直接遍历了字符串），请先 print(type(obj), repr(obj)[:120])，需要时再 json.loads 一次。';
+  }
+  if (/(?:KeyError|IndexError):/.test(errMsg)) {
+    return '先打印实际 keys() / 样本结构，再按真实字段名或长度取值（字典优先用 .get() 防空）。';
+  }
+  if (/(?:psycopg2\.OperationalError|pymysql\.err|sqlite3\.OperationalError)/.test(errMsg)
+    || (/\b(psql|mysql|sqlite3)\b/.test(code) && /\bsubprocess\b/.test(code))) {
+    return '数据库查询请直接用 sql_query（原生支持 credential 与 docker_container），不要在 Python 里手写密码连接或 subprocess 调 psql/mysql。';
+  }
+  return '';
+}
+
 /** 把 traceback 里临时脚本路径替换成 <python>，避免暴露无意义的 tmp 路径 */
 function cleanTracebackPaths(text: string, tmpFile: string): string {
   if (!text || !text.includes(tmpFile)) return text;
@@ -103,6 +127,9 @@ export async function executeRunPython(
   // 裁掉模型常带的首尾纯空行，确保 traceback 行号与前端卡片展示行号一一对应
   const code = rawCode.replace(/\r\n/g, '\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
   if (!code.trim()) throw new Error('缺少 code 参数：请提供要执行的 Python 代码');
+  if (OMITTED_PLACEHOLDER_RE.test(code)) {
+    throw new Error('code 中包含历史压缩占位符（<omitted ...> / … [已省略]），不能原样复制执行，请重新写出完整的 Python 代码');
+  }
 
   const wsRoot = opts.workspace === undefined ? await getWorkspaceRoot() : opts.workspace;
   const baseCwd = wsRoot || os.homedir();
@@ -149,7 +176,9 @@ export async function executeRunPython(
         return secretsToRedact.length ? redactSecrets(rawOut, secretsToRedact) : rawOut;
       } catch (e) {
         const msg = cleanTracebackPaths((e as Error).message || String(e), tmpFile);
-        throw new Error(secretsToRedact.length ? redactSecrets(msg, secretsToRedact) : msg);
+        const hint = pythonErrorHint(msg, code);
+        const finalMsg = hint ? `${msg}\n[修复提示：${hint}]` : msg;
+        throw new Error(secretsToRedact.length ? redactSecrets(finalMsg, secretsToRedact) : finalMsg);
       }
     });
   } finally {
