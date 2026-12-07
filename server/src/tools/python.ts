@@ -43,6 +43,7 @@ export type PythonRunner = (
     signal?: AbortSignal;
     onProgress?: (progress: ToolProgress) => void;
     env?: NodeJS.ProcessEnv;
+    input?: string;
   },
 ) => Promise<{ stdout: string; stderr: string }>;
 
@@ -103,7 +104,7 @@ export function pythonErrorHint(errMsg: string, code: string): string {
   }
   if (/(?:psycopg2\.OperationalError|pymysql\.err|sqlite3\.OperationalError)/.test(errMsg)
     || (/\b(psql|mysql|sqlite3)\b/.test(code) && /\bsubprocess\b/.test(code))) {
-    return '数据库查询请直接用 sql_query（原生支持 credential 与 docker_container），不要在 Python 里手写密码连接或 subprocess 调 psql/mysql。';
+    return '数据库读写请直接用 sql_query（原生支持 credential、docker_container 与 sql_file 执行超长 CLOB/多行脚本），不要在 Python 里手写密码连接或 subprocess 调 psql/mysql。';
   }
   return '';
 }
@@ -170,7 +171,7 @@ export async function executeRunPython(
         });
         const cleanErr = cleanTracebackPaths(stderr, tmpFile);
         const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(code) && /\bsubprocess\b/.test(code)
-          ? '\n[提示：数据库查询请改用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格，且多条只读查询可并发执行）]'
+          ? '\n[提示：数据库读写请改用 sql_query（原生支持 credential、docker_container、sql_file 执行超长 SQL 与交互式结果表格）]'
           : '';
         const rawOut = stdout + (cleanErr ? '\n[stderr]\n' + cleanErr : '') + sqlHint;
         return secretsToRedact.length ? redactSecrets(rawOut, secretsToRedact) : rawOut;

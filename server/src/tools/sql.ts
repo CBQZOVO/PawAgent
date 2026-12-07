@@ -1,19 +1,22 @@
 // 专用 SQL 查询工具：sql_query。
 // 支持 PostgreSQL / MySQL / SQLite（本机 CLI 或 Docker 容器内 exec），
 // 内置 SELECT 自动 LIMIT 防呆与结构化表格输出（直接由前端 TableCard 渲染为可排序/搜索/导出的交互表格）。
+import { readFile } from 'node:fs/promises';
 import type { ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
 import { redactSecrets, resolveDatabaseCredential } from '../credentials.js';
+import { resolveToolPath } from '../workspace.js';
 import { normalizeCell, type PawTablePayload, type TableCell } from './render-table.js';
 import type { PythonRunner } from './python.js';
 
 export const SQL_QUERY_SCHEMA: ToolSchema = {
   name: 'sql_query',
-  description: 'Execute a SQL query against PostgreSQL, MySQL, or SQLite (local CLI or inside a Docker container) and return a structured interactive table result. Prefer this over run_command("psql ...") or run_python(subprocess psql) for database queries. Automatically appends LIMIT (default 100, max 500) to unbounded SELECT queries to protect context size.',
+  description: 'Execute a SQL query or script against PostgreSQL, MySQL, or SQLite (local CLI or inside a Docker container) and return a structured interactive table result. Prefer this over run_command("psql ...") or run_python(subprocess psql) for database queries and updates. Provide either inline `sql` or `sql_file` (recommended for large CLOB/multi-line `||` updates or multi-statement scripts; streamed via stdin with no command-line length limit). Automatically appends LIMIT (default 100, max 500) to unbounded SELECT queries to protect context size.',
   parameters: {
     type: 'object',
     properties: {
-      sql: { type: 'string', description: 'SQL statement to execute' },
+      sql: { type: 'string', description: 'Inline SQL statement to execute (provide either sql or sql_file)' },
+      sql_file: { type: 'string', description: 'Path to a local .sql file (absolute or relative to workspace) for large CLOB/multi-line SQL scripts; streamed via stdin' },
       credential: { type: 'string', description: 'Optional database credential code from list_credentials (injects engine/host/port/database/user/password securely without exposing password)' },
       engine: { type: 'string', enum: ['postgres', 'mysql', 'sqlite'], description: 'Database engine (default: postgres, or from credential)' },
       database: { type: 'string', description: 'Database name (or file path for sqlite)' },
@@ -27,7 +30,7 @@ export const SQL_QUERY_SCHEMA: ToolSchema = {
       timeout_ms: { type: 'number', description: 'Query timeout in ms (default 30000, max 120000)' },
       summary: { type: 'string', description: '用简体中文简述查询目的，25字以内' },
     },
-    required: ['sql'],
+    required: [],
   },
 };
 
@@ -67,13 +70,14 @@ export function isReadOnlySql(sql: string): boolean {
 
 /** 为缺少 LIMIT 的单条 SELECT / WITH 查询自动追加 LIMIT（多取 1 行以判定是否发生截断） */
 export function applySelectLimit(sql: string, limit: number): { sql: string; applied: boolean } {
-  const trimmed = sql.trim().replace(/;+\s*$/, '');
+  const original = sql.trim();
+  const trimmed = original.replace(/;+\s*$/, '');
   const stripped = stripLeadingComments(trimmed);
   const withoutStrings = stripped.replace(/'(?:''|[^'])*'/g, "''");
-  if (withoutStrings.includes(';')) return { sql: trimmed, applied: false };
-  if (!/^(SELECT|WITH)\b/i.test(withoutStrings)) return { sql: trimmed, applied: false };
+  if (withoutStrings.includes(';')) return { sql: original, applied: false };
+  if (!/^(SELECT|WITH)\b/i.test(withoutStrings)) return { sql: original, applied: false };
   if (/\b(LIMIT|FETCH\s+FIRST|FETCH\s+NEXT)\b/i.test(withoutStrings)) {
-    return { sql: trimmed, applied: false };
+    return { sql: original, applied: false };
   }
   return { sql: `${trimmed}\nLIMIT ${limit + 1}`, applied: true };
 }
@@ -174,8 +178,13 @@ export async function executeSqlQuery(
     runCli: PythonRunner;
   },
 ): Promise<string> {
-  const rawSql = typeof args.sql === 'string' ? args.sql.trim() : '';
-  if (!rawSql) throw new Error('缺少 sql 参数：请提供要执行的 SQL 语句');
+  const sqlFileArg = typeof args.sql_file === 'string' ? args.sql_file.trim() : '';
+  let rawSql = typeof args.sql === 'string' ? args.sql.trim() : '';
+  if (!rawSql && sqlFileArg) {
+    const resolvedFile = await resolveToolPath(sqlFileArg, opts.cwd);
+    rawSql = (await readFile(resolvedFile, 'utf-8')).trim();
+  }
+  if (!rawSql) throw new Error('缺少 sql 或 sql_file 参数：请提供要执行的 SQL 语句或 .sql 文件路径');
 
   const credCode = typeof args.credential === 'string' && args.credential.trim() ? args.credential.trim() : '';
   const cred = credCode ? resolveDatabaseCredential(credCode) : null;
@@ -195,12 +204,21 @@ export async function executeSqlQuery(
   const timeout = Math.min(120_000, Math.max(1000, Number(args.timeout_ms) || 30_000));
 
   const { sql: execSql, applied: autoLimited } = applySelectLimit(rawSql, limit);
+  // 来自 sql_file 或超长 SQL（如多行 CLOB || 拼接）统一走 stdin，彻底避开命令行 ARG_MAX 限制
+  const useStdin = !!sqlFileArg || execSql.length > 4000;
+  const stdinBody = useStdin && !/;\s*$/.test(execSql) ? `${execSql};` : execSql;
+  const stdinPayload = useStdin ? `${stdinBody}\n` : undefined;
+  const displaySql = sqlFileArg && rawSql.length > 4000
+    ? `-- sql_file: ${sqlFileArg} (${rawSql.length} chars)`
+    : rawSql;
   const env: NodeJS.ProcessEnv = {};
   let argv: string[];
 
   if (engine === 'sqlite') {
     if (!database) throw new Error('sqlite 模式需要传入 database（数据库文件路径）');
-    argv = ['sqlite3', '-csv', '-header', database, execSql];
+    argv = useStdin
+      ? ['sqlite3', '-csv', '-header', database]
+      : ['sqlite3', '-csv', '-header', database, execSql];
   } else if (engine === 'postgres') {
     // 不用 --csv（仅 PG 12+ 支持，PG 11 会报 unrecognized option '--csv'），改用全版本兼容的 -A -F \x1f -R \x1e
     const psqlArgs = [
@@ -214,10 +232,10 @@ export async function executeSqlQuery(
     if (database) psqlArgs.push('-d', database);
     if (host) psqlArgs.push('-h', host);
     if (port) psqlArgs.push('-p', port);
-    psqlArgs.push('-c', execSql);
+    psqlArgs.push(...(useStdin ? ['-f', '-'] : ['-c', execSql]));
 
     if (container) {
-      argv = ['docker', 'exec', ...(password ? ['-e', `PGPASSWORD=${password}`] : []), container, ...psqlArgs];
+      argv = ['docker', 'exec', ...(useStdin ? ['-i'] : []), ...(password ? ['-e', `PGPASSWORD=${password}`] : []), container, ...psqlArgs];
     } else {
       if (password) env.PGPASSWORD = password;
       argv = psqlArgs;
@@ -228,10 +246,10 @@ export async function executeSqlQuery(
     if (host) mysqlArgs.push('-h', host);
     if (port) mysqlArgs.push('-P', port);
     if (database) mysqlArgs.push('-D', database);
-    mysqlArgs.push('-e', execSql);
+    if (!useStdin) mysqlArgs.push('-e', execSql);
 
     if (container) {
-      argv = ['docker', 'exec', ...(password ? ['-e', `MYSQL_PWD=${password}`] : []), container, ...mysqlArgs];
+      argv = ['docker', 'exec', ...(useStdin ? ['-i'] : []), ...(password ? ['-e', `MYSQL_PWD=${password}`] : []), container, ...mysqlArgs];
     } else {
       if (password) env.MYSQL_PWD = password;
       argv = mysqlArgs;
@@ -248,6 +266,7 @@ export async function executeSqlQuery(
       signal: opts.signal,
       onProgress: opts.onProgress,
       env: Object.keys(env).length ? env : undefined,
+      input: stdinPayload,
     });
     stdout = secretsToRedact.length ? redactSecrets(res.stdout, secretsToRedact) : res.stdout;
     stderr = secretsToRedact.length ? redactSecrets(res.stderr, secretsToRedact) : res.stderr;
@@ -271,7 +290,7 @@ export async function executeSqlQuery(
       columns: [],
       rows: [],
       rowCount: 0,
-      sql: rawSql,
+      sql: displaySql,
       engine,
       database: database || undefined,
       durationMs,
@@ -308,7 +327,7 @@ export async function executeSqlQuery(
     rows,
     rowCount: rows.length,
     ...(truncated ? { truncated: true } : {}),
-    sql: rawSql,
+    sql: displaySql,
     engine,
     database: database || undefined,
     durationMs,

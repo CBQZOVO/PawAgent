@@ -372,12 +372,13 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
   }
   if (name === 'sql_query') {
     const sql = String(args.sql || '').trim();
-    const readOnly = isReadOnlySql(sql);
+    const sqlFile = typeof args.sql_file === 'string' ? args.sql_file.trim() : '';
+    const readOnly = !sqlFile && isReadOnlySql(sql);
     const db = typeof args.database === 'string' && args.database.trim() ? `（${args.database.trim()}）` : '';
     const preview = sql.length > 500 ? sql.slice(0, 500) + '\n…' : sql;
     return {
       title: `${readOnly ? '执行 SQL 查询' : '执行 SQL 变更'}${db}${credTag}`,
-      detail: preview || '(空 SQL)',
+      detail: preview || (sqlFile ? `SQL 文件：${sqlFile}` : '(空 SQL)'),
     };
   }
   if (name === 'browser_act') {

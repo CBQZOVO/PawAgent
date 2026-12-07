@@ -16,17 +16,23 @@ type RunOptions = {
   signal?: AbortSignal;
   onProgress?: (progress: ToolProgress) => void;
   env?: NodeJS.ProcessEnv;
+  input?: string;
 };
 
 /** 跑前台命令：独立进程组 + 整组杀，避免停止后孙进程残留成孤儿 */
 function runProcess(file: string, args: string[] | null, opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    const hasInput = opts.input !== undefined;
     const child = spawn(file, args ?? [], {
       shell: args === null, cwd: opts.cwd, env: opts.env ? { ...buildShellEnv(), ...opts.env } : buildShellEnv(),
       detached: process.platform !== 'win32',
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
+    if (hasInput && child.stdin) {
+      child.stdin.on('error', () => { /* 子进程提前退出时的 EPIPE 忽略，由 close 退出码报错 */ });
+      child.stdin.end(opts.input, 'utf-8');
+    }
     let out = '';
     let err = '';
     let settled = false;
@@ -176,7 +182,7 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
             ? '\n[提示：常驻服务请优先用 run_command(daemon=true) 启动，便于通过 list_jobs / kill_job 管理且不会被轮次超时误杀]'
             : '';
           const sqlHint = /\b(psql|mysql|sqlite3)\b/.test(cmdStr)
-            ? '\n[提示：数据库查询请优先用 sql_query（原生支持 docker_container、自动 LIMIT 与交互式结果表格）]'
+            ? '\n[提示：数据库读写请优先用 sql_query（原生支持 credential、docker_container、sql_file 执行超长 SQL 与交互式结果表格）]'
             : '';
           const logHint = /\b(tail|head)\b[^\n]*\.(log|out)\b/i.test(cmdStr)
             ? '\n[提示：查看服务日志请优先用 read_log（支持尾部高效读取、级别/正则/时间过滤与多行异常堆栈聚合）]'

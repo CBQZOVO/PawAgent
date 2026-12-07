@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { executeRenderTable } from '../src/tools/render-table.js';
 import { applySelectLimit, executeSqlQuery, isReadOnlySql, parseCsv, parsePsqlDelimited } from '../src/tools/sql.js';
 import { spillLargeOutput } from '../src/tools/output-guard.js';
@@ -107,6 +109,35 @@ await test('spillLargeOutput 对小输出原样透传，超大输出落盘保留
   const full = await readFile(pathMatch[1], 'utf-8');
   assert.equal(full, big);
   await unlink(pathMatch[1]).catch(() => {});
+});
+
+await test('主路径：sql_query 支持 sql_file 执行超大 CLOB/多行 SQL（经 docker exec -i + stdin 无损传入）', async () => {
+  const tmpSql = path.join(os.tmpdir(), `paw-sql-file-${Date.now()}.sql`);
+  const bigClob = `UPDATE demo SET controlconfig = '${'A'.repeat(3000)}' || '${'B'.repeat(3000)}' WHERE id = 1;`;
+  await writeFile(tmpSql, bigClob, 'utf-8');
+  try {
+    let capturedArgv: string[] = [];
+    let capturedInput: string | undefined;
+    const res = await executeSqlQuery(
+      { sql_file: tmpSql, database: 'crmdev', docker_container: 'postgres_tests' },
+      {
+        cwd: os.tmpdir(),
+        runCli: async (argv, opts) => {
+          capturedArgv = argv;
+          capturedInput = opts.input;
+          return { stdout: '', stderr: 'UPDATE 1' };
+        },
+      },
+    );
+    assert.ok(capturedArgv.includes('-i'), '容器内走 stdin 必须携带 docker exec -i');
+    assert.ok(capturedArgv.includes('-f') && capturedArgv.includes('-'), 'psql 走 stdin 必须使用 -f -');
+    assert.ok(!capturedArgv.includes('-c'), '走 stdin 时不得把大 SQL 塞进 -c 命令行参数');
+    assert.equal(capturedInput?.trim(), bigClob, '完整大 SQL 必须经 stdin 无损传入');
+    const payload = JSON.parse(res);
+    assert.match(payload.sql, /-- sql_file:/, '超大 sql_file 返回卡片应摘要显示路径，避免撑爆上下文');
+  } finally {
+    await unlink(tmpSql).catch(() => {});
+  }
 });
 
 console.log(`\n${pass}/${total} 通过`);
