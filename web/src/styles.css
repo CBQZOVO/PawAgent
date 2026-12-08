@@ -1010,9 +1010,10 @@ button { font-family: inherit; cursor: pointer; }
   margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-placeholder);
 }
 .sa-timeline-scroll {
-  max-height: 260px; overflow: auto; padding: 8px 12px 10px 14px;
+  max-height: 260px; overflow-y: auto; overflow-x: hidden; padding: 8px 12px 10px 14px;
   display: flex; flex-direction: column; gap: 6px;
   border-top: 1px solid var(--line-light); background: #fff;
+  scrollbar-width: thin; scrollbar-color: var(--line) transparent;
 }
 .sa-tool-desc {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2439,19 +2440,27 @@ button { font-family: inherit; cursor: pointer; }
 .subagent-card .tool-name { color: var(--brand); background: var(--brand-soft); }
 .subagent-meta { font-size: 11px; color: var(--text-secondary); margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .subagent-body { padding: 0; display: flex; flex-direction: column; gap: 0; }
-.subagent-step { display: flex; align-items: baseline; gap: 7px; font-size: 12px; color: var(--text-regular); padding: 1px 0; }
-.subagent-step code { font-family: var(--font-mono); font-size: 11px; color: var(--brand); background: var(--brand-soft); border-radius: 4px; padding: 1px 6px; flex: 0 0 auto; }
-.subagent-step span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+/* 步骤行：只有工具行做「dot + 芯片 + 描述」的单行 flex；text/reasoning/error 走正常块级排版。
+   坑：曾经 .subagent-step 整体 flex，文本步骤里 InlineFormattedText 渲染出的每个 code 芯片
+   都是 flex:0 0 auto 的独立项，中文文本被挤到 min-content 宽度，渲染成一字一列的竖排 */
+.subagent-step { font-size: 12px; color: var(--text-regular); padding: 1px 0; }
+.subagent-step.tool { display: flex; align-items: baseline; gap: 7px; }
+.subagent-step.tool > code {
+  font-family: var(--font-mono); font-size: 11px; color: var(--brand);
+  background: var(--brand-soft); border-radius: 4px; padding: 1px 6px;
+  flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.subagent-step.tool > .sa-tool-desc { flex: 1; min-width: 0; color: var(--text-secondary); }
 .subagent-step-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-placeholder); flex: 0 0 auto; align-self: center; }
 .subagent-step-dot.ok { background: var(--success); }
 .subagent-step-dot.fail { background: var(--danger); }
-.subagent-step.error { color: var(--danger); }
+.subagent-step.error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 思考过程：整段保留换行（推演常有多段），弱化颜色与工具步骤区分开 */
-.subagent-step.reasoning { align-items: flex-start; color: var(--text-secondary); font-size: 11.5px; line-height: 1.55; }
-.subagent-step.reasoning span { white-space: pre-wrap; overflow: visible; text-overflow: clip; color: inherit; }
+.subagent-step.reasoning { display: flex; align-items: flex-start; gap: 7px; color: var(--text-secondary); font-size: 11.5px; line-height: 1.55; }
+.subagent-step.reasoning > span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: inherit; }
 .subagent-reasoning-icon { flex: 0 0 auto; margin-top: 3px; color: var(--text-placeholder); }
-.subagent-step.text { color: var(--text-regular); }
-.subagent-step.text span, .subagent-step.text { white-space: pre-wrap; }
+/* 纯文本步骤：块级排版，芯片随文本自然换行；长 token（base64 等）允许断行避免横向溢出 */
+.subagent-step.text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .subagent-running { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--brand); padding: 3px 0; }
 /* 结论是模型生成的 Markdown，单独做成浅色软面板，不再像一坨纯文本工具日志 */
 .subagent-summary-label { font-size: 10.5px; font-weight: 650; letter-spacing: .04em; color: var(--text-placeholder); margin-top: 4px; }
