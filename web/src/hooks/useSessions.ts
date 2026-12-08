@@ -168,18 +168,22 @@ export function useSessions() {
 
   /** 新建会话并登记为「本次创建」：内容在内存里是完整的，允许推送。返回会话 id */
   const createSession = useCallback((init: {
+    /** 并行会话会预先创建 worktree（分支名依赖会话 id），此时显式传入预分配的 id */
+    id?: string;
     title: string;
     source?: 'task';
     taskId?: string;
     workspace?: string;
+    worktreeBranch?: string;
     handoffFrom?: Session['handoffFrom'];
     /** 初始工具权限（全局许可只在新会话创建时带入） */
     permission?: SessionPermission;
   }): string => {
-    const sid = Math.random().toString(36).slice(2, 10);
+    const sid = init.id || Math.random().toString(36).slice(2, 10);
     const s: Session = {
       id: sid, title: init.title, messages: [], updatedAt: Date.now(),
       source: init.source, taskId: init.taskId, workspace: init.workspace,
+      worktreeBranch: init.worktreeBranch,
       handoffFrom: init.handoffFrom,
       ...(init.permission ? { permission: init.permission } : {}),
     };
@@ -190,8 +194,9 @@ export function useSessions() {
     return sid;
   }, []);
 
-  const deleteSession = useCallback((id: string) => {
-    void delSession(id).catch(() => {});
+  /** 删除会话；worktree 检出有未提交改动被保留时，响应里带 worktreeKept 供调用方提示 */
+  const deleteSession = useCallback((id: string): Promise<{ worktreeKept?: string } | undefined> => {
+    const p = delSession(id).catch(() => undefined);
     dirtyRef.current.delete(id);
     snapshotRef.current.delete(id);
     pushableRef.current.delete(id);
@@ -204,6 +209,7 @@ export function useSessions() {
       try { sessionStorage.removeItem(ACTIVE_KEY); } catch { /* ignore */ }
       return '';
     });
+    return p;
   }, []);
 
   /** 把一批流式事件应用到指定会话的某条 assistant 消息（帧级合并降低高频 token 渲染压力）。

@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx tests/run-units.ts && tsx tests/algorithms.test.ts && tsx tests/skills.test.ts && tsx tests/mcp.test.ts && tsx tests/archive.test.ts && tsx tests/image-fallback.test.ts && tsx tests/fs-api.test.ts && tsx tests/context.test.ts && tsx tests/context-flow.test.ts && tsx tests/static-html-server.test.ts && tsx tests/plugins-loader.test.ts && tsx tests/office-preview.test.ts && tsx tests/call-api.test.ts && tsx tests/python-tool.test.ts && tsx tests/table-sql-guard.test.ts && tsx tests/log-tool.test.ts && tsx tests/browser-control.test.ts && tsx tests/credentials.test.ts"
+    "test": "tsx tests/run-units.ts && tsx tests/algorithms.test.ts && tsx tests/skills.test.ts && tsx tests/mcp.test.ts && tsx tests/archive.test.ts && tsx tests/image-fallback.test.ts && tsx tests/fs-api.test.ts && tsx tests/context.test.ts && tsx tests/context-flow.test.ts && tsx tests/static-html-server.test.ts && tsx tests/plugins-loader.test.ts && tsx tests/office-preview.test.ts && tsx tests/call-api.test.ts && tsx tests/python-tool.test.ts && tsx tests/table-sql-guard.test.ts && tsx tests/log-tool.test.ts && tsx tests/browser-control.test.ts && tsx tests/credentials.test.ts && tsx tests/worktree.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",

@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDrag
 import { createPortal } from 'react-dom';
 import {
   ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, ChevronDown, Clock, Compass,
-  Download, Eye, FileText, Folder, Globe, GripVertical, LayoutGrid, Link2, MessageSquare,
+  Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, LayoutGrid, Link2, List, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
   Search, Shield, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
@@ -14,6 +14,7 @@ import WorkspacePicker from './WorkspacePicker';
 import Tips from './Tips';
 import type { ToolsTab } from './ToolsPage';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
+import { groupTasksByWorkspace, summarizeTaskCounts, type SessionTaskStatus } from '../lib/task-board';
 
 /** 侧栏宽度：Agent 默认 260px；IDE 模式固定 360px 起步，可拖到 440px */
 const SIDE_DEFAULT_WIDTH = 260;
@@ -22,6 +23,25 @@ const SIDE_MAX_WIDTH = 560;
 export const SIDE_IDE_WIDTH = 360;
 const SIDE_IDE_MAX_WIDTH = 440;
 const NAV_ORDER_KEY = 'paw-sidebar-nav-order';
+const SIDE_VIEW_KEY = 'paw-sidebar-view';
+
+const TASK_STATUS_LABEL: Record<SessionTaskStatus, string> = {
+  waiting: '等待输入',
+  running: '运行中',
+  error: '出错',
+  done: '已完成',
+};
+
+function formatRelTime(ts: number): string {
+  const diff = Math.max(0, Date.now() - ts);
+  const min = Math.floor(diff / 60_000);
+  if (min < 1) return '刚刚';
+  if (min < 60) return `${min}分钟前`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}小时前`;
+  const day = Math.floor(hr / 24);
+  return `${day}天前`;
+}
 
 function loadSavedNavOrder(): string[] {
   try {
@@ -79,13 +99,16 @@ const RECENT_PREVIEW_COUNT = 5;
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
   onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
+  onNewWorktreeSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
-  collapsed, onToggleCollapse, ideMode, runningIds, unreadFinished, toolsTab,
+  collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
   pluginPages = [], activePluginPageKey = null, onOpenPluginPage,
 }: {
   sessions: Session[];
   activeId: string;
   runningIds: Set<string>;
+  /** 正在运行且挂着未决权限审批卡的会话 id 集合 */
+  waitingPermIds?: Set<string>;
   unreadFinished?: Map<string, SessionFinishStatus>;
   provider: SearchProvider;
   hasKey: boolean;
@@ -93,6 +116,8 @@ function Sidebar({
   providerMenu: boolean;
   onNew: () => void;
   onNewInWorkspace: (root: string) => void;
+  /** 在该工作区新建并行会话（worktree 隔离，独立检出+分支） */
+  onNewWorktreeSession?: (root: string) => void;
   onSelect: (id: string, messageId?: string) => void;
   onDelete: (id: string) => void;
   onHandoffSession?: (id: string) => void;
@@ -130,6 +155,14 @@ function Sidebar({
   const [sessionDragOver, setSessionDragOver] = useState<string | null>(null);
   const [wsOpen, setWsOpen] = useState<Record<string, boolean>>({});
   const [recentExpanded, setRecentExpanded] = useState(false);
+  const [sideView, setSideView] = useState<'list' | 'tasks'>(() => (
+    localStorage.getItem(SIDE_VIEW_KEY) === 'tasks' ? 'tasks' : 'list'
+  ));
+  const [taskFilter, setTaskFilter] = useState<SessionTaskStatus | 'all'>('all');
+  const changeSideView = (v: 'list' | 'tasks') => {
+    setSideView(v);
+    try { localStorage.setItem(SIDE_VIEW_KEY, v); } catch { /* ignore */ }
+  };
   const [wsInfo, setWsInfo] = useState<WorkspaceInfo | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchResult[]>([]);
@@ -343,6 +376,19 @@ function Sidebar({
     else recentSessions.push(s);
   }
   const workspaceRoots = [...new Set([...(wsInfo?.workspaces || []), ...Object.keys(byWorkspace)])];
+  const taskInput = useMemo(
+    () => ({ runningIds, waitingPermIds, unreadFinished }),
+    [runningIds, waitingPermIds, unreadFinished],
+  );
+  const taskCounts = useMemo(
+    () => summarizeTaskCounts(chatSessions, taskInput),
+    [chatSessions, taskInput],
+  );
+  const taskGroups = useMemo(
+    () => (sideView === 'tasks' ? groupTasksByWorkspace(chatSessions, workspaceRoots, taskInput, taskFilter) : []),
+    [sideView, chatSessions, workspaceRoots, taskInput, taskFilter],
+  );
+  const activeTaskCount = taskCounts.waiting + taskCounts.running;
   const switchWorkspace = (ws: string) => {
     const willOpen = !wsOpen[ws];
     setWsOpen((p) => ({ ...p, [ws]: willOpen }));
@@ -397,6 +443,7 @@ function Sidebar({
   };
   const renderSession = (s: Session, nested = false) => {
     const busy = runningIds.has(s.id);
+    const waitingPerm = !!waitingPermIds?.has(s.id);
     const unread = !busy ? unreadFinished?.get(s.id) : undefined;
     const mode: SessionPermission['mode'] = s.permission?.mode ?? 'default';
     const key = `session:${s.id}`;
@@ -404,17 +451,24 @@ function Sidebar({
       <div
         key={s.id}
         {...sessionDragProps(s.id)}
-        className={'session-item' + (nested ? ' nested' : '') + (s.id === activeId ? ' active' : '') + (unread ? ' unread' : '') + (sessionDragId === s.id ? ' dragging' : '')}
+        className={'session-item' + (nested ? ' nested' : '') + (s.id === activeId ? ' active' : '') + (unread || waitingPerm ? ' unread' : '') + (sessionDragId === s.id ? ' dragging' : '')}
         onClick={() => onSelect(s.id)}
       >
         {!nested && <MessageSquare size={14} className="session-icon" />}
         <span className="session-title">{s.title}</span>
+        {s.worktreeBranch && (
+          <span className="session-strict-badge" title={`并行会话：worktree 隔离检出（分支 ${s.worktreeBranch}）`}>
+            <GitBranch size={11} />
+          </span>
+        )}
         {mode !== 'default' && (
           <span className="session-strict-badge" title={mode === 'plan' ? '只读计划模式：禁止修改操作' : '严格确认模式：工具调用逐次确认'}>
             {mode === 'plan' ? <Eye size={11} /> : <Shield size={11} />}
           </span>
         )}
-        {busy ? (
+        {waitingPerm ? (
+          <span className="session-done-dot ask" title="等待权限审批，点击查看" aria-label="等待权限审批" />
+        ) : busy ? (
           <span className="session-spin" title="正在生成" aria-label="正在生成" />
         ) : (
           <>
@@ -590,12 +644,129 @@ function Sidebar({
           </div>
         ) : (
           <>
+        <div className="side-view-switch" role="tablist" aria-label="侧栏视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sideView === 'list'}
+            className={'side-view-btn' + (sideView === 'list' ? ' active' : '')}
+            onClick={() => changeSideView('list')}
+          >
+            <List size={13} /> 列表
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sideView === 'tasks'}
+            className={'side-view-btn' + (sideView === 'tasks' ? ' active' : '')}
+            onClick={() => changeSideView('tasks')}
+          >
+            <ListTodo size={13} /> 任务
+            {activeTaskCount > 0 && (
+              <span className={'side-view-badge' + (taskCounts.waiting > 0 ? ' waiting' : '')}>
+                {activeTaskCount}
+              </span>
+            )}
+          </button>
+        </div>
+        {sideView === 'tasks' ? (
+          <div className="task-board">
+            <div className="task-board-filters" role="group" aria-label="任务状态筛选">
+              {([
+                ['all', '全部', taskCounts.total],
+                ['running', '运行中', taskCounts.running],
+                ['waiting', '待输入', taskCounts.waiting],
+                ['done', '已完成', taskCounts.done],
+                ['error', '出错', taskCounts.error],
+              ] as Array<[SessionTaskStatus | 'all', string, number]>).map(([k, label, count]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={'task-filter-pill' + (taskFilter === k ? ' active' : '') + (k !== 'all' ? ` st-${k}` : '')}
+                  onClick={() => setTaskFilter(k)}
+                >
+                  <span>{label}</span>
+                  <span className="task-filter-count">{count}</span>
+                </button>
+              ))}
+            </div>
+            {taskGroups.length === 0 ? (
+              <div className="side-empty">
+                {taskFilter === 'all' ? '还没有任务会话' : `当前没有「${TASK_STATUS_LABEL[taskFilter]}」的任务`}
+              </div>
+            ) : (
+              <div className="task-board-groups">
+                {taskGroups.map((group) => (
+                  <div key={group.key} className="task-ws-group">
+                    <div className="task-ws-head">
+                      <div className="task-ws-title" title={group.workspaceRoot || group.label}>
+                        <Folder size={13} />
+                        <span className="ws-folder-name">{group.label}</span>
+                        <span className="task-ws-summary">
+                          {group.counts.waiting > 0 && <span className="task-mini-pill st-waiting">{group.counts.waiting}待</span>}
+                          {group.counts.running > 0 && <span className="task-mini-pill st-running">{group.counts.running}跑</span>}
+                          {group.counts.error > 0 && <span className="task-mini-pill st-error">{group.counts.error}错</span>}
+                        </span>
+                      </div>
+                      {group.workspaceRoot && (
+                        <div className="task-ws-actions">
+                          <Tips label="在此工作区新建会话">
+                            <button className="row-icon-btn" aria-label="在此工作区新建会话" onClick={() => onNewInWorkspace(group.workspaceRoot!)}>
+                              <MessageSquarePlus size={15} strokeWidth={2} />
+                            </button>
+                          </Tips>
+                          {onNewWorktreeSession && (
+                            <Tips label="新建并行会话（worktree 隔离：独立检出+分支）">
+                              <button className="row-icon-btn" aria-label="新建并行会话" onClick={() => onNewWorktreeSession(group.workspaceRoot!)}>
+                                <GitBranch size={15} strokeWidth={2} />
+                              </button>
+                            </Tips>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="task-ws-list">
+                      {group.sessions.map(({ session: s, status }) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={'task-row' + (s.id === activeId ? ' active' : '') + ` st-${status}`}
+                          onClick={() => onSelect(s.id)}
+                        >
+                          <span className="task-row-indicator" aria-label={TASK_STATUS_LABEL[status]}>
+                            {status === 'running'
+                              ? <span className="session-spin" />
+                              : <span className={`task-status-dot st-${status}`} />}
+                          </span>
+                          <div className="task-row-body">
+                            <div className="task-row-title">{s.title}</div>
+                            <div className="task-row-meta">
+                              <span className={`task-status-tag st-${status}`}>{TASK_STATUS_LABEL[status]}</span>
+                              {s.worktreeBranch && (
+                                <span className="task-branch-tag" title={`worktree 隔离分支：${s.worktreeBranch}`}>
+                                  <GitBranch size={10} /> {s.worktreeBranch}
+                                </span>
+                              )}
+                              <span className="task-time">{formatRelTime(s.updatedAt)}</span>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
         <div className="side-label ws-label-row">
           <span>工作区</span>
           <WorkspacePicker variant="plus" />
         </div>
         {workspaceRoots.map((ws) => {
           const list = byWorkspace[ws] || [];
+          const wtBranch = list.find((s) => s.worktreeBranch)?.worktreeBranch;
           const current = wsInfo?.root === ws;
           const wsUnread = !wsOpen[ws] ? pickGroupUnread(list, unreadFinished) : undefined;
           const key = `ws:${ws}`;
@@ -608,7 +779,10 @@ function Sidebar({
                   title={current ? `${ws}（当前工作区）\n把会话拖到这里可移入该工作区` : `${ws}\n点击切换工作区；把会话拖到这里可移入`}
                 >
                   <ChevronDown size={13} className={wsOpen[ws] ? '' : 'collapsed'} />
-                  <Folder size={13} /> <span className="ws-folder-name">{wsShort(ws)}</span>
+                  {/* 并行会话的 worktree 检出路径对用户没意义，直接显示它的隔离分支名 */}
+                  {wtBranch
+                    ? (<><GitBranch size={13} /> <span className="ws-folder-name">{wtBranch}</span></>)
+                    : (<><Folder size={13} /> <span className="ws-folder-name">{wsShort(ws)}</span></>)}
                   {wsUnread && (
                     <span
                       className={`session-done-dot ${wsUnread}`}
@@ -622,6 +796,13 @@ function Sidebar({
                       <MessageSquarePlus size={18} strokeWidth={2} />
                     </button>
                   </Tips>
+                  {onNewWorktreeSession && (
+                    <Tips label="新建并行会话（worktree 隔离：独立检出+分支，与其他会话互不干扰）">
+                      <button className="row-icon-btn" aria-label="新建并行会话" onClick={() => onNewWorktreeSession(ws)}>
+                        <GitBranch size={18} strokeWidth={2} />
+                      </button>
+                    </Tips>
+                  )}
                   <button className="row-icon-btn" aria-label="更多操作" onClick={openMenu(key)}>
                     <MoreHorizontal size={18} strokeWidth={2.2} />
                   </button>
@@ -665,6 +846,8 @@ function Sidebar({
         </div>
           </>
         )}
+          </>
+        )}
       </div>
       <ProviderMenu
         provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} open={providerMenu}
@@ -687,13 +870,18 @@ export default memo(Sidebar, (a, b) =>
   && a.providerMenu === b.providerMenu && a.gatewayBaseUrl === b.gatewayBaseUrl
   && a.collapsed === b.collapsed && a.ideMode === b.ideMode
   && a.activePluginPageKey === b.activePluginPageKey
-  && a.runningIds === b.runningIds && a.unreadFinished === b.unreadFinished
+  && a.runningIds === b.runningIds && a.waitingPermIds === b.waitingPermIds && a.unreadFinished === b.unreadFinished
   && a.pluginPages === b.pluginPages
   && a.sessions.length === b.sessions.length
   && a.sessions.every((s, i) => {
     const t = b.sessions[i];
+    const sLast = s.messages[s.messages.length - 1];
+    const tLast = t.messages[t.messages.length - 1];
     return s.id === t.id && s.title === t.title && s.workspace === t.workspace
       && s.source === t.source && s.messages.length === t.messages.length
       && s.permission?.mode === t.permission?.mode
+      && s.worktreeBranch === t.worktreeBranch
+      && sLast?.error === tLast?.error
+      && (sLast?.content?.length ?? 0) === (tLast?.content?.length ?? 0)
       && Math.floor(s.updatedAt / 1000) === Math.floor(t.updatedAt / 1000);
   }));

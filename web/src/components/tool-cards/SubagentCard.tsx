@@ -96,7 +96,7 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
 
           {steps.length > 0 && (
             <div className="sa-timeline-section">
-              {!running && summary && (
+              {!running && (
                 <button
                   type="button"
                   className="sa-timeline-toggle"
@@ -140,13 +140,17 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
             </div>
           )}
 
-          {running && <div className="subagent-running"><LoadingDots /> 子代理正在工作…</div>}
-          {stopped && subagent.status === 'running' && <div className="subagent-running stopped-hint">已停止</div>}
-
-          {!summary && !running && onOpenSession && (
-            <button className="subagent-open-session" onClick={() => onOpenSession(subagent.id)}>
-              <ExternalLink size={11} /> 查看完整过程
-            </button>
+          {/* 底部状态条：运行指示 / 停止提示 / 无摘要时的跳转入口归拢到一条里，不再散落在卡片边缘 */}
+          {(running || (stopped && subagent.status === 'running') || (!summary && !running && onOpenSession)) && (
+            <div className="subagent-footer">
+              {running && <div className="subagent-running"><LoadingDots /> 子代理正在工作…</div>}
+              {stopped && subagent.status === 'running' && <div className="subagent-running stopped-hint">已停止</div>}
+              {!summary && !running && onOpenSession && (
+                <button className="subagent-open-session" onClick={() => onOpenSession(subagent.id)}>
+                  <ExternalLink size={11} /> 查看完整过程
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

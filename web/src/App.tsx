@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
@@ -128,6 +128,16 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [permissionAsks, setPermissionAsks] = useState<Map<string, PermissionAskItem[]>>(new Map());
   const permissionAsksRef = useRef(permissionAsks);
   permissionAsksRef.current = permissionAsks;
+  // 侧栏任务面板需要知道哪些运行中的会话正挂着未决权限审批卡（纯派生，不新增状态）
+  const waitingPermIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const asks of permissionAsks.values()) {
+      for (const a of asks) {
+        if (a.status === 'pending') ids.add(a.sessionId);
+      }
+    }
+    return ids;
+  }, [permissionAsks]);
   const pendingPermCountRef = useRef<Map<string, number>>(new Map());
   // 本地裁决与服务端 permission_resolved 会各来一次，计数只减一次
   const locallyDecidedRef = useRef(new Set<string>());
@@ -475,6 +485,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
 
   // 空会话的显式工作区：顶部新会话=null；工作区 + =该工作区；null=未指定（沿用当前工作区）
   const nextWorkspaceRef = useRef<{ value: string | null } | null>(null);
+  // 并行会话待办：侧栏点了「worktree 隔离」的源仓库。worktree 要等首条消息发出时才创建
+  //（那时才有会话 id 可定分支名），点完没发消息就不产生磁盘垃圾。
+  const pendingWorktreeRef = useRef<{ source: string } | null>(null);
   const focusRef = useRef<ComposerFocus | null>(null);
 
   // 附件（文件读取/粘贴/拖拽/增删）
@@ -600,6 +613,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   /** 顶部“新会话”：普通会话，不挂任何工作区 */
   const startNewChat = (workspace: string | null) => {
     nextWorkspaceRef.current = { value: workspace };
+    pendingWorktreeRef.current = null; // 普通新会话取消之前点过的「并行会话」意图
     void setWorkspace(workspace);
     setIdeRoot(workspace); // IDE 面板立即可用（不必等第一条消息）
     switchSession('');
@@ -613,6 +627,21 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   };
   const onNew = () => startNewChat(null);
   const onNewInWorkspace = (workspace: string) => startNewChat(workspace);
+
+  /** 工作区分组上的「并行会话」：worktree 隔离，各会话独立检出互不踩踏。
+   *  这里只记下意图，真正的检出在首条消息发出时创建（见 dispatch）。 */
+  const onNewWorktreeSession = (workspace: string) => {
+    pendingWorktreeRef.current = { source: workspace };
+    nextWorkspaceRef.current = null; // 工作区要等检出创建后才知道
+    switchSession('');
+    if (inputRef.current) { inputRef.current = ''; setInput(''); }
+    setPage('chat');
+    clearFiles();
+    setSelectedSkills([]);
+    setSelectedConnection(null);
+    setError('');
+    setTimeout(() => focusRef.current?.focus(), 50);
+  };
 
   // 空白新对话上用户通过工作区选择器切换/添加工作区 → 这是显式意图，覆盖 startNewChat 预设的归属。
   // 不这么做：顶层「新会话」把 explicit 置空后，用户再在工作区 + 里选了文件夹，
@@ -759,16 +788,39 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     try {
       if (!isExistingSession) {
         const explicit = nextWorkspaceRef.current;
-        ws = explicit ? explicit.value : ((await getWorkspace()).root ?? null);
         nextWorkspaceRef.current = null;
+        // 新会话首轮：全局许可要同时落到本地会话和这一轮请求，避免 800ms 防抖落库前丢失
         createdPermission = { mode: draftPermissionModeRef.current, allow: [...globalAllowRef.current], deny: [] };
-        targetId = createSession({ title: titleFromText(text), source, taskId, workspace: ws || undefined, permission: createdPermission });
+        // 并行会话：首条消息发出时才真正创建 worktree（这里才有会话 id 可定分支名）。
+        // 创建失败不吞消息——降级为绑定源仓库的普通会话，并提示原因。
+        let worktreeBranch: string | undefined;
+        if (pendingWorktreeRef.current && !explicit) {
+          const worktreeSource = pendingWorktreeRef.current.source;
+          pendingWorktreeRef.current = null;
+          const sid = Math.random().toString(36).slice(2, 10);
+          try {
+            const wt = await createWorktree(worktreeSource, sid);
+            ws = wt.path;
+            worktreeBranch = wt.branch;
+            targetId = createSession({ id: sid, title: titleFromText(text), source, taskId, workspace: ws, worktreeBranch, permission: createdPermission });
+          } catch (err) {
+            setError(`并行会话创建失败，已按普通会话继续：${(err as Error).message}`);
+            ws = worktreeSource;
+            targetId = createSession({ title: titleFromText(text), source, taskId, workspace: ws || undefined, permission: createdPermission });
+          }
+        } else {
+          ws = explicit ? explicit.value : ((await getWorkspace()).root ?? null);
+          targetId = createSession({ title: titleFromText(text), source, taskId, workspace: ws || undefined, permission: createdPermission });
+        }
         dispatchingIdsRef.current.delete('__creating__');
         dispatchingIdsRef.current.add(targetId);
         if (mdl) {
           rememberSessionModel(targetId, mdl);
           rememberLastModel(mdl);
         }
+        // 并行会话：把全局工作区/IDE 根同步到检出路径。后续轮次“当前激活会话跟随全局工作区”，
+        // 不同步的话第二条消息会落回旧工作区目录。
+        if (worktreeBranch) { setIdeRoot(ws); void setWorkspace(ws); }
         switchSession(targetId);
       } else {
         if (runningIds.has(sid!)) {
@@ -1875,6 +1927,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const selectSession = (id: string, messageId?: string) => {
     const s = sessionsRef.current.find((x) => x.id === id);
     nextWorkspaceRef.current = null;
+    pendingWorktreeRef.current = null; // 切走后空白输入框不再承接「并行会话」意图
     switchSession(id);
     setPage('chat');
     clearSessionUnread(id);
@@ -1890,10 +1943,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   return (
     <div className="app">
       <Sidebar
-        sessions={sessions} activeId={activeId} runningIds={runningIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
+        sessions={sessions} activeId={activeId} runningIds={runningIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
         onNew={onNew}
         onSelect={selectSession}
         onNewInWorkspace={onNewInWorkspace}
+        onNewWorktreeSession={onNewWorktreeSession}
         onDelete={(id) => {
           // 删除正在流式的会话先掐掉流：否则模型在后台把整轮跑完，白烧 token
           const ctrl = abortMap.current.get(id);
@@ -1910,7 +1964,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             currentSession.current = '';
             if (inputRef.current) { inputRef.current = ''; setInput(''); }
           }
-          deleteSession(id);
+          void deleteSession(id).then((res) => {
+            // worktree 检出有未提交改动时不自动删，告知用户检出留在哪里、分支是什么
+            if (res?.worktreeKept) setError(`会话已删除；其 worktree 检出有未提交改动，已保留在 ${res.worktreeKept}（可手动处理后删除该目录）`);
+          });
         }}
         onHandoffSession={(id) => void handoff(id)}
         onExportSession={handleExportSession}
@@ -1953,7 +2010,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             ? <IdePanel root={ideRoot} changedPaths={changedFiles} reloadTick={ideReloadTick}
                 chatHidden={chatHidden} onToggleChat={toggleChat}
                 onPreviewHtml={previewHtmlFile}
-                onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
+                onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }}
+                onSendReview={(feedback) => {
+                  if (chatHidden) toggleChat();
+                  void send(feedback);
+                }} />
             : <div className="ide-no-ws">
                 <p>IDE 模式需要先选一个工作区</p>
                 <small>点下面的「工作区」选一个目录，左边会打开它的文件树</small>

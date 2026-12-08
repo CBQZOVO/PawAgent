@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import type { Session } from '@paw/shared';
+import {
+  groupTasksByWorkspace,
+  inferWorktreeRepoName,
+  resolveSessionTaskStatus,
+  summarizeTaskCounts,
+} from '../src/lib/task-board.js';
+
+let pass = 0;
+let total = 0;
+const test = (label: string, fn: () => void) => {
+  total++;
+  try { fn(); pass++; console.log('✓', label); }
+  catch (e) { console.error('✗', label, '\n  ', (e as Error).message); process.exitCode = 1; }
+};
+
+const mkSession = (overrides: Partial<Session> & { id: string }): Session => ({
+  title: overrides.id,
+  messages: [],
+  updatedAt: 1000,
+  ...overrides,
+});
+
+test('resolveSessionTaskStatus 优先级：等待审批 > 运行中 > ask > 出错 > 已完成', () => {
+  const s = mkSession({ id: 's1' });
+  // 运行中且挂着审批卡 -> waiting（不是 running）
+  assert.equal(
+    resolveSessionTaskStatus(s, {
+      runningIds: new Set(['s1']),
+      waitingPermIds: new Set(['s1']),
+    }),
+    'waiting',
+  );
+  // 仅运行中 -> running
+  assert.equal(
+    resolveSessionTaskStatus(s, { runningIds: new Set(['s1']) }),
+    'running',
+  );
+  // 未读 ask -> waiting
+  assert.equal(
+    resolveSessionTaskStatus(s, {
+      runningIds: new Set(),
+      unreadFinished: new Map([['s1', 'ask']]),
+    }),
+    'waiting',
+  );
+  // 末尾消息带未答复 ask 块 -> waiting；已答复 -> done
+  const withAsk = mkSession({
+    id: 's2',
+    messages: [{
+      id: 'm1',
+      role: 'assistant',
+      ts: 1000,
+      content: [{ type: 'ask', questions: [{ question: '继续？', options: ['是', '否'] }] }],
+    }],
+  });
+  assert.equal(resolveSessionTaskStatus(withAsk, { runningIds: new Set() }), 'waiting');
+  const answeredAsk = mkSession({
+    id: 's2b',
+    messages: [{
+      id: 'm1',
+      role: 'assistant',
+      ts: 1000,
+      content: [{ type: 'ask', questions: [{ question: '继续？', options: ['是', '否'] }], answer: '是' }],
+    }],
+  });
+  assert.equal(resolveSessionTaskStatus(answeredAsk, { runningIds: new Set() }), 'done');
+
+  // 末尾消息出错 -> error
+  const withErr = mkSession({
+    id: 's3',
+    messages: [{ id: 'm1', role: 'assistant', ts: 1000, content: [], error: 'timeout' }],
+  });
+  assert.equal(resolveSessionTaskStatus(withErr, { runningIds: new Set() }), 'error');
+
+  // 普通会话 -> done
+  assert.equal(resolveSessionTaskStatus(s, { runningIds: new Set() }), 'done');
+});
+
+test('inferWorktreeRepoName 能从 worktree 目录名还原源仓库名', () => {
+  assert.equal(
+    inferWorktreeRepoName('/Users/me/.paw/worktrees/PawAgent-paw-abc123', 'abc123'),
+    'PawAgent',
+  );
+  assert.equal(
+    inferWorktreeRepoName('/Users/me/.paw/worktrees/my-app-paw-s_1', 's_1'),
+    'my-app',
+  );
+  assert.equal(
+    inferWorktreeRepoName('/Users/me/work/PawAgent', 'abc123'),
+    null,
+  );
+});
+
+test('groupTasksByWorkspace 把同一仓库的 worktree 并行会话聚合到主仓库下，并按状态优先级排序', () => {
+  const mainRepo = '/repo/PawAgent';
+  const otherRepo = '/repo/Other';
+  const sessions: Session[] = [
+    mkSession({ id: 'done1', workspace: mainRepo, updatedAt: 5000 }),
+    mkSession({
+      id: 'wtRun',
+      workspace: '/Users/me/.paw/worktrees/PawAgent-paw-wtRun',
+      worktreeBranch: 'paw/wtRun',
+      updatedAt: 2000,
+    }),
+    mkSession({
+      id: 'wtWait',
+      workspace: '/Users/me/.paw/worktrees/PawAgent-paw-wtWait',
+      worktreeBranch: 'paw/wtWait',
+      updatedAt: 1000,
+    }),
+    mkSession({ id: 'otherDone', workspace: otherRepo, updatedAt: 9000 }),
+    mkSession({ id: 'free', updatedAt: 8000 }),
+  ];
+
+  const input = {
+    runningIds: new Set(['wtRun', 'wtWait']),
+    waitingPermIds: new Set(['wtWait']),
+  };
+
+  const counts = summarizeTaskCounts(sessions, input);
+  assert.deepEqual(counts, { total: 5, waiting: 1, running: 1, error: 0, done: 3 });
+
+  const groups = groupTasksByWorkspace(sessions, [mainRepo, otherRepo], input);
+  assert.equal(groups.length, 3);
+  // 有活跃任务的 PawAgent 排第一，且聚合了主会话 + 两个 worktree 并行会话
+  assert.equal(groups[0].key, mainRepo);
+  assert.equal(groups[0].label, 'PawAgent');
+  assert.deepEqual(
+    groups[0].sessions.map((x) => [x.session.id, x.status]),
+    [['wtWait', 'waiting'], ['wtRun', 'running'], ['done1', 'done']],
+  );
+  // 「其他会话」沉底
+  assert.equal(groups[2].key, '__recent__');
+
+  // 状态筛选只保留匹配任务
+  const onlyWaiting = groupTasksByWorkspace(sessions, [mainRepo, otherRepo], input, 'waiting');
+  assert.equal(onlyWaiting.length, 1);
+  assert.deepEqual(onlyWaiting[0].sessions.map((x) => x.session.id), ['wtWait']);
+});
+
+console.log(`\n${pass}/${total} 通过`);

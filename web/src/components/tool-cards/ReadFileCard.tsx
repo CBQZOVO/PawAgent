@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Check, ChevronDown, Copy, ExternalLink, FileText } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import { shortenDirPath } from '../../lib/search-content';
+import { codeLangOf, tokenizeCodeLine } from '../../lib/code-highlight';
 import type { CardProps, ToolCardMeta } from './types';
 import { ToolStatusDot } from './shared';
 
@@ -14,6 +15,23 @@ export const cardMeta: ToolCardMeta = {
 interface ParsedCodeLine {
   ln: string;
   text: string;
+}
+
+/** 按语言着色的代码行；lang 未知时退回纯文本（着色调色板复用 jtok-*） */
+function CodeLineText({ text, lang }: { text: string; lang?: string }) {
+  if (!text) return <>&nbsp;</>;
+  if (!lang) return <>{text}</>;
+  const tokens = tokenizeCodeLine(text, lang);
+  if (!tokens) return <>{text}</>;
+  return (
+    <>
+      {tokens.map((tok, i) =>
+        tok.type === 'plain'
+          ? <span key={i}>{tok.text}</span>
+          : <span key={i} className={'jtok-' + tok.type}>{tok.text}</span>,
+      )}
+    </>
+  );
 }
 
 function parseReadFileLines(text: string): { lines: ParsedCodeLine[]; firstLn?: number; lastLn?: number } {
@@ -46,6 +64,7 @@ export default function ReadFileCard({ tool, busy, stopped, onPreviewFile }: Car
   const slashIdx = normPath.lastIndexOf('/');
   const fileName = slashIdx >= 0 ? normPath.slice(slashIdx + 1) : normPath;
   const dirDisplay = slashIdx > 0 ? shortenDirPath(normPath.slice(0, slashIdx)) : '';
+  const codeLang = codeLangOf(fileName);
 
   const parsed = useMemo(
     () => (tool.output ? parseReadFileLines(tool.output) : null),
@@ -112,7 +131,7 @@ export default function ReadFileCard({ tool, busy, stopped, onPreviewFile }: Car
               {parsed.lines.map((line, i) => (
                 <div className="rf-code-line" key={i}>
                   <span className="rf-ln">{line.ln}</span>
-                  <span className="rf-text">{line.text || ' '}</span>
+                  <span className="rf-text"><CodeLineText text={line.text} lang={codeLang} /></span>
                 </div>
               ))}
             </div>

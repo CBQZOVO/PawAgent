@@ -1,13 +1,14 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FileDiff, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, GitBranch, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Code2, Columns2, Copy, ExternalLink, Eye, File, FileCode2, FileDiff, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, GitBranch, MessageSquarePlus, Package, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw, Search, Send, SquareTerminal, Trash2, X } from 'lucide-react';
 import { createFsEntry, deleteFsFile, getFsFile, getFsTree, getGitOriginal, getGitStatus, pickWorkspaceFolder, renameFsEntry, searchWorkspaceFiles, setWorkspace, type FsEntry, type FsFile } from '../api/client';
 import { revealItemLabel, revealPath } from '../lib/desktop';
 import { buildEntryPathFormats } from '../lib/copy-paths';
 import { buildGitMarks, EMPTY_GIT_MARKS, type GitMark, type GitMarks } from '../lib/git-marks';
+import { displayReviewPath, extractCodeSnippet, formatLineRange, formatReviewFeedback, type DiffReviewComment } from '../lib/diff-review';
 import { extOf, fileHue } from '../lib/highlight';
 import { isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
-import { DiffEditor } from '@monaco-editor/react';
+import { DiffEditor, type DiffOnMount } from '@monaco-editor/react';
 import './../monaco-setup'; // 本地 worker + loader（必须在 DiffEditor 前加载）
 import MarkdownPreview from './MarkdownPreview';
 import ContextMenu, { type CtxItem } from './ContextMenu';
@@ -353,7 +354,7 @@ const CODE_MIN = 340;
  * IDE 面板：左文件树 + 右代码查看器（标签页/行号/语法着色）。
  * Agent 改过的文件打变更点；正在看的文件被改时自动重载。
  */
-export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, onToggleChat, onAddRef, onPreviewHtml }: {
+export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, onToggleChat, onAddRef, onPreviewHtml, onSendReview }: {
   root: string;
   changedPaths: Set<string>;   // 本会话 Agent 写/改/删过的文件绝对路径
   reloadTick: number;          // 每次工具写文件后 +1，触发当前标签重载
@@ -363,6 +364,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   onAddRef: (a: import('@paw/shared').Attachment) => void;
   /** 打开 .html 时自动在内置浏览器预览（走本地 HTTP，相对资源才解析得了） */
   onPreviewHtml?: (path: string, forceReload?: boolean) => void;
+  /** Diff 审查回注：把整理好的逐行审查评论直接发回当前会话 */
+  onSendReview?: (feedback: string) => void;
 }) {
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [treeErr, setTreeErr] = useState('');
@@ -391,6 +394,126 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [diffOriginal, setDiffOriginal] = useState<{ path: string; content: string } | null>(null);
   const diffSeqRef = useRef(0);
+  // Diff 审查回注：支持跨多个文件累积逐行评论，一键发回当前会话让 Agent 精准修复
+  const [reviewComments, setReviewComments] = useState<DiffReviewComment[]>([]);
+  const [reviewDraft, setReviewDraft] = useState<{
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    side: 'modified' | 'original';
+    snippet: string;
+    text: string;
+  } | null>(null);
+  const [reviewListOpen, setReviewListOpen] = useState(false);
+  const [reviewSentHint, setReviewSentHint] = useState(false);
+  const reviewInputRef = useRef<HTMLTextAreaElement>(null);
+  const diffEditorRef = useRef<Parameters<DiffOnMount>[0] | null>(null);
+  const diffDisposablesRef = useRef<Array<{ dispose: () => void }>>([]);
+  const diffDecoRef = useRef<{ mod: string[]; orig: string[] }>({ mod: [], orig: [] });
+  const diffContextRef = useRef<{ path: string | null; modified: string; original: string }>({
+    path: null,
+    modified: '',
+    original: '',
+  });
+  diffContextRef.current = {
+    path: activePath,
+    modified: file?.content ?? '',
+    original: diffOriginal?.path === activePath ? diffOriginal.content : '',
+  };
+  useEffect(() => {
+    setReviewComments([]);
+    setReviewDraft(null);
+    setReviewListOpen(false);
+  }, [root]);
+  useEffect(() => {
+    if (reviewDraft) requestAnimationFrame(() => reviewInputRef.current?.focus());
+  }, [reviewDraft?.filePath, reviewDraft?.startLine, reviewDraft?.endLine, reviewDraft?.side]);
+  const openReviewDraft = useCallback((side: 'modified' | 'original', startLine: number, endLine: number) => {
+    const ctxNow = diffContextRef.current;
+    if (!ctxNow.path) return;
+    const source = side === 'original' ? ctxNow.original : ctxNow.modified;
+    const snippet = extractCodeSnippet(source, startLine, endLine);
+    setReviewDraft({
+      filePath: ctxNow.path,
+      startLine: Math.min(startLine, endLine),
+      endLine: Math.max(startLine, endLine),
+      side,
+      snippet,
+      text: '',
+    });
+  }, []);
+  const submitReviewDraft = () => {
+    if (!reviewDraft) return;
+    const comment = reviewDraft.text.trim();
+    if (!comment) return;
+    setReviewComments((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        filePath: reviewDraft.filePath,
+        startLine: reviewDraft.startLine,
+        endLine: reviewDraft.endLine,
+        side: reviewDraft.side,
+        snippet: reviewDraft.snippet,
+        comment,
+        createdAt: Date.now(),
+      },
+    ]);
+    setReviewDraft(null);
+  };
+  const sendReviewToChat = () => {
+    if (!onSendReview || reviewComments.length === 0) return;
+    const msg = formatReviewFeedback(reviewComments, root);
+    if (!msg) return;
+    onSendReview(msg);
+    setReviewComments([]);
+    setReviewDraft(null);
+    setReviewListOpen(false);
+    setReviewSentHint(true);
+    setTimeout(() => setReviewSentHint(false), 2000);
+  };
+  const onDiffMount: DiffOnMount = useCallback((editor, monaco) => {
+    diffEditorRef.current = editor;
+    diffDisposablesRef.current.forEach((d) => d.dispose());
+    diffDisposablesRef.current = [];
+    const bindPane = (
+      pane: ReturnType<Parameters<DiffOnMount>[0]['getModifiedEditor']>,
+      side: 'modified' | 'original',
+    ) => {
+      diffDisposablesRef.current.push(
+        pane.addAction({
+          id: `paw.diffReview.${side}`,
+          label: '添加审查评论',
+          contextMenuGroupId: 'navigation',
+          contextMenuOrder: 0.4,
+          run: (ed) => {
+            const sel = ed.getSelection();
+            const pos = ed.getPosition();
+            const start = sel && !sel.isEmpty() ? sel.startLineNumber : (pos?.lineNumber ?? 1);
+            const end = sel && !sel.isEmpty() ? sel.endLineNumber : start;
+            openReviewDraft(side, start, end);
+          },
+        }),
+        pane.onMouseDown((e) => {
+          const t = e.target.type;
+          const line = e.target.position?.lineNumber;
+          if (!line) return;
+          if (
+            t === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS
+            || t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN
+          ) {
+            openReviewDraft(side, line, line);
+          }
+        }),
+      );
+    };
+    bindPane(editor.getModifiedEditor(), 'modified');
+    bindPane(editor.getOriginalEditor(), 'original');
+  }, [openReviewDraft]);
+  useEffect(() => () => {
+    diffDisposablesRef.current.forEach((d) => d.dispose());
+    diffDisposablesRef.current = [];
+  }, []);
   const toggleDiff = async () => {
     if (!activePath || !file || file.error) return;
     if (diffPath === activePath) { setDiffPath(null); setDiffOriginal(null); return; }
@@ -952,8 +1075,125 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   // Diff 视图只在当前标签开启时渲染；关闭标签/切走后 diffPath 留着，切回来不用重新拉
   const diffOn = !!activePath && diffPath === activePath && diffOriginal?.path === activePath && hasFile;
   const diffData = diffOn ? diffOriginal : null;
+  // 在 Diff 编辑器里高亮已添加审查评论的行，一眼看清哪些行留过意见
+  useEffect(() => {
+    const ed = diffEditorRef.current;
+    if (!ed || !diffOn || !activePath) return;
+    const modComments = reviewComments.filter((c) => c.filePath === activePath && c.side === 'modified');
+    const origComments = reviewComments.filter((c) => c.filePath === activePath && c.side === 'original');
+    const toDecos = (list: DiffReviewComment[]) => list.map((c) => ({
+      range: { startLineNumber: c.startLine, startColumn: 1, endLineNumber: c.endLine, endColumn: 1 },
+      options: {
+        isWholeLine: true,
+        className: 'ide-diff-reviewed-line',
+        linesDecorationsClassName: 'ide-diff-reviewed-gutter',
+        hoverMessage: { value: `**审查评论**：${c.comment}` },
+      },
+    }));
+    diffDecoRef.current.mod = ed.getModifiedEditor().deltaDecorations(diffDecoRef.current.mod, toDecos(modComments));
+    diffDecoRef.current.orig = ed.getOriginalEditor().deltaDecorations(diffDecoRef.current.orig, toDecos(origComments));
+  }, [diffOn, activePath, reviewComments]);
   const diffPane = (
-    <div className="ide-code-pane">
+    <div className="ide-code-pane ide-diff-pane">
+      {diffData && (
+        <div className="ide-diff-toolbar">
+          <div className="ide-diff-toolbar-left">
+            <MessageSquarePlus size={13} />
+            <span>点击行号或选中代码右键，添加逐行审查评论</span>
+            {reviewSentHint && <span className="ide-diff-sent-hint">已发回会话</span>}
+          </div>
+          <div className="ide-diff-toolbar-right">
+            {reviewComments.length > 0 && (
+              <button
+                type="button"
+                className={'ide-diff-count-btn' + (reviewListOpen ? ' active' : '')}
+                onClick={() => setReviewListOpen((v) => !v)}
+              >
+                {reviewComments.length} 条评论
+                <ChevronDown size={12} className={reviewListOpen ? '' : 'collapsed'} />
+              </button>
+            )}
+            {onSendReview && (
+              <button
+                type="button"
+                className="ide-diff-send-btn"
+                disabled={reviewComments.length === 0}
+                title={reviewComments.length ? '把所有审查评论连同文件/行号发回当前会话让 Agent 修复' : '先点击行号添加审查评论'}
+                onClick={sendReviewToChat}
+              >
+                <Send size={12} /> 发回会话
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {diffData && reviewDraft && (
+        <div className="ide-diff-composer">
+          <div className="ide-diff-composer-head">
+            <span className="ide-diff-loc">
+              {displayReviewPath(reviewDraft.filePath, root)}:{formatLineRange(reviewDraft.startLine, reviewDraft.endLine)}
+              {reviewDraft.side === 'original' && '（旧代码）'}
+            </span>
+            <button type="button" className="ide-diff-close" aria-label="取消评论" onClick={() => setReviewDraft(null)}>
+              <X size={13} />
+            </button>
+          </div>
+          {reviewDraft.snippet && (
+            <pre className="ide-diff-snippet">{reviewDraft.snippet}</pre>
+          )}
+          <textarea
+            ref={reviewInputRef}
+            className="ide-diff-textarea"
+            rows={2}
+            placeholder="写下审查意见（例如：这里边界条件没处理）… ⌘/Ctrl+Enter 添加"
+            value={reviewDraft.text}
+            onChange={(e) => setReviewDraft((d) => (d ? { ...d, text: e.target.value } : null))}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                submitReviewDraft();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setReviewDraft(null);
+              }
+            }}
+          />
+          <div className="ide-diff-composer-actions">
+            <button type="button" className="ide-diff-btn-ghost" onClick={() => setReviewDraft(null)}>取消</button>
+            <button
+              type="button"
+              className="ide-diff-btn-primary"
+              disabled={!reviewDraft.text.trim()}
+              onClick={submitReviewDraft}
+            >
+              添加评论
+            </button>
+          </div>
+        </div>
+      )}
+      {diffData && reviewListOpen && reviewComments.length > 0 && (
+        <div className="ide-diff-review-list">
+          {reviewComments.map((c) => (
+            <div key={c.id} className="ide-diff-review-item">
+              <div className="ide-diff-review-item-head">
+                <span className="ide-diff-loc">
+                  {displayReviewPath(c.filePath, root)}:{formatLineRange(c.startLine, c.endLine)}
+                  {c.side === 'original' && '（旧）'}
+                </span>
+                <button
+                  type="button"
+                  className="ide-diff-close"
+                  aria-label="删除这条评论"
+                  onClick={() => setReviewComments((prev) => prev.filter((x) => x.id !== c.id))}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+              <div className="ide-diff-review-item-text">{c.comment}</div>
+            </div>
+          ))}
+        </div>
+      )}
       {diffData && (
         <div className="ide-diff">
           <DiffEditor
@@ -961,6 +1201,7 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
             modified={file!.content}
             language={monacoLang}
             theme={editorTheme === 'dark' ? 'vs-dark' : 'vs'}
+            onMount={onDiffMount}
             loading={<div className="ide-code-empty">Diff 加载中…</div>}
             options={{
               readOnly: true,

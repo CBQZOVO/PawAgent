@@ -58,7 +58,11 @@ function ReasoningBlock({ text }: { text: string }) {
         <span>{open ? '收起思考' : '深度思考'}</span>
         <ChevronDown size={12} className={open ? 'rot' : ''} />
       </button>
-      {open && <div className="reason-body">{text}</div>}
+      {open && (
+        <div className="reason-body">
+          {text.split(/\n{2,}/).filter((p) => p.trim()).map((p, i) => <p key={i}>{p}</p>)}
+        </div>
+      )}
     </div>
   );
 }

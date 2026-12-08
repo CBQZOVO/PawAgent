@@ -63,6 +63,7 @@ import {
   type Connection,
 } from './connections.js';
 import { getWorkspaceRoot, listWorkspaces, setWorkspaceRoot, removeWorkspace, listWorkspaceCandidates, resolveToolPath } from './workspace.js';
+import { createWorktree, removeWorktree, isWorktreePath } from './worktree.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
 import {
   getPluginInventory,
@@ -984,17 +985,60 @@ app.put('/api/sessions', async (c) => {
   upsertSessions(incoming);
   return c.json({ ok: true, count: incoming.length });
 });
-app.delete('/api/sessions/:id', (c) => {
+// 并行会话（worktree 隔离）：为会话在源仓库 HEAD 上创建独立检出 + paw/<sessionId> 分支。
+// 前端在首条消息发出时调用（此时才确定会话 id），把返回的检出路径作为会话 workspace。
+app.post('/api/worktree', async (c) => {
+  const body = await c.req.json<{ workspace?: unknown; sessionId?: unknown }>().catch(() => null);
+  const ws = typeof body?.workspace === 'string' ? body.workspace.trim() : '';
+  const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+  if (!ws) return c.json({ ok: false, error: '缺少 workspace（源仓库路径）' }, 400);
+  if (!sid) return c.json({ ok: false, error: '缺少 sessionId' }, 400);
+  try {
+    const wt = await createWorktree(ws, sid);
+    return c.json({ ok: true, path: wt.path, branch: wt.branch });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+// 手动清理残留的 worktree 检出（比如删除会话时有未提交改动被保留下来）。
+// 只允许清 Paw 自己创建的检出，防止拿这个接口删任意目录。
+app.delete('/api/worktree', async (c) => {
+  const body = await c.req.json<{ path?: unknown; branch?: unknown }>().catch(() => null);
+  const p = typeof body?.path === 'string' ? path.resolve(body.path.trim()) : '';
+  const branch = typeof body?.branch === 'string' ? body.branch.trim() : undefined;
+  if (!p || !isWorktreePath(p)) return c.json({ ok: false, error: '只允许清理 Paw 创建的 worktree 检出目录' }, 400);
+  try {
+    const res = await removeWorktree(p, branch);
+    return c.json({ ok: true, ...res });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+app.delete('/api/sessions/:id', async (c) => {
   const id = c.req.param('id');
+  // worktree 检出随会话一起清理；有未提交改动时保留在磁盘并在响应里告知（改动只存在检出里，不能替用户删）
+  let worktreeKept: string | undefined;
+  const s = getSession(id);
+  if (s?.worktreeBranch && s.workspace && isWorktreePath(s.workspace)) {
+    try {
+      const res = await removeWorktree(s.workspace, s.worktreeBranch);
+      if (!res.removed && res.dirty) worktreeKept = s.workspace;
+    } catch { /* 清理失败不阻塞删除：检出留在磁盘上，可用 DELETE /api/worktree 手动清 */ }
+  }
   cancelPendingApprovals(id, '会话已删除');
   deleteSession(id);
   void deleteSnapshots(id);
-  return c.json({ ok: true });
+  return c.json({ ok: true, ...(worktreeKept ? { worktreeKept } : {}) });
 });
-app.delete('/api/sessions', (c) => {
+app.delete('/api/sessions', async (c) => {
   cancelPendingApprovals(undefined, '会话已清空');
+  // 尽力清理所有并行会话的检出（有未提交改动的会被 removeWorktree 拒绝，留在磁盘上）
+  const cleanups = listSessionSummaries()
+    .filter((s) => s.worktreeBranch && s.workspace && isWorktreePath(s.workspace))
+    .map((s) => removeWorktree(s.workspace!, s.worktreeBranch).catch(() => {}));
   clearSessions();
   void clearSnapshots();
+  await Promise.allSettled(cleanups);
   return c.json({ ok: true });
 });
 /** 回滚文件：把 beforeTs 之后 AI 改过的文件还原。「编辑消息并重发」前调用。 */

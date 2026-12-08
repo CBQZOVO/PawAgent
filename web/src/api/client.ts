@@ -531,9 +531,22 @@ export async function putSessions(sessions: Session[]): Promise<void> {
   if (!r.ok) throw new Error(`保存会话失败 HTTP ${r.status}`);
 }
 
-export async function delSession(id: string): Promise<void> {
+export async function delSession(id: string): Promise<{ worktreeKept?: string } | undefined> {
   const r = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!r.ok) throw new Error(`删除会话失败 HTTP ${r.status}`);
+  return r.json().catch(() => undefined);
+}
+
+// 并行会话（worktree 隔离）：在源仓库 HEAD 上创建独立检出 + paw/<sessionId> 分支
+export async function createWorktree(workspace: string, sessionId: string): Promise<{ path: string; branch: string }> {
+  const r = await fetch('/api/worktree', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspace, sessionId }),
+  });
+  const d = await r.json().catch(() => ({} as { ok?: boolean; error?: string; path?: string; branch?: string }));
+  if (!r.ok || !d.ok || !d.path || !d.branch) throw new Error(d.error || `创建 worktree 失败 HTTP ${r.status}`);
+  return { path: d.path, branch: d.branch };
 }
 
 // 定时任务

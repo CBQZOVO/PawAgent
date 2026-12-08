@@ -92,7 +92,7 @@ function migrateLegacyError(m: ViewMessage): ViewMessage {
 }
 
 /** 会话归属元数据（workspace/source/taskId/runId/handoffFrom/handoffTo/forkFrom/permission），单独存 JSON 方便扩展 */
-type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission'>;
+type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch'>;
 interface SessionRow {
   id: string;
   title: string;
@@ -147,6 +147,7 @@ function parseSessionMeta(raw: string | null): SessionMeta {
       ...(handoffTo ? { handoffTo } : {}),
       ...(forkFrom ? { forkFrom } : {}),
       ...(permission ? { permission } : {}),
+      ...(typeof m.worktreeBranch === 'string' && m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
     };
   } catch { return {}; }
 }
@@ -276,6 +277,7 @@ function serializeSessionMeta(s: SessionMeta): string {
     handoffTo: s.handoffTo,
     forkFrom: s.forkFrom ? parseForkLink(s.forkFrom) : undefined,
     permission: s.permission ? parseSessionPermission(s.permission) : undefined,
+    worktreeBranch: s.worktreeBranch,
   });
 }
 

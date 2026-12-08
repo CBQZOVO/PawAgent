@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { LEGACY_DIRS, dataFile } from './paths.js';
+import { isWorktreePath } from './worktree.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // 工作区列表也放 ~/.paw：重装 app 不该让用户重新加一遍目录
@@ -133,11 +134,13 @@ export async function listWorkspaces(): Promise<string[]> {
     : cfg.workspaces;
 }
 
-/** 设置当前工作区；选中目录会自动加入工作区列表（传 null 只取消当前，不删列表） */
+/** 设置当前工作区；选中目录会自动加入工作区列表（传 null 只取消当前，不删列表）。
+ *  worktree 检出目录例外：切到并行会话时会把检出路径设为当前工作区，但那是一次性
+ *  隔离检出（删会话就清理），登记进列表会让侧栏工作区越积越多。 */
 export async function setWorkspaceRoot(root: string | null): Promise<void> {
   await withConfigWrite(async (cfg) => {
     cfg.root = root;
-    if (root && !cfg.workspaces.includes(root)) cfg.workspaces.push(root);
+    if (root && !isWorktreePath(root) && !cfg.workspaces.includes(root)) cfg.workspaces.push(root);
     await saveConfig(cfg);
   });
   cached = null;
