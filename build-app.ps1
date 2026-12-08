@@ -27,6 +27,17 @@ if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
 $Version = (Get-Content "$ROOT\package.json" -Raw | ConvertFrom-Json).version
 $ElectronVersion = (Get-Content "$ROOT\desktop\node_modules\electron\package.json" -Raw | ConvertFrom-Json).version
 
+# Windows PE 资源（resedit）只接受 1~4 段纯整数版本号（a.b.c.d）；
+# 像 1.0.0-ade.rc.1 这类含多段预发布后缀的 SemVer 会让 electron-packager 直接报错退出。
+# 提取 major.minor.patch，若预发布后缀以数字结尾则附为第 4 段（Windows PE 单段上限 65535）。
+if ($Version -match '^(\d+\.\d+\.\d+)(?:-[^.]+(?:\.[^.]+)*?\.(\d+))?$') {
+    $WinVersion = if ($Matches[2] -and $Matches[2].Length -le 5 -and [int]$Matches[2] -le 65535) { "$($Matches[1]).$($Matches[2])" } else { $Matches[1] }
+} elseif ($Version -match '^(\d+(?:\.\d+){0,3})') {
+    $WinVersion = $Matches[1]
+} else {
+    $WinVersion = "0.0.0"
+}
+
 # 内置 node.exe：优先环境变量，其次当前 PATH 中的 node
 $PawNode = $env:PAW_NODE
 if (-not $PawNode) {
@@ -65,10 +76,11 @@ New-Item -ItemType Directory -Force -Path "$Stage\runtime" | Out-Null
 Copy-Item $PawNode "$Stage\runtime\node.exe"
 
 # ===== 4. electron-packager 打包 =====
-Log "打包 Paw-win32-x64（Electron $ElectronVersion，禁用 asar）..."
+Log "打包 Paw-win32-x64（Electron $ElectronVersion，版本 $Version / PE $WinVersion，禁用 asar）..."
 if (Test-Path $Pack) { Remove-Item -Recurse -Force $Pack }
 pnpm exec electron-packager $Stage "Paw" `
   --platform=win32 --arch=x64 --electron-version=$ElectronVersion `
+  --app-version=$WinVersion --build-version=$WinVersion `
   --icon="$ROOT\desktop\assets\Paw.ico" `
   --out=$Pack --overwrite --no-prune --asar=false
 if ($LASTEXITCODE -ne 0) { Write-Error "✗ electron-packager 失败" }
