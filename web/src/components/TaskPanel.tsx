@@ -279,14 +279,22 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
                 </div>
                 {tasks.length === 0 && <div className="side-empty">还没有定时任务</div>}
                 {tasks.filter((t) => statusFilter === 'all' || (statusFilter === 'enabled' ? t.enabled : !t.enabled)).map((t) => (
-                  <div className="task-item" key={t.id}>
+                  <div className={'task-item' + (t.enabled ? '' : ' disabled')} key={t.id}>
                     <div className="task-item-head">
-                      <span className={'task-dot' + (t.enabled ? ' on' : '')} onClick={() => toggle(t)} title={t.enabled ? '停用' : '启用'} />
+                      <span className={'task-dot' + (t.enabled ? ' on' : '')} onClick={() => toggle(t)} title={t.enabled ? '点击停用' : '点击启用'} />
                       <span className="task-name" onClick={() => openEdit(t)}>{t.name}</span>
                       <code className="task-cron">{repeatLabel(t)} {t.time}</code>
-                      <button onClick={() => openEdit(t)} title="编辑">编辑</button>
-                      <button onClick={() => runNow(t)} title="立即运行"><Play size={12} /></button>
-                      <button onClick={() => remove(t.id)} title="删除"><Trash2 size={12} /></button>
+                      <button
+                        type="button"
+                        className={'task-toggle-btn' + (t.enabled ? ' on' : '')}
+                        onClick={() => toggle(t)}
+                        title={t.enabled ? '停用此定时任务' : '启用此定时任务'}
+                      >
+                        {t.enabled ? '停用' : '启用'}
+                      </button>
+                      <button type="button" onClick={() => openEdit(t)} title="编辑">编辑</button>
+                      <button type="button" onClick={() => runNow(t)} title="立即运行"><Play size={12} /></button>
+                      <button type="button" onClick={() => remove(t.id)} title="删除"><Trash2 size={12} /></button>
                     </div>
                     <div className="task-meta" onClick={() => showHistory(t)} title="点击查看执行历史">
                       {t.model} · {t.prompt.slice(0, 70)}{t.skillIds?.length ? ` · 技能: ${t.skillIds.join(',')}` : ''}

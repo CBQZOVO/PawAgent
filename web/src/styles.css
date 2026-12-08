@@ -2249,13 +2249,17 @@ button { font-family: inherit; cursor: pointer; }
 .task-filter button:hover { background: var(--soft); }
 .task-filter button.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); font-weight: 600; }
 .task-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.task-item.disabled { opacity: 0.68; background: var(--soft); }
 .task-item-head { display: flex; align-items: center; gap: 8px; }
 .task-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); cursor: pointer; flex: 0 0 auto; }
 .task-dot.on { background: var(--success); }
 .task-name { font-size: 15px; font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-cron { font-size: 13px; color: var(--text-secondary); background: var(--line-light); padding: 2px 6px; border-radius: 4px; }
-.task-item-head button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; display: inline-flex; padding: 3px; }
-.task-item-head button:hover { color: var(--text-regular); }
+.task-item-head button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; padding: 3px 5px; border-radius: 5px; }
+.task-item-head button:hover { color: var(--text-regular); background: var(--soft); }
+.task-item-head .task-toggle-btn { font-size: 12.5px; padding: 2px 8px; border: 1px solid var(--line); color: var(--brand); }
+.task-item-head .task-toggle-btn.on { color: var(--text-secondary); }
+.task-item-head .task-toggle-btn.on:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); background: #fef2f2; }
 .task-meta { font-size: 13px; color: var(--text-placeholder); margin: 6px 0 0 18px; }
 .task-history { margin: 8px 0 0 18px; display: grid; gap: 4px; }
 .task-run { font-size: 13px; color: var(--text-regular); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
