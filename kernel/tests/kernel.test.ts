@@ -719,4 +719,54 @@ assert.equal(rtRes.isError, false);
   assert.equal(toolCalled, true, '续跑后应实际执行工具');
 }
 
+// 12. 回归：长会话历史压缩时模型输出略超旧 1600-token 阈值或严重超长，不应因「摘要超过输出预算」失败
+{
+  const longHistory: ChatMessage[] = [
+    { role: 'user', content: '请审查并改造算税底稿核心逻辑，涉及 6 个 Java 文件。' },
+    { role: 'assistant', content: '已完成全部改动与 36/36 用例验证。'.repeat(1200) },
+    { role: 'user', content: '继续处理下一步' },
+  ];
+
+  // 12a. 2500 字中文摘要（高于旧 1600 阈值，在合理硬上限内）：应直接完整接受，不抛错也不多发请求
+  let calls = 0;
+  const mediumSummary = '已修改 DraftService.java 并通过全部回归校验。'.repeat(120); // ~2640 汉字
+  const mediumStream: StreamChatFn = async function* () {
+    calls++;
+    yield { content: mediumSummary, finishReason: 'stop' };
+  };
+  const mediumRes = await compactMessages(mediumStream, longHistory, [], { manual: true, windowTokens: 1_000_000 });
+  assert.equal(calls, 1, '合理长度的中文摘要应一次通过，不额外重跑');
+  assert.ok(mediumRes.summary?.includes('DraftService.java'), '应保留完整摘要内容');
+  assert.ok(mediumRes.insight.estimatedTokens < mediumRes.beforeTokens, '压缩后 token 应明显下降');
+
+  // 12b. 极端超长摘要（> 硬上限）：自动触发一次精简请求，精简成功后采用精简版
+  let shrinkCalls = 0;
+  const hugeStream: StreamChatFn = async function* () {
+    shrinkCalls++;
+    if (shrinkCalls === 1) {
+      yield { content: '超长详细记录。\n'.repeat(2000), finishReason: 'stop' };
+      return;
+    }
+    yield { content: '精简后摘要：DraftService 等 6 个文件已完成修改并通过 36/36 测试。', finishReason: 'stop' };
+  };
+  const shrunkRes = await compactMessages(hugeStream, longHistory, [], { manual: true, windowTokens: 1_000_000 });
+  assert.equal(shrinkCalls, 2, '超硬上限时应自动发一次精简请求');
+  assert.ok(shrunkRes.summary?.includes('精简后摘要'), '应采纳精简后的摘要');
+
+  // 12c. 极端超长且精简也失败：降级为安全截断，仍能完成压缩而不报「摘要超过输出预算」
+  let fallbackCalls = 0;
+  const runawayStream: StreamChatFn = async function* () {
+    fallbackCalls++;
+    if (fallbackCalls === 1) {
+      yield { content: '失控复读内容😀\n'.repeat(5000), finishReason: 'stop' };
+      return;
+    }
+    throw new Error('精简请求超时');
+  };
+  const fallbackRes = await compactMessages(runawayStream, longHistory, [], { manual: true, windowTokens: 1_000_000 });
+  assert.equal(fallbackCalls, 2, '应先尝试一次精简再降级截断');
+  assert.ok(fallbackRes.summary?.includes('摘要过长已截断'), '精简失败时应降级为安全截断并附注提示');
+  assert.ok(fallbackRes.insight.estimatedTokens < fallbackRes.beforeTokens, '降级截断后仍应有效缩减上下文');
+}
+
 console.log('✓ @paw/kernel standalone tests passed');
