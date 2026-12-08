@@ -170,6 +170,20 @@ export function groupTasksByWorkspace(
     addCount(group.counts, status);
   }
 
+  // 「全部」视图下保留已登记但暂无会话的工作区，方便新建会话、切换或移除工作区
+  if (filter === 'all') {
+    for (const ws of knownWorkspaces) {
+      if (!ws || map.has(ws)) continue;
+      map.set(ws, {
+        key: ws,
+        label: baseName(ws),
+        workspaceRoot: ws,
+        sessions: [],
+        counts: emptyTaskCounts(),
+      });
+    }
+  }
+
   const groups = [...map.values()];
   for (const g of groups) {
     g.sessions.sort((a, b) => {

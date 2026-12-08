@@ -140,17 +140,23 @@ test('groupTasksByWorkspace 把同一仓库的 worktree 并行会话聚合到主
   assert.deepEqual(onlyWaiting[0].sessions.map((x) => x.session.id), ['wtWait']);
 });
 
-test('已归档会话自动排除在任务面板汇总与工作区分组之外', () => {
+test('已归档会话自动排除在任务面板汇总与工作区分组之外；空工作区在全部视图下保留', () => {
   const repo = '/repo/PawAgent';
+  const emptyRepo = '/repo/EmptyProject';
   const sessions: Session[] = [
     mkSession({ id: 'active1', workspace: repo, updatedAt: 2000 }),
     mkSession({ id: 'arch1', workspace: repo, archived: true, updatedAt: 3000 }),
   ];
   const counts = summarizeTaskCounts(sessions, { runningIds: new Set() });
   assert.equal(counts.total, 1);
-  const groups = groupTasksByWorkspace(sessions, [repo], { runningIds: new Set() });
-  assert.equal(groups.length, 1);
+  const groups = groupTasksByWorkspace(sessions, [repo, emptyRepo], { runningIds: new Set() });
+  assert.equal(groups.length, 2);
   assert.deepEqual(groups[0].sessions.map((x) => x.session.id), ['active1']);
+  assert.equal(groups[1].key, emptyRepo);
+  assert.equal(groups[1].sessions.length, 0);
+  // 指定状态筛选时不显示空工作区
+  const onlyDone = groupTasksByWorkspace(sessions, [repo, emptyRepo], { runningIds: new Set() }, 'done');
+  assert.equal(onlyDone.length, 1);
 });
 
 console.log(`\n${pass}/${total} 通过`);
