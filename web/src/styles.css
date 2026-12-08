@@ -2248,23 +2248,54 @@ button { font-family: inherit; cursor: pointer; }
 .task-filter button { border: 1px solid var(--line); background: none; color: var(--text-secondary); font-size: 12px; padding: 4px 10px; border-radius: 7px; cursor: pointer; }
 .task-filter button:hover { background: var(--soft); }
 .task-filter button.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); font-weight: 600; }
-.task-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-.task-item.disabled { opacity: 0.68; background: var(--soft); }
-.task-item-head { display: flex; align-items: center; gap: 8px; }
-.task-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); cursor: pointer; flex: 0 0 auto; }
-.task-dot.on { background: var(--success); }
-.task-name { font-size: 15px; font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-cron { font-size: 13px; color: var(--text-secondary); background: var(--line-light); padding: 2px 6px; border-radius: 4px; }
-.task-item-head button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; padding: 3px 5px; border-radius: 5px; }
-.task-item-head button:hover { color: var(--text-regular); background: var(--soft); }
-.task-item-head .task-toggle-btn { font-size: 12.5px; padding: 2px 8px; border: 1px solid var(--line); color: var(--brand); }
-.task-item-head .task-toggle-btn.on { color: var(--text-secondary); }
-.task-item-head .task-toggle-btn.on:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); background: #fef2f2; }
-.task-meta { font-size: 13px; color: var(--text-placeholder); margin: 6px 0 0 18px; }
-.task-history { margin: 8px 0 0 18px; display: grid; gap: 4px; }
-.task-run { font-size: 13px; color: var(--text-regular); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-run.ok::before { content: '✓ '; color: var(--success); }
-.task-run.fail::before { content: '✗ '; color: var(--danger); }
+.task-item {
+  border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+  background: #fff; transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.task-item:hover { border-color: color-mix(in srgb, var(--brand) 25%, var(--line)); box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); }
+.task-item.disabled { opacity: 0.72; background: var(--soft); }
+.task-item-head { display: flex; align-items: center; gap: 10px; }
+.task-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); cursor: pointer; flex: 0 0 auto; }
+.task-dot.on { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent); }
+.task-name { font-size: 15px; font-weight: 600; color: var(--ink); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.task-cron { font-size: 12.5px; color: var(--text-secondary); background: var(--soft); border: 1px solid var(--line-light); padding: 3px 8px; border-radius: 6px; }
+.task-item-head button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; padding: 4px 6px; border-radius: 6px; font-size: 13px; }
+.task-item-head button:hover { color: var(--ink); background: var(--soft); }
+.task-item-head .task-switch {
+  position: relative; width: 32px; height: 18px; padding: 0; border-radius: 999px;
+  background: var(--line); flex: 0 0 auto; transition: background 0.18s ease;
+}
+.task-item-head .task-switch:hover { background: color-mix(in srgb, var(--line) 80%, var(--ink) 20%); }
+.task-item-head .task-switch.on { background: var(--success); }
+.task-item-head .task-switch.on:hover { background: color-mix(in srgb, var(--success) 88%, #000); }
+.task-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.18s ease;
+}
+.task-switch.on .task-switch-thumb { transform: translateX(14px); }
+.task-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+  font-size: 13px; color: var(--text-secondary); margin: 8px 0 0 19px; cursor: pointer;
+}
+.task-model-tag {
+  flex: 0 0 auto; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-secondary); background: var(--soft); border: 1px solid var(--line-light);
+  padding: 1px 6px; border-radius: 5px;
+}
+.task-prompt-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-placeholder); }
+.task-skill-tag { flex: 0 0 auto; font-size: 11.5px; color: var(--brand); background: var(--brand-soft); padding: 1px 6px; border-radius: 5px; }
+.task-history {
+  margin: 12px 0 0 19px; padding-top: 10px; border-top: 1px solid var(--line-light);
+  display: grid; gap: 8px;
+}
+.task-run-empty { font-size: 13px; color: var(--text-placeholder); padding: 4px 0; }
+.task-run {
+  font-size: 13px; color: var(--text-regular); border-radius: 9px;
+  padding: 8px 11px; background: var(--soft); border: 1px solid var(--line-light);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.task-run:hover { border-color: var(--line); }
+.task-run.expanded { background: color-mix(in srgb, var(--soft) 60%, #fff); border-color: color-mix(in srgb, var(--brand) 28%, var(--line)); }
 
 /* 技能选择器 */
 .skill-chip { background: var(--brand-soft); color: var(--brand); }
@@ -2405,11 +2436,37 @@ button { font-family: inherit; cursor: pointer; }
 .skill-card-info small { font-size: 13.5px; color: var(--text-secondary); line-height: 1.5; }
 .skill-card-body { margin: 0; padding: 14px 16px; background: var(--soft); border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.7; color: var(--text-regular); white-space: pre-wrap; word-break: break-word; max-height: 500px; overflow: auto; }
 
-.task-meta { cursor: pointer; }
-.history-toggle { color: var(--accent); }
-.task-run-head { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 13px; color: var(--text-regular); }
-.task-run-preview { font-size: 13px; color: var(--text-secondary); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-run-full { margin: 5px 0 0; padding: 8px 10px; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; font-size: 13.5px; line-height: 1.6; color: var(--text-regular); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+.history-toggle { flex: 0 0 auto; color: var(--brand); font-weight: 500; font-size: 12.5px; white-space: nowrap; }
+.task-run-head {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 13px; color: var(--ink); text-align: left;
+}
+.task-run-badge {
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+  border-radius: 50%; font-size: 11px; font-weight: 700; flex: 0 0 auto;
+}
+.task-run-badge.ok { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
+.task-run-badge.fail { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.task-run-time { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+.task-run-dur {
+  font-size: 11.5px; color: var(--text-secondary); background: #fff;
+  border: 1px solid var(--line-light); padding: 0 6px; border-radius: 999px; font-variant-numeric: tabular-nums;
+}
+.task-run-caret { margin-left: auto; font-size: 12px; color: var(--text-placeholder); }
+.task-run-head:hover .task-run-caret { color: var(--brand); }
+.task-run-preview {
+  font-size: 13px; color: var(--text-secondary); margin: 5px 0 0 24px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.task-run-full {
+  margin: 8px 0 0; padding: 12px 14px; background: #fff; border: 1px solid var(--line-light);
+  border-radius: 8px; font-size: 13.5px; line-height: 1.65; color: var(--text-regular);
+  max-height: 380px; overflow-y: auto;
+}
+.task-run-md .md > :first-child { margin-top: 0; }
+.task-run-md .md > :last-child { margin-bottom: 0; }
+.task-run-md .md p { margin: 0.45em 0; }
+.task-run-md .md blockquote { margin: 0.5em 0; }
 
 /* MCP 卡片页 */
 .mcp-toolbar { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }

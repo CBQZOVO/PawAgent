@@ -3,6 +3,19 @@ import { CalendarDays, Check, ChevronDown, ChevronRight, Clock, Play, Plus, Spar
 import type { ScheduledTask, TaskRun } from '@paw/shared';
 import { getModels, getSkills, getTaskRuns, getTasks, putTask, delTask, type ModelInfo } from '../api/client';
 import ModelMenu from './ModelMenu';
+import Markdown from './Markdown';
+
+/** 折叠态单行预览去掉常见 Markdown 标记，避免满屏 ** 和 > */
+function stripMdPreview(s: string, max = 110): string {
+  const flat = s
+    .replace(/```[\s\S]*?```/g, '[代码块]')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/^[#>\-*+\s]+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return flat.length > max ? flat.slice(0, max) + '…' : flat;
+}
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -286,33 +299,58 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
                       <code className="task-cron">{repeatLabel(t)} {t.time}</code>
                       <button
                         type="button"
-                        className={'task-toggle-btn' + (t.enabled ? ' on' : '')}
+                        role="switch"
+                        aria-checked={t.enabled}
+                        aria-label={t.enabled ? `停用定时任务 ${t.name}` : `启用定时任务 ${t.name}`}
+                        className={'task-switch' + (t.enabled ? ' on' : '')}
                         onClick={() => toggle(t)}
-                        title={t.enabled ? '停用此定时任务' : '启用此定时任务'}
+                        title={t.enabled ? '已启用，点击停用' : '已停用，点击启用'}
                       >
-                        {t.enabled ? '停用' : '启用'}
+                        <span className="task-switch-thumb" />
                       </button>
                       <button type="button" onClick={() => openEdit(t)} title="编辑">编辑</button>
                       <button type="button" onClick={() => runNow(t)} title="立即运行"><Play size={12} /></button>
                       <button type="button" onClick={() => remove(t.id)} title="删除"><Trash2 size={12} /></button>
                     </div>
                     <div className="task-meta" onClick={() => showHistory(t)} title="点击查看执行历史">
-                      {t.model} · {t.prompt.slice(0, 70)}{t.skillIds?.length ? ` · 技能: ${t.skillIds.join(',')}` : ''}
-                      {t.lastRun && <span className="history-toggle"> · 执行历史 ▾</span>}
+                      <span className="task-model-tag">{t.model}</span>
+                      <span className="task-prompt-preview">{t.prompt.slice(0, 90)}{t.prompt.length > 90 ? '…' : ''}</span>
+                      {t.skillIds?.length ? <span className="task-skill-tag">技能: {t.skillIds.join(', ')}</span> : null}
+                      {t.lastRun && (
+                        <span className={'history-toggle' + (runs[t.id] ? ' open' : '')}>
+                          执行历史 {runs[t.id] ? '▴' : '▾'}
+                        </span>
+                      )}
                     </div>
                     {runs[t.id] && (
                       <div className="task-history">
-                        {runs[t.id].length === 0 && <div className="task-run">暂无执行记录</div>}
-                        {runs[t.id].map((r) => (
-                          <div key={r.id} className={'task-run ' + (r.ok ? 'ok' : 'fail')}>
-                            <button className="task-run-head" onClick={() => setExpandedRun(expandedRun === r.id ? null : r.id)}>
-                              {new Date(r.at).toLocaleString()} · {r.seconds.toFixed(1)}s {expandedRun === r.id ? '▴' : '▾'}
-                            </button>
-                            {expandedRun === r.id
-                              ? <pre className="task-run-full">{r.output}</pre>
-                              : <div className="task-run-preview">{r.output.slice(0, 100)}…</div>}
-                          </div>
-                        ))}
+                        {runs[t.id].length === 0 && <div className="task-run-empty">暂无执行记录</div>}
+                        {runs[t.id].map((r) => {
+                          const open = expandedRun === r.id;
+                          return (
+                            <div key={r.id} className={'task-run ' + (r.ok ? 'ok' : 'fail') + (open ? ' expanded' : '')}>
+                              <button
+                                type="button"
+                                className="task-run-head"
+                                onClick={() => setExpandedRun(open ? null : r.id)}
+                              >
+                                <span className={'task-run-badge ' + (r.ok ? 'ok' : 'fail')}>{r.ok ? '✓' : '✗'}</span>
+                                <span className="task-run-time">{new Date(r.at).toLocaleString('zh-CN')}</span>
+                                <span className="task-run-dur">{r.seconds.toFixed(1)}s</span>
+                                <span className="task-run-caret">{open ? '收起 ▴' : '展开 ▾'}</span>
+                              </button>
+                              {open ? (
+                                <div className="task-run-full task-run-md">
+                                  <Markdown>{r.output}</Markdown>
+                                </div>
+                              ) : (
+                                <div className="task-run-preview" onClick={() => setExpandedRun(r.id)}>
+                                  {stripMdPreview(r.output)}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
