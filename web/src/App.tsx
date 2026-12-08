@@ -569,8 +569,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       const a = el?.closest?.('a[href]') as HTMLAnchorElement | null;
-      if (!a || a.closest('.browser-panel')) return;
-      const url = normalizeBrowserUrl(a.getAttribute('href'));
+      // 放行内置浏览器内部、显式 download 链接（如「导出会话 JSON」）以及同源相对路径/blob/data/锚点链接
+      if (!a || a.closest('.browser-panel') || a.hasAttribute('download')) return;
+      const href = a.getAttribute('href')?.trim();
+      if (!href || href.startsWith('/') || href.startsWith('#') || /^(blob|data|mailto|tel):/i.test(href)) return;
+      const url = normalizeBrowserUrl(href);
       if (!url) return;
       e.preventDefault();
       openBrowserUrl(url, `link:${url}`);

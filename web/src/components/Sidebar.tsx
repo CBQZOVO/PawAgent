@@ -2,9 +2,9 @@ import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDrag
 import { createPortal } from 'react-dom';
 import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
-  Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
+  Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
-  Search, Shield, Sparkles, Trash2, Upload, X,
+  Search, Shield, Sparkles, Trash2, X,
 } from 'lucide-react';
 import type { Session, SessionPermission, SessionSearchResult } from '@paw/shared';
 import { getWorkspace, searchSessionsApi, setWorkspace, WORKSPACE_CHANGED, type PluginPageInfo, type SearchProvider, type WorkspaceInfo } from '../api/client';
@@ -555,14 +555,14 @@ function Sidebar({
                   if (file) onImportSessions(file);
                 }}
               />
-              <Tips label="导入会话 JSON（工具输出可能含敏感信息，请确认后再分享）">
+              <Tips label="导入会话 JSON">
                 <button
                   type="button"
                   className="side-import-btn"
                   aria-label="导入会话"
                   onClick={() => importInputRef.current?.click()}
                 >
-                  <Upload size={15} />
+                  <Import size={15} />
                 </button>
               </Tips>
             </>

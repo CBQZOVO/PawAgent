@@ -38,7 +38,7 @@ const desktop = () => (window as unknown as {
 /** 只放行 http/https，阻止 javascript:/file: 这类地址；裸域名补 https，本机地址补 http */
 export function normalizeBrowserUrl(raw?: string | null): string | null {
   const s = (raw ?? '').trim();
-  if (!s) return null;
+  if (!s || s.startsWith('/') || s.startsWith('#')) return null;
   const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(s);
   const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `${local ? 'http' : 'https'}://${s}`;
   try {
