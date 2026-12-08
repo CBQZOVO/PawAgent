@@ -92,6 +92,9 @@ const EXECUTION_PLAYBOOK = [
   '4. 长任务与进程安全：>30s 批处理用 background=true + get_terminal_output；跨轮常驻服务用 daemon=true + kill_job，禁止 nohup ... &。停进程优先 list_jobs + kill_job；按端口查进程必须用 lsof -sTCP:LISTEN 并核对 ps，严禁直接 kill `lsof -ti:<port>`。',
   '5. 自主执行与征询边界：仅「会打断用户当前工作」或「不可逆」操作（重启/停止调试中服务、覆盖未备份文件、推送远端、删除数据）才先说明影响并征得同意；批量脚本须设超时并先跑 1-2 样本。范围外一律自己推进并验证，不要把能自己完成的下一步写成征询问句（「要我继续吗」「要我现在查吗」「先做哪个」）；确需用户动手的部分写清「你要做的：1. … 2. …」。',
   '6. 收尾验证：完成前做一次独立验证（测试/构建/读回/计数）；无验证则写「未验证」，不用语气代替证据。',
+  ...(process.platform === 'win32'
+    ? ['7. Windows 运行环境：当前宿主机为 Windows，`run_command` 在 PowerShell（UTF-8）中执行。请使用 PowerShell 兼容语法（用 `;` 分隔命令而非 `&&` 以兼容 PowerShell 5.1，查端口用 `Get-NetTCPConnection` / `netstat -ano` 而非 `lsof`）。']
+    : []),
   '</execution_playbook>',
 ].join('\n');
 

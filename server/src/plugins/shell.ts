@@ -4,6 +4,7 @@ import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
 import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
+import { buildWindowsPowerShellSpawn, decodeProcessOutput } from '../tools/win-shell.js';
 import { RUN_PYTHON_SCHEMA, executeRunPython } from '../tools/python.js';
 import { SQL_QUERY_SCHEMA, executeSqlQuery } from '../tools/sql.js';
 import { spillLargeOutput } from '../tools/output-guard.js';
@@ -33,8 +34,10 @@ function runProcess(file: string, args: string[] | null, opts: RunOptions): Prom
       child.stdin.on('error', () => { /* 子进程提前退出时的 EPIPE 忽略，由 close 退出码报错 */ });
       child.stdin.end(opts.input, 'utf-8');
     }
-    let out = '';
-    let err = '';
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let progressTimer: ReturnType<typeof setInterval> | undefined;
@@ -54,6 +57,8 @@ function runProcess(file: string, args: string[] | null, opts: RunOptions): Prom
       fn();
     };
     const finishWithCode = (code: number | null) => settle(() => {
+      const out = decodeProcessOutput(Buffer.concat(outChunks));
+      const err = decodeProcessOutput(Buffer.concat(errChunks));
       if (code === 0) {
         resolve({ stdout: out, stderr: err });
         return;
@@ -97,8 +102,12 @@ function runProcess(file: string, args: string[] | null, opts: RunOptions): Prom
       progressTimer.unref?.();
     }
 
-    child.stdout?.on('data', (d: Buffer) => { if (out.length < 4e6) out += d.toString(); });
-    child.stderr?.on('data', (d: Buffer) => { if (err.length < 4e6) err += d.toString(); });
+    child.stdout?.on('data', (d: Buffer) => {
+      if (outBytes < 4e6) { outChunks.push(d); outBytes += d.length; }
+    });
+    child.stderr?.on('data', (d: Buffer) => {
+      if (errBytes < 4e6) { errChunks.push(d); errBytes += d.length; }
+    });
     child.on('error', (e) => settle(() => reject(e)));
     child.on('exit', (code) => {
       exitDrainTimer = setTimeout(() => finishWithCode(code), 200);
@@ -109,6 +118,10 @@ function runProcess(file: string, args: string[] | null, opts: RunOptions): Prom
 }
 
 export function runShell(cmd: string, opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
+  if (process.platform === 'win32') {
+    const ps = buildWindowsPowerShellSpawn(cmd);
+    return runProcess(ps.file, ps.args, opts);
+  }
   return runProcess(cmd, null, opts);
 }
 

@@ -1,4 +1,4 @@
-# Paw：Windows(amd64) 自包含打包（对应 macOS 的 build-app.sh）
+﻿# Paw：Windows(amd64) 自包含打包（对应 macOS 的 build-app.sh）
 #
 # 用法（在 Windows 上的仓库根目录，PowerShell 7+）：
 #   pnpm install 先跑过，然后：
@@ -12,6 +12,12 @@
 # - 内置 node.exe：不依赖用户 PATH，也不用 Electron 的 execPath；
 # - Office 引擎不进包：首次打开文档时询问用户，确认后下载到 ~/.paw/office/。
 $ErrorActionPreference = 'Stop'
+# 统一控制台与管道输出为无 BOM UTF-8，避免 Windows PowerShell 5.1 中文日志乱码
+try {
+    [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {}
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 # 原生命令（pnpm/tsc）退出码非 0 时直接中断：不设这个，pnpm build 失败会拿着旧 dist 继续打包
 $PSNativeCommandUseErrorActionPreference = $true
 $T0 = Get-Date

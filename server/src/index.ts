@@ -92,6 +92,7 @@ import { describeImage, isVisionSupported, modelCanSeeImages } from './vision.js
 import { addRun, deleteTask, getTask, listRuns, listTasks, touchTask, upsertTask } from './db.js';
 import { composeChatMessages } from './chat-input.js';
 import { buildReferencedSessionsBlock } from './tools/session-read.js';
+import { buildWindowsPowerShellSpawn, decodeProcessOutput } from './tools/win-shell.js';
 import { listSessionAttachments, persistAttachments } from './attachments.js';
 import { generateTitle } from './title.js';
 import {
@@ -487,14 +488,16 @@ app.post('/api/workspace/pick', async (c) => {
   const run = promisify(execFile);
   try {
     if (process.platform === 'win32') {
-      const ps = [
+      const psScript = [
         'Add-Type -AssemblyName System.Windows.Forms',
         '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
         '$d.Description = "选择 Paw 工作区目录"',
         'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }',
-      ].join('; ');
-      const { stdout } = await run('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], { timeout: 120000, windowsHide: true });
-      return c.json({ root: stdout.trim().replace(/[\\/]+$/, '') || null });
+      ].join('\n');
+      const ps = buildWindowsPowerShellSpawn(psScript, { sta: true });
+      const { stdout } = await run(ps.file, ps.args, { timeout: 120000, windowsHide: true, encoding: 'buffer' });
+      const text = decodeProcessOutput(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+      return c.json({ root: text.trim().replace(/[\\/]+$/, '') || null });
     }
     if (process.platform === 'darwin') {
       const script = [

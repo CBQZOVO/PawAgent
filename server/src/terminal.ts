@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as pty from 'node-pty';
 import { buildShellEnv } from './tools/background.js';
+import { buildWindowsInteractivePsArgs, resolveWindowsPowerShell } from './tools/win-shell.js';
 
 export const CH_STDIN = 0;
 export const CH_STDOUT = 1;
@@ -46,10 +47,12 @@ function clampSize(n: unknown, def: number, max: number): number {
   return Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), max) : def;
 }
 
-/** 用户默认 shell：$SHELL 优先，其次 macOS 常见路径，最后 /bin/sh；Windows 用 PowerShell */
+/** 用户默认 shell：$SHELL 优先，其次 macOS 常见路径，最后 /bin/sh；Windows 优先 PowerShell（pwsh → powershell.exe → ComSpec） */
 export function defaultShell(): string {
   if (process.platform === 'win32') {
-    return process.env.ComSpec && existsSync(process.env.ComSpec) ? process.env.ComSpec : 'powershell.exe';
+    const ps = resolveWindowsPowerShell();
+    if (existsSync(ps.exe)) return ps.exe;
+    return process.env.ComSpec && existsSync(process.env.ComSpec) ? process.env.ComSpec : ps.exe;
   }
   const candidates = [process.env.SHELL, '/bin/zsh', '/bin/bash', '/usr/bin/bash', '/bin/sh'];
   for (const c of candidates) if (c && existsSync(c)) return c;
@@ -60,11 +63,11 @@ export function defaultShell(): string {
  * node-pty 启动参数：macOS/Linux 必须 -l -i。
  * GUI App 的 process.env.PATH 通常只有 /usr/bin:/bin:/usr/sbin:/sbin，
  * 非 login shell 不会读 ~/.zprofile / ~/.zlogin，用户自己装的命令（如 /usr/local/bin/skill）就找不到。
- * Windows 仅 PowerShell 传 -NoLogo，cmd.exe 不传参。
+ * Windows PowerShell 自动切换 UTF-8（代码页 65001 + OutputEncoding 无 BOM），避免 xterm 中文乱码；cmd.exe 不传参。
  */
 function shellArgs(shell: string): string[] {
   if (process.platform === 'win32') {
-    return /powershell|pwsh/i.test(shell) ? ['-NoLogo'] : [];
+    return /powershell|pwsh/i.test(shell) ? buildWindowsInteractivePsArgs() : [];
   }
   return ['-l', '-i'];
 }

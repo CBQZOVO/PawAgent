@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ToolProgress, ToolSchema } from '@paw/shared';
+import { buildWindowsPowerShellSpawn, decodeProcessOutput, withWindowsUtf8Env } from './win-shell.js';
 
 const EXTRA_PATH_DIRS = [
   '/opt/homebrew/bin',
@@ -128,7 +129,9 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
     ? [path.join(homedir(), '.local', 'bin'), path.join(homedir(), '.cargo', 'bin')]
     : [...(nvmNodeBin ? [nvmNodeBin] : []), ...EXTRA_PATH_DIRS];
   const missing = extraDirs.filter((d) => !hasDir(d) && existsSync(d));
-  if (!missing.length && parts.some((d) => /conda|anaconda|miniconda|miniforge/i.test(d))) return process.env;
+  if (!missing.length && parts.some((d) => /conda|anaconda|miniconda|miniforge/i.test(d))) {
+    return withWindowsUtf8Env(process.env);
+  }
 
   let insertAt = 0;
   while (insertAt < parts.length && /venv|conda|nvm|pyenv|fnm|volta/i.test(parts[insertAt])) insertAt++;
@@ -142,9 +145,9 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
       if (existsSync(b) && !hasDir(b)) toInsert.unshift(b);
     }
   }
-  if (!toInsert.length) return process.env;
+  if (!toInsert.length) return withWindowsUtf8Env(process.env);
   const merged = [...parts.slice(0, insertAt), ...toInsert, ...parts.slice(insertAt)];
-  return { ...process.env, [pathKey]: merged.join(path.delimiter) };
+  return withWindowsUtf8Env({ ...process.env, [pathKey]: merged.join(path.delimiter) });
 }
 
 interface Job {
@@ -231,19 +234,31 @@ export function startBackgroundJob(
   evictOldJobs();
   const daemon = opts?.daemon === true;
   const id = `job-${++seq}-${Date.now().toString(36)}`;
-  // POSIX 用 detached 当进程组 leader 便于 kill(-pid)；Windows 不开 detached 且设 windowsHide 避免弹黑框
-  const proc = spawn(cmd, {
-    shell: true, cwd, env: buildShellEnv(),
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  // POSIX 用 detached 当进程组 leader 便于 kill(-pid)；
+  // Windows 走 PowerShell UTF-8 EncodedCommand（避免 cmd.exe CP936 乱码），不开 detached 且设 windowsHide 避免弹黑框
+  const env = buildShellEnv();
+  const proc = process.platform === 'win32'
+    ? (() => {
+        const ps = buildWindowsPowerShellSpawn(cmd);
+        return spawn(ps.file, ps.args, {
+          shell: false, cwd, env,
+          detached: false,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      })()
+    : spawn(cmd, {
+        shell: true, cwd, env,
+        detached: true,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
   const job: Job = {
     id, cmd, cwd, proc, daemon, chunks: [], bytes: 0,
     status: 'running', exitCode: null, startedAt: Date.now(), readCursor: 0,
   };
-  proc.stdout?.on('data', (d: Buffer) => pushChunk(job, d.toString()));
-  proc.stderr?.on('data', (d: Buffer) => pushChunk(job, '[stderr] ' + d.toString()));
+  proc.stdout?.on('data', (d: Buffer) => pushChunk(job, decodeProcessOutput(d)));
+  proc.stderr?.on('data', (d: Buffer) => pushChunk(job, '[stderr] ' + decodeProcessOutput(d)));
   proc.on('exit', (code) => {
     job.status = job.status === 'killed' ? 'killed' : 'exited';
     job.exitCode = code;
