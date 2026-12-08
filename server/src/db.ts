@@ -46,6 +46,33 @@ db.exec(`
       SELECT turn_id FROM turn_traces WHERE session_id=NEW.session_id ORDER BY at DESC LIMIT -1 OFFSET 100
     );
   END;
+  -- 轻量历史消息检索索引：仅存 user/assistant 纯文本，剥离 base64 图片与工具输出，配合 FTS5 trigram 实现毫秒级全文搜索
+  CREATE TABLE IF NOT EXISTS session_search_index (
+    rowid INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    msg_idx INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    text_lower TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_ssi_session ON session_search_index(session_id);
+  CREATE TABLE IF NOT EXISTS session_search_meta (
+    session_id TEXT PRIMARY KEY,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE VIRTUAL TABLE IF NOT EXISTS session_search_fts USING fts5(
+    text,
+    content='session_search_index',
+    content_rowid='rowid',
+    tokenize='trigram'
+  );
+  CREATE TRIGGER IF NOT EXISTS ssi_ai AFTER INSERT ON session_search_index BEGIN
+    INSERT INTO session_search_fts(rowid, text) VALUES (NEW.rowid, NEW.text);
+  END;
+  CREATE TRIGGER IF NOT EXISTS ssi_ad AFTER DELETE ON session_search_index BEGIN
+    INSERT INTO session_search_fts(session_search_fts, rowid, text) VALUES ('delete', OLD.rowid, OLD.text);
+  END;
 `);
 // 旧库补 meta 列（存 workspace/source/taskId 等会话归属，避免刷新后丢失）
 try {
@@ -225,52 +252,157 @@ export function getSession(id: string): Session | null {
   } : null;
 }
 
-/** 历史消息正文检索：只扫普通会话的 user/assistant 文本块，忽略工具输出与 task/subagent 内部会话 */
+const delSearchIndexStmt = db.prepare('DELETE FROM session_search_index WHERE session_id=?');
+const insSearchIndexStmt = db.prepare(
+  'INSERT INTO session_search_index(session_id, msg_idx, message_id, role, text, text_lower) VALUES(?,?,?,?,?,?)',
+);
+const upsertSearchMetaStmt = db.prepare(`INSERT INTO session_search_meta(session_id, updated_at) VALUES(?,?)
+  ON CONFLICT(session_id) DO UPDATE SET updated_at=excluded.updated_at`);
+
+/** 重建单个会话的轻量文本索引（仅普通会话的 user/assistant 纯文本，忽略工具输出与 task/subagent） */
+function reindexSessionMessages(
+  sessionId: string,
+  updatedAt: number,
+  source: Session['source'] | undefined,
+  messages: readonly ViewMessage[],
+): void {
+  delSearchIndexStmt.run(sessionId);
+  if (source !== 'task' && source !== 'subagent') {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+      const flat = messageText(m).replace(/\s+/g, ' ').trim();
+      if (!flat) continue;
+      insSearchIndexStmt.run(sessionId, i, m.id, m.role, flat, flat.toLowerCase());
+    }
+  }
+  upsertSearchMetaStmt.run(sessionId, updatedAt);
+}
+
+/** 增量补齐尚未建索引或已更新的历史会话（逐条按 id 读取，绝不把全库大 JSON 一次性读入内存） */
+function syncMissingSearchIndex(maxBatch?: number): number {
+  const limitSql = maxBatch ? ` LIMIT ${Math.max(1, Math.floor(maxBatch))}` : '';
+  const stale = db.prepare(`
+    SELECT s.id, s.updated_at, s.meta
+    FROM sessions s
+    LEFT JOIN session_search_meta m ON s.id = m.session_id
+    WHERE m.session_id IS NULL OR m.updated_at != s.updated_at
+    ORDER BY s.updated_at DESC${limitSql}
+  `).all() as unknown as { id: string; updated_at: number; meta: string | null }[];
+  if (!stale.length) return 0;
+
+  const getMsgsStmt = db.prepare('SELECT messages FROM sessions WHERE id=?');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const row of stale) {
+      const meta = parseSessionMeta(row.meta);
+      let msgs: ViewMessage[] = [];
+      if (meta.source !== 'task' && meta.source !== 'subagent') {
+        const raw = getMsgsStmt.get(row.id) as { messages?: string } | undefined;
+        if (raw?.messages) {
+          try {
+            const parsed = JSON.parse(raw.messages);
+            if (Array.isArray(parsed)) msgs = parsed as ViewMessage[];
+          } catch { /* 忽略损坏 JSON */ }
+        }
+      }
+      reindexSessionMessages(row.id, row.updated_at, meta.source, msgs);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return stale.length;
+}
+
+// 启动后空闲时分批预热旧会话搜索索引（unref 避免阻塞单测/CLI 进程退出）
+function scheduleSearchIndexWarmup(): void {
+  const tick = () => {
+    try {
+      const n = syncMissingSearchIndex(10);
+      if (n >= 10) setTimeout(tick, 30).unref?.();
+    } catch { /* 预热失败不影响主流程，查询时会兜底同步 */ }
+  };
+  setTimeout(tick, 500).unref?.();
+}
+scheduleSearchIndexWarmup();
+
+interface SearchCandidateRow {
+  session_id: string;
+  title: string;
+  updated_at: number;
+  meta: string | null;
+  message_id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  text_lower: string;
+}
+
+/** 历史消息正文检索：走轻量纯文本索引 + FTS5 trigram，毫秒级响应，不读大 JSON 与 base64 */
 export function searchSessions(
   query: string,
   opts: { workspace?: string; limit?: number } = {},
 ): SessionSearchResult[] {
-  const needle = query.trim().toLowerCase();
+  const needle = query.trim().replace(/\s+/g, ' ').toLowerCase();
   if (!needle) return [];
   const limit = Math.min(50, Math.max(1, Math.floor(opts.limit ?? 50)));
-  const rows = db.prepare('SELECT id, title, messages, updated_at, meta FROM sessions ORDER BY updated_at DESC')
-    .all() as unknown as SessionRow[];
+  // 确保任何尚未预热的新/旧会话都已入索引（日常 0 行待同步，耗时 <0.1ms）
+  syncMissingSearchIndex();
+
+  const fetchLimit = opts.workspace ? Math.min(400, limit * 8) : limit;
+  let rows: SearchCandidateRow[] = [];
+  let usedFts = false;
+
+  // >=3 字符走 FTS5 trigram 倒排索引（毫秒级）；<3 字符或 FTS 异常时回退轻量表 instr 扫描
+  if (needle.length >= 3) {
+    try {
+      const ftsQuery = `"${needle.replace(/"/g, '""')}"`;
+      rows = db.prepare(`
+        SELECT i.session_id, s.title, s.updated_at, s.meta, i.message_id, i.role, i.text, i.text_lower
+        FROM session_search_fts f
+        JOIN session_search_index i ON i.rowid = f.rowid
+        JOIN sessions s ON s.id = i.session_id
+        WHERE session_search_fts MATCH ?
+        ORDER BY s.updated_at DESC, i.msg_idx DESC
+        LIMIT ?
+      `).all(ftsQuery, fetchLimit) as unknown as SearchCandidateRow[];
+      usedFts = true;
+    } catch {
+      rows = [];
+    }
+  }
+  if (!usedFts) {
+    rows = db.prepare(`
+      SELECT i.session_id, s.title, s.updated_at, s.meta, i.message_id, i.role, i.text, i.text_lower
+      FROM session_search_index i
+      JOIN sessions s ON s.id = i.session_id
+      WHERE instr(i.text_lower, ?) > 0
+      ORDER BY s.updated_at DESC, i.msg_idx DESC
+      LIMIT ?
+    `).all(needle, fetchLimit) as unknown as SearchCandidateRow[];
+  }
+
   const results: SessionSearchResult[] = [];
   for (const r of rows) {
     const meta = parseSessionMeta(r.meta);
     if (meta.source === 'task' || meta.source === 'subagent') continue;
     if (opts.workspace && meta.workspace !== opts.workspace) continue;
-    // 廉价预判：只取一段不含转义的纯文字做 includes，避免 JSON 里的 \n / \" 造成假阴性。
-    // 找不到安全探针时不做预判，宁可慢一点也不能漏结果。
-    const probe = needle.split(/\s+/).find((t) => /^[a-z0-9]{2,}$/.test(t));
-    if (probe && !r.messages.toLowerCase().includes(probe)) continue;
-    let msgs: ViewMessage[];
-    try {
-      const parsed = JSON.parse(r.messages);
-      if (!Array.isArray(parsed)) continue;
-      msgs = parsed as ViewMessage[];
-    } catch { continue; }
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
-      const flat = messageText(m).replace(/\s+/g, ' ').trim();
-      if (!flat) continue;
-      const idx = flat.toLowerCase().indexOf(needle);
-      if (idx < 0) continue;
-      const start = Math.max(0, idx - 60);
-      const end = Math.min(flat.length, idx + needle.length + 60);
-      const snippet = (start > 0 ? '…' : '') + flat.slice(start, end) + (end < flat.length ? '…' : '');
-      results.push({
-        sessionId: r.id,
-        title: r.title,
-        updatedAt: r.updated_at,
-        ...(meta.workspace ? { workspace: meta.workspace } : {}),
-        messageId: m.id,
-        role: m.role,
-        snippet,
-      });
-      if (results.length >= limit) return results;
-    }
+    const idx = r.text_lower.indexOf(needle);
+    if (idx < 0) continue;
+    const start = Math.max(0, idx - 60);
+    const end = Math.min(r.text.length, idx + needle.length + 60);
+    const snippet = (start > 0 ? '…' : '') + r.text.slice(start, end) + (end < r.text.length ? '…' : '');
+    results.push({
+      sessionId: r.session_id,
+      title: r.title,
+      updatedAt: r.updated_at,
+      ...(meta.workspace ? { workspace: meta.workspace } : {}),
+      messageId: r.message_id,
+      role: r.role,
+      snippet,
+    });
+    if (results.length >= limit) break;
   }
   return results;
 }
@@ -418,9 +550,17 @@ export function getSessionUsage(sessionId: string): SessionUsage {
 }
 
 export function upsertSession(s: Session): void {
-  db.prepare(`INSERT INTO sessions(id,title,messages,updated_at,meta) VALUES(?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET title=excluded.title, messages=excluded.messages, updated_at=excluded.updated_at, meta=excluded.meta`)
-    .run(s.id, s.title, JSON.stringify(s.messages), s.updatedAt, serializeSessionMeta(s));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(`INSERT INTO sessions(id,title,messages,updated_at,meta) VALUES(?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, messages=excluded.messages, updated_at=excluded.updated_at, meta=excluded.meta`)
+      .run(s.id, s.title, JSON.stringify(s.messages), s.updatedAt, serializeSessionMeta(s));
+    reindexSessionMessages(s.id, s.updatedAt, s.source, s.messages || []);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function upsertSessions(list: Session[]): void {
@@ -432,6 +572,7 @@ export function upsertSessions(list: Session[]): void {
   try {
     for (const s of list) {
       stmt.run(s.id, s.title, JSON.stringify(s.messages), s.updatedAt, serializeSessionMeta(s));
+      reindexSessionMessages(s.id, s.updatedAt, s.source, s.messages || []);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -524,11 +665,13 @@ function removeSessionData(id?: string): void {
   db.exec('BEGIN IMMEDIATE');
   try {
     if (id === undefined) {
-      db.exec('DELETE FROM context_checkpoints; DELETE FROM context_samples; DELETE FROM turn_traces; DELETE FROM sessions');
+      db.exec('DELETE FROM context_checkpoints; DELETE FROM context_samples; DELETE FROM turn_traces; DELETE FROM session_search_index; DELETE FROM session_search_meta; DELETE FROM sessions');
     } else {
       db.prepare('DELETE FROM context_checkpoints WHERE session_id=?').run(id);
       db.prepare('DELETE FROM context_samples WHERE session_id=?').run(id);
       db.prepare('DELETE FROM turn_traces WHERE session_id=?').run(id);
+      db.prepare('DELETE FROM session_search_index WHERE session_id=?').run(id);
+      db.prepare('DELETE FROM session_search_meta WHERE session_id=?').run(id);
       db.prepare('DELETE FROM sessions WHERE id=?').run(id);
     }
     db.exec('COMMIT');

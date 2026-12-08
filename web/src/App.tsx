@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Search, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
@@ -13,6 +13,8 @@ import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredMod
 import { useAttachments } from './hooks/useAttachments';
 import { useSessions } from './hooks/useSessions';
 import Composer, { type BtwState, type QueuedMessage } from './components/Composer';
+import ChatFindBar from './components/ChatFindBar';
+import { isChatFindShortcut } from './lib/chat-find';
 import MessageRow from './components/MessageRow';
 import type { PermissionAskItem } from './components/PermissionCard';
 import TracePanel from './components/TracePanel';
@@ -615,6 +617,35 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // 对话内查找（Cmd/Ctrl+F）状态
+  const [chatFindOpen, setChatFindOpen] = useState(false);
+  const [chatFindTick, setChatFindTick] = useState(0);
+  const [chatFindSeed, setChatFindSeed] = useState<string | undefined>(undefined);
+  const openChatFind = useCallback((seed?: string) => {
+    setChatFindSeed(seed || undefined);
+    setChatFindOpen(true);
+    setChatFindTick((n) => n + 1);
+  }, []);
+
+  // 对话内查找快捷键：macOS Cmd+F / Windows & Linux Ctrl+F（不抢占 Monaco 编辑器、终端或弹窗内的查找）
+  useEffect(() => {
+    const onFindKey = (e: KeyboardEvent) => {
+      if (!isChatFindShortcut(e)) return;
+      if (page !== 'chat') return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.monaco-editor, .xterm, .modal-backdrop')) return;
+      e.preventDefault();
+      let seed: string | undefined;
+      if (!target?.closest('.chat-find-bar')) {
+        const sel = window.getSelection()?.toString().trim();
+        if (sel && !sel.includes('\n') && sel.length <= 80) seed = sel;
+      }
+      openChatFind(seed);
+    };
+    window.addEventListener('keydown', onFindKey);
+    return () => window.removeEventListener('keydown', onFindKey);
+  }, [page, openChatFind]);
+
   // 空会话的显式工作区：顶部新会话=null；工作区 + =该工作区；null=未指定（沿用当前工作区）
   const nextWorkspaceRef = useRef<{ value: string | null } | null>(null);
   // 并行会话待办：侧栏点了「worktree 隔离」的源仓库。worktree 要等首条消息发出时才创建
@@ -633,7 +664,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   useEffect(() => { setPreviewRequest(null); }, [activeId]);
   /** 当前会话里所有可预览文件（仅在预览面板打开时扫描消息，避免流式期间每个增量遍历整段会话） */
   const previewFiles: PreviewFile[] = useMemo(
-    () => (filePanelOpen ? collectPreviewFiles(active?.messages || []) : []),
+    () => (filePanelOpen ? collectPreviewFiles(active?.messages || [], active?.workspace || ideRoot || '') : []),
     [filePanelOpen, active?.messages],
   );
 
@@ -2305,6 +2336,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               </button>
             </Tips>
           )}
+          <Tips label="在对话内查找（⌘F / Ctrl+F）">
+            <button className={'topbar-icon' + (chatFindOpen ? ' active' : '')} aria-label="在对话内查找"
+              onClick={() => chatFindOpen ? setChatFindOpen(false) : openChatFind()}>
+              <Search size={15} />
+            </button>
+          </Tips>
           <Tips label={browserOpen ? '关闭内置浏览器' : '打开内置浏览器'}>
             <button className={'topbar-icon' + (browserOpen ? ' active' : '')} aria-label="内置浏览器"
               onClick={() => setBrowserOpen((v) => !v)}>
@@ -2333,6 +2370,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           )}
         </header>
         <div className="messages-wrap">
+          <ChatFindBar
+            open={chatFindOpen}
+            initialQuery={chatFindSeed}
+            focusTick={chatFindTick}
+            containerRef={bottom.ref}
+            contentKey={`${activeId}:${active?.messages.length ?? 0}:${active?.updatedAt ?? 0}`}
+            onClose={() => setChatFindOpen(false)}
+          />
           <div className="messages" ref={bottom.ref} onScroll={bottom.onScroll}
             onDragOver={(e) => { if (hasDroppedFiles(e.dataTransfer)) e.preventDefault(); }}
             onDrop={(e) => {

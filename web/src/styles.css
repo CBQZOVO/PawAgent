@@ -618,6 +618,34 @@ button { font-family: inherit; cursor: pointer; }
    表现就是整块内容溢出到右侧被裁掉、连输入框都不在正确位置（2026-11-22 用户报的问题）。 */
 .messages-wrap { flex: 1; min-height: 0; min-width: 0; position: relative; display: flex; }
 .messages-wrap > .messages { flex: 1; min-height: 0; min-width: 0; }
+.chat-find-bar {
+  position: absolute; top: 10px; right: 18px; z-index: 20;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 8px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px);
+  border: 1px solid var(--line); box-shadow: var(--shadow-card);
+  max-width: min(360px, calc(100% - 36px));
+}
+.chat-find-icon { flex: 0 0 auto; color: var(--text-placeholder); margin-left: 2px; }
+.chat-find-input {
+  width: 170px; min-width: 80px; border: 0; outline: 0; background: transparent;
+  color: var(--ink); font: inherit; font-size: 13.5px; padding: 2px 4px;
+}
+.chat-find-input::placeholder { color: var(--text-placeholder); }
+.chat-find-count {
+  flex: 0 0 auto; font-size: 12px; color: var(--text-secondary);
+  font-variant-numeric: tabular-nums; padding: 0 4px; white-space: nowrap;
+}
+.chat-find-count.empty { color: var(--danger); }
+.chat-find-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-regular); cursor: pointer;
+}
+.chat-find-btn:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+.chat-find-btn:disabled { opacity: 0.35; cursor: default; }
+::highlight(chat-find) { background-color: #fef08a; color: #111827; }
+::highlight(chat-find-active) { background-color: #fb923c; color: #111827; }
 .scroll-bottom-btn {
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 13px;

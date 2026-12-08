@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Copy, Download, ExternalLink, Eye, FileText, FileX, Folder, RefreshCw, X } from 'lucide-react';
-import { messageTools, type Attachment, type ViewMessage } from '@paw/shared';
+import { type Attachment } from '@paw/shared';
 import { downloadOfficeEngine, getFsFile, getFsTree, getOfficeDownloadProgress, getOfficePreview, OfficeError, type FsEntry, type FsFile, type OfficeDownloadProgress } from '../api/client';
 import { inlineMediaSrc } from '../lib/attachments';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
-import { extractMessageDeliverables } from '../lib/deliverables';
 import { extOf, fileBadgeStyle, isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
+import { basenameOf, collectPreviewFiles, findExistingPreviewFile, type PreviewFile } from '../lib/preview-files';
+export { collectPreviewFiles, type PreviewFile };
 import ConfirmDialog from './ConfirmDialog';
 import ContextMenu, { type CtxItem } from './ContextMenu';
 import MarkdownPreview from './MarkdownPreview';
@@ -21,18 +22,6 @@ import CodeEditor from './CodeEditor';
  *
  * 工作区文件从磁盘读全文（可编辑/保存），内联附件直接用 content 渲染。
  */
-export interface PreviewFile {
-  /** 唯一 key（同名文件去重） */
-  key: string;
-  name: string;
-  /** 工作区相对/绝对路径；有它就能从磁盘读全文 */
-  path?: string;
-  /** 内联内容（附件）：文本原文 / 图片 data URL / PDF data URL */
-  inline?: Attachment;
-  /** 目录预览条目（点击文件夹内子目录打开的 tab） */
-  isDir?: boolean;
-  source: 'tool' | 'attachment';
-}
 
 /** CodeBuddy 同款文件类型徽章：彩色圆角方块 + 缩写（浅底配深字，size 传了按像素缩放） */
 function FileBadge({ name, size }: { name: string; size?: number }) {
@@ -337,42 +326,6 @@ function FolderPreview({ file, onOpenPath }: { file: PreviewFile; onOpenPath: (p
   );
 }
 
-/** 从消息里汇总所有可预览文件（去重，工具文件优先——能读到最新全文） */
-export function collectPreviewFiles(messages: ViewMessage[]): PreviewFile[] {
-  const map = new Map<string, PreviewFile>();
-  for (const m of messages) {
-    for (const t of messageTools(m)) {
-      const candidates: unknown[] = [];
-      if (['read_file', 'write_file', 'edit_file', 'generate_image'].includes(t.name)) {
-        candidates.push(t.args?.path);
-      } else if (['document_parse', 'document_text', 'document_outline'].includes(t.name)) {
-        candidates.push(t.args?.files);
-      }
-      for (const raw of candidates) {
-        const paths = Array.isArray(raw) ? raw : [raw];
-        for (const p of paths) {
-          if (typeof p !== 'string' || !p) continue;
-          const name = p.split(/[\\/]/).pop() || p;
-          if (!map.has(name)) map.set(name, { key: name, name, path: p, source: 'tool' });
-        }
-      }
-    }
-    for (const d of extractMessageDeliverables(m)) {
-      if (!map.has(d.name)) map.set(d.name, { key: d.name, name: d.name, path: d.path, source: 'tool' });
-    }
-    for (const a of m.attachments || []) {
-      const existing = map.get(a.name);
-      // 附件保留了 Electron 本机路径时，右侧面板可以直接交给 Office 引擎预览原件。
-      if (existing) {
-        if (!existing.path && a.localPath) existing.path = a.localPath;
-        continue;
-      }
-      map.set(a.name, { key: a.name, name: a.name, inline: a, path: a.localPath, source: 'attachment' });
-    }
-  }
-  return [...map.values()];
-}
-
 export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, previewRequest, width, onClosePanel, onPreviewHtml }: {
   files: PreviewFile[];
   root: string;
@@ -416,14 +369,14 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
       setOpenKeys((prev) => prev.includes(key) ? prev : [...prev, key]);
     } else if (previewRequest.path) {
       const p = previewRequest.path;
-      key = p.split(/[\\/]/).pop() || p;
-      // 工具文件通常已在 files 里；若来自脚本产物或历史会话，补一条到 extraFiles 确保能立刻预览
-      // 优先精确匹配完整路径，避免同名不同目录的文件互相错开
-      const existing = allFiles.find((f) => f.path === p) ?? allFiles.find((f) => f.key === key);
+      const base = basenameOf(p);
+      // 工具文件通常已在 files 里；若来自脚本产物或历史会话，补一条到 extraFiles 确保能立刻预览。
+      // 严禁把带目录的 path（如 sub/README.md）按同名回退到另一个目录的 README.md。
+      const existing = findExistingPreviewFile(allFiles, p, root);
       if (existing) {
         key = existing.key;
       } else {
-        const entry: PreviewFile = { key: p, name: key, path: p, source: 'tool' };
+        const entry: PreviewFile = { key: p, name: base, path: p, source: 'tool' };
         key = entry.key;
         setExtraFiles((prev) => prev.some((x) => x.key === entry.key) ? prev : [...prev, entry]);
       }
@@ -526,7 +479,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
                   {isDir ? <Folder size={13} /> : <FileBadge name={f.name} />}
                   <span className="afp-home-text">
                     <span className="afp-home-name">{f.name.split(/[\\/]/).pop() || f.name}</span>
-                    {f.name.includes('/') && <span className="afp-home-path">{f.name}</span>}
+                    {f.path && f.path !== f.name && <span className="afp-home-path">{f.path}</span>}
                   </span>
                   <span className={'afp-home-src ' + f.source}>{f.source === 'tool' ? 'Agent' : '附件'}</span>
                 </button>
@@ -610,7 +563,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
 
   const toolbar = (
     <div className="afp-preview-bar">
-      <span className="afp-preview-name">{file.name}</span>
+      <span className="afp-preview-name" title={file.path || file.name}>{file.path || file.name}</span>
       {isHtml && onPreviewHtml && <button onClick={() => onPreviewHtml(file.path!)} title="在内置浏览器预览">
         <Eye size={12} /><span>预览</span>
       </button>}
