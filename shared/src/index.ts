@@ -134,6 +134,7 @@ export function toolStepSummary(
     case 'git_log': return '查看提交记录';
     case 'web_search': return one(a.query) ? `搜索 ${one(a.query)}` : '网页搜索';
     case 'search_parent_session': return one(a.query) ? `回查原会话：${one(a.query)}` : '回查原会话记录';
+    case 'read_session': return one(a.query) ? `检索引用会话：${one(a.query)}` : '阅读引用会话';
     case 'spawn_session': return one(a.title) ? `派生并行任务：${one(a.title)}` : '派生并行会话';
     case 'list_spawned_sessions': return '查看并行任务进度';
     case 'analyze_code_impact': {
@@ -295,6 +296,12 @@ export interface HandoffLink {
   title: string;
 }
 
+/** 用户通过 @会话 引用的其他会话 */
+export interface SessionRef {
+  sessionId: string;
+  title: string;
+}
+
 export interface ForkLink {
   sessionId: string;
   messageId: string;
@@ -348,6 +355,8 @@ export interface ChatRequest {
   handoff?: HandoffContext;
   /** 若当前会话由旧会话交接而来，携带源会话 id 供 search_parent_session 按需回查 */
   parentSessionId?: string;
+  /** 用户通过 @会话 显式引用的其他会话列表，后端注入摘要并提供 read_session 工具按需细读 */
+  referencedSessions?: SessionRef[];
   /** 客户端当前会话的权限配置兜底（防新建会话首轮尚未防抖落库时丢失 strict 配置） */
   permission?: SessionPermission;
 }
@@ -481,6 +490,7 @@ export interface ViewMessage {
   skillIds?: string[];   // 用户发送时选中的技能（复制消息/历史回传用）
   connectionCode?: string; // 这条消息指定用哪个系统连接（气泡上显示 chip）
   handoff?: HandoffContext; // 交接会话的首条消息携带的交接单（折叠展示，发给模型时注入上下文）
+  referencedSessions?: SessionRef[]; // 用户通过 @会话 引用的其他会话（气泡上显示可跳转 chip）
   error?: string;        // 本轮的错误信息（独立字段，不混进正文）
   stopped?: boolean;     // 用户点了停止（不再显示'思考中'）
   /** 本轮耗时（毫秒）：流结束/中断时写回，折叠条与底部工具条上显示（对齐 CodeBuddy 的「已处理 2m3s」） */

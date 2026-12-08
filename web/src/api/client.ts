@@ -1,5 +1,5 @@
 // SSE 客户端：POST /api/chat → 逐条 yield AgentEvent（类型来自 shared，前后端同一份契约）
-import { normalizeMessage, type AgentEvent, type Attachment, type ChatMessage, type ContextReading, type HandoffContext, type PermissionDecision, type Session, type SessionPermission, type SessionSearchResult, type SessionSummary, type SessionUsage, type TaskRun, type TurnTrace, type ViewMessage, type WorkspacePermission } from '@paw/shared';
+import { normalizeMessage, type AgentEvent, type Attachment, type ChatMessage, type ContextReading, type HandoffContext, type PermissionDecision, type Session, type SessionPermission, type SessionRef, type SessionSearchResult, type SessionSummary, type SessionUsage, type TaskRun, type TurnTrace, type ViewMessage, type WorkspacePermission } from '@paw/shared';
 
 export interface StreamChatOptions {
   model?: string;
@@ -19,6 +19,8 @@ export interface StreamChatOptions {
   handoff?: HandoffContext;
   /** 交接来源会话 id（供 search_parent_session 回查） */
   parentSessionId?: string;
+  /** 用户通过 @会话 引用的其他会话 */
+  referencedSessions?: SessionRef[];
   /** 客户端当前会话的权限配置兜底 */
   permission?: SessionPermission;
 }
@@ -136,6 +138,7 @@ export async function* streamChat(
       workspace: opts.workspace, taskRun: opts.taskRun,
       sessionId: opts.sessionId, turnId: opts.turnId,
       handoff: opts.handoff, parentSessionId: opts.parentSessionId,
+      referencedSessions: opts.referencedSessions,
       permission: opts.permission,
     }),
     signal: opts.signal,

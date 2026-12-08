@@ -33,6 +33,7 @@ const ISOLATED_META_READONLY_TOOLS = new Set([
   'web_search',
   'web_fetch',
   'search_parent_session',
+  'read_session',
   'memory_search',
   'worklog_list',
   'load_skill',
@@ -113,12 +114,16 @@ export function createPawToolRuntime(
   opts: {
     workspace?: string | null;
     parentSessionId?: string;
+    referencedSessionIds?: string[];
     connectionCode?: string;
     authorize?: ToolRuntime['authorize'];
   } = {},
 ): ToolRuntime {
   return {
-    getSchemas: () => getAllToolSchemas(opts.workspace, { hasParentSession: !!opts.parentSessionId }),
+    getSchemas: () => getAllToolSchemas(opts.workspace, {
+      hasParentSession: !!opts.parentSessionId,
+      hasReferencedSessions: !!(opts.referencedSessionIds && opts.referencedSessionIds.length > 0),
+    }),
     authorize: opts.authorize
       ? (name, args, toolCallId, ctx) => opts.authorize!(name, args, toolCallId, {
           ...ctx,
@@ -133,6 +138,7 @@ export function createPawToolRuntime(
       sessionId: ctx.sessionId,
       turnId: ctx.turnId,
       parentSessionId: opts.parentSessionId,
+      referencedSessionIds: opts.referencedSessionIds,
       connectionCode: opts.connectionCode,
       gateway: cfg,
       emit: ctx.emit,
@@ -205,6 +211,7 @@ export interface RunAgentOptions {
   systemOverride?: string;
   sessionId?: string;
   parentSessionId?: string;
+  referencedSessionIds?: string[];
   turnId?: string;
   connectionCode?: string;
   rawHistory?: ChatMessage[];
@@ -220,7 +227,7 @@ export async function* runAgent(
   input: ChatMessage[],
   options: RunAgentOptions = {},
 ): AsyncGenerator<AgentEvent> {
-  const { workspace, systemOverride, parentSessionId, connectionCode, authorize, extraSystemNote } = options;
+  const { workspace, systemOverride, parentSessionId, referencedSessionIds, connectionCode, authorize, extraSystemNote } = options;
   const basePersona = systemOverride ? '' : await loadPersonaPrompt(workspace);
   const persona = basePersona && extraSystemNote
     ? `${basePersona}\n\n${extraSystemNote}`
@@ -233,7 +240,7 @@ export async function* runAgent(
       + (extraSystemNote ? '\n\n' + extraSystemNote : '');
   }
   const provider: StreamChatFn = (s) => streamChat(cfg, s.messages, s.tools, s.images, s.signal);
-  const tools = createPawToolRuntime(cfg, { workspace, parentSessionId, connectionCode, authorize });
+  const tools = createPawToolRuntime(cfg, { workspace, parentSessionId, referencedSessionIds, connectionCode, authorize });
 
   yield* kernelRunAgent({
     streamChat: provider,

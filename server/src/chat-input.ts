@@ -13,6 +13,8 @@ export interface ComposeInput {
   connectionBlock?: string;
   /** 交接会话单（若消息尚未内联 <handoff_context> 时兜底注入） */
   handoff?: HandoffContext;
+  /** 用户通过 @会话 引用的其他会话内容（已拼好的 <referenced_sessions> 块） */
+  referencedSessionsBlock?: string;
   attachments: Attachment[];
   /** 非读图模型时由视觉模型生成的描述（与图片附件顺序一一对应） */
   imageDescriptions?: string[];
@@ -128,6 +130,11 @@ export function composeChatMessages(input: ComposeInput): ComposeResult {
   if (input.handoff?.summary?.trim() && !messages.some((m) => m.content.includes('<handoff_context'))) {
     const block = formatHandoffBlock(input.handoff);
     if (block) messages = withLastUser(messages, (c) => `${block}\n\n` + c);
+  }
+
+  // 2.6 用户通过 @会话 引用的其他会话：注入 <referenced_sessions> 块
+  if (input.referencedSessionsBlock) {
+    messages = withLastUser(messages, (c) => `${input.referencedSessionsBlock}\n\n` + c);
   }
 
   // 3. 附件：正文里的 `@"文件名"` 占位符**原位**替换 ——

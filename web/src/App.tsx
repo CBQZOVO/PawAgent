@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
-import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
+import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
@@ -208,9 +208,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const switchSession = (id: string) => {
     const cur = currentSession.current;
     if (cur !== id) {
-      // 输入框的附件/技能/连接都是“待发送”状态，不能跟着切到另一个会话
+      // 输入框的附件/技能/连接/引用会话都是“待发送”状态，不能跟着切到另一个会话
       clearFiles();
       setSelectedSkills([]);
+      setReferencedSessions([]);
       setSelectedConnection(null);
       if (cur) {
         draftsRef.current.set(cur, inputRef.current);
@@ -623,6 +624,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
 
   // 附件（文件读取/粘贴/拖拽/增删）
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [referencedSessions, setReferencedSessions] = useState<SessionRef[]>([]);
   /** 这条消息指定用哪个系统连接（code）；null=不指定 */
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
   const { attachments, readingFiles, addFiles, addRefs, setFiles, removeFile, clearFiles } = useAttachments(setError);
@@ -752,6 +754,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setPage('chat');
     clearFiles();
     setSelectedSkills([]);
+    setReferencedSessions([]);
     setSelectedConnection(null);
     setError('');
     setTimeout(() => focusRef.current?.focus(), 50);
@@ -769,6 +772,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setPage('chat');
     clearFiles();
     setSelectedSkills([]);
+    setReferencedSessions([]);
     setSelectedConnection(null);
     setError('');
     setTimeout(() => focusRef.current?.focus(), 50);
@@ -901,8 +905,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     handoff?: HandoffContext,
     /** 本轮显式权限（批准计划/新建会话尚未落库时，避免读到过期状态） */
     permissionOverride?: SessionPermission,
+    /** 用户通过 @会话 引用的其他会话 */
+    sessionRefs?: SessionRef[],
   ) => {
-    if (!text && !atts.length && !handoff) return;
+    if (!text && !atts.length && !handoff && !sessionRefs?.length) return;
     const isExistingSession = !!sid && sessions.some((s) => s.id === sid);
     const lockKey = isExistingSession ? sid! : '__creating__';
     if (dispatchingIdsRef.current.has(lockKey) || (isExistingSession && runningIds.has(sid!))) return;
@@ -984,13 +990,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       if (targetId) dispatchingIdsRef.current.delete(targetId);
       throw err;
     }
-    const effectiveText = text || (handoff ? '请基于交接单继续推进下一步工作。' : '');
+    const effectiveText = text || (handoff ? '请基于交接单继续推进下一步工作。' : (sessionRefs?.length ? `请阅读并参考引用的会话：${sessionRefs.map((r) => `「${r.title}」`).join('、')}` : ''));
     const userMsg: ViewMessage = {
       id: uid(), role: 'user', content: [{ type: 'text', text: effectiveText }], ts: Date.now(),
       attachments: atts.length ? atts : undefined,
       skillIds: skills.length ? skills : undefined,
       connectionCode: connectionCode || undefined,
       handoff: handoff || undefined,
+      referencedSessions: sessionRefs?.length ? sessionRefs : undefined,
     };
     const assistantMsg: ViewMessage = { id: uid(), role: 'assistant', content: [], ts: Date.now(), model: mdl };
     const runId = source === 'task' && taskId ? `run-${uid()}` : undefined;
@@ -1051,6 +1058,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         workspace: ws, taskRun: runId && taskId ? { taskId, runId } : undefined,
         sessionId: targetId, turnId: userMsg.id,
         handoff, parentSessionId,
+        referencedSessions: sessionRefs?.length ? sessionRefs : undefined,
         permission: permissionOverride ?? existingSession?.permission ?? createdPermission,
       })) {
         lastEventAt = Date.now();
@@ -1842,7 +1850,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     const text = parsed.text;
     const skills = [...new Set([...selectedSkills, ...parsed.skillIds])];
     const activeDraft = activeId ? handoffDrafts.get(activeId) : undefined;
-    if (readingFiles || (!text && !attachments.length && !activeDraft)) return;
+    const sentSessionRefs = referencedSessions;
+    if (readingFiles || (!text && !attachments.length && !activeDraft && !sentSessionRefs.length)) return;
     const isExisting = !!activeId && sessions.some((s) => s.id === activeId);
     const lockKey = isExisting ? activeId : '__creating__';
     if (pendingCompactions.current.has(activeId)) return;
@@ -1858,6 +1867,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         text,
         attachments: attachments,
         skillIds: skills,
+        referencedSessions: sentSessionRefs.length ? sentSessionRefs : undefined,
         connectionCode: selectedConnection || undefined,
         handoff: activeDraft,
         model,
@@ -1875,6 +1885,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       inputRef.current = ''; // 同 tick 内可能的 switchSession 依赖它，避免把已发送内容误存成草稿
       clearFiles();
       setSelectedSkills([]);
+      setReferencedSessions([]);
       focusRef.current?.focus();
       return;
     }
@@ -1898,9 +1909,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     inputRef.current = ''; // dispatch 里马上会 switchSession，必须同步清，否则已发送内容被误存成旧会话草稿
     clearFiles();
     setSelectedSkills([]);
+    setReferencedSessions([]);
     setSelectedConnection(null); // 连接只对这一条消息生效，不能悄悄注入后续消息
     debugLog(`SEND content="${text.slice(0, 120)}" atts=[${sentAttachments.map((a) => a.name).join(', ')}]`);
-    void dispatch(text, model, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft);
+    void dispatch(text, model, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft, undefined, sentSessionRefs.length ? sentSessionRefs : undefined);
   };
   widgetSendRef.current = send;
 
@@ -1946,7 +1958,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (res.injected) return;
     inFlightSteersRef.current.delete(item.id);
     // 服务端确认当前无运行中轮次：直接正常发送
-    void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff);
+    void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
   };
 
   /** 从队列点编辑：移出队列并回填回输入框；编辑完再发送会自然排到队尾 */
@@ -1957,6 +1969,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setInput(item.text);
     setFiles(item.attachments);
     setSelectedSkills(item.skillIds);
+    setReferencedSessions(item.referencedSessions ?? []);
     setSelectedConnection(item.connectionCode ?? null);
     if (item.handoff) {
       setHandoffDrafts((prev) => new Map(prev).set(activeId, item.handoff!));
@@ -1985,7 +1998,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         else next.delete(sid);
         return next;
       });
-      void dispatch(head.text, head.model, head.attachments, head.skillIds, sid, undefined, undefined, undefined, head.connectionCode, head.handoff);
+      void dispatch(head.text, head.model, head.attachments, head.skillIds, sid, undefined, undefined, undefined, head.connectionCode, head.handoff, undefined, head.referencedSessions);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningIds, queues, sessions]);
@@ -2460,6 +2473,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           input={input} attachments={attachments} readingFiles={readingFiles} busy={runningIds.has(activeId)} model={model} models={models}
           modelMenu={modelMenu} modelSearch={modelSearch} modelsRefreshing={modelsRefreshing}
           selectedSkills={selectedSkills} focusRef={focusRef}
+          sessions={sessions}
+          referencedSessions={referencedSessions}
+          onAddReferencedSession={(ref) => setReferencedSessions((prev) => prev.some((x) => x.sessionId === ref.sessionId) ? prev : [...prev, ref])}
+          onRemoveReferencedSession={(sid) => setReferencedSessions((prev) => prev.filter((x) => x.sessionId !== sid))}
           permissionMode={active?.permission?.mode ?? draftPermissionMode}
           onSetPermissionMode={(mode) => {
             if (activeId) void handleSetPermissionMode(activeId, mode);

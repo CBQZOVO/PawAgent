@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { Activity, ArrowRightLeft, Brain, Check, ChevronDown, Copy, CornerUpLeft, Folder, Link2, Pencil, Play, Sparkles } from 'lucide-react';
+import { Activity, ArrowRightLeft, Brain, Check, ChevronDown, Copy, CornerUpLeft, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
@@ -192,9 +192,26 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
               </span>;
             })}
           </AttachmentHoverArea>
-          {/* 技能和附件放气泡外面（右对齐），气泡内只留文字更干净 */}
-          {(displaySkills.length || m.connectionCode) ? (
+          {/* 技能、引用会话和连接放气泡外面（右对齐），气泡内只留文字更干净 */}
+          {(displaySkills.length || m.connectionCode || m.referencedSessions?.length) ? (
             <div className="msg-extras">
+              {(m.referencedSessions || []).map((r) => (
+                onOpenSession ? (
+                  <button
+                    type="button"
+                    className="msg-skill-chip msg-session-ref-chip"
+                    key={`ref-${r.sessionId}`}
+                    title={`点击跳转到引用会话：${r.title}`}
+                    onClick={() => onOpenSession(r.sessionId)}
+                  >
+                    <MessageSquare size={12} /> {r.title}
+                  </button>
+                ) : (
+                  <span className="msg-skill-chip msg-session-ref-chip" key={`ref-${r.sessionId}`} title={`引用会话：${r.title}`}>
+                    <MessageSquare size={12} /> {r.title}
+                  </span>
+                )
+              ))}
               {displaySkills.map((id) => (
                 <span className="msg-skill-chip" key={id} title={`本次使用了技能 ${id}`}>
                   <Sparkles size={12} /> {id}

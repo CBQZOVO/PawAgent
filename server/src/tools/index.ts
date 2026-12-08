@@ -148,7 +148,7 @@ async function executeRemoteDocument(
 
 export async function getAllToolSchemas(
   workspace?: string | null,
-  opts?: { hasParentSession?: boolean },
+  opts?: { hasParentSession?: boolean; hasReferencedSessions?: boolean },
 ): Promise<ToolSchema[]> {
   const defs = await loadSubagents(workspace);
   const subagentSchema: ToolSchema[] = defs.length ? [{
@@ -200,6 +200,7 @@ export async function getAllToolSchemas(
     ...pawPlugins.getSchemas({
       workspace,
       parentSessionId: opts?.hasParentSession ? '__present__' : undefined,
+      referencedSessionIds: opts?.hasReferencedSessions ? ['__present__'] : undefined,
     }),
     ...remoteDocumentSchemas(),
     ...subagentSchema,
@@ -216,6 +217,7 @@ export interface ToolContext {
   sessionId?: string;
   turnId?: string;
   parentSessionId?: string;
+  referencedSessionIds?: string[];
   connectionCode?: string;
   gateway?: { baseUrl: string; apiKey: string; model: string };
   emit?: (ev: import('@paw/shared').AgentEvent) => void;
@@ -304,6 +306,7 @@ export async function executeTool(
       sessionId: ctx.sessionId,
       turnId: ctx.turnId,
       parentSessionId: ctx.parentSessionId,
+      referencedSessionIds: ctx.referencedSessionIds,
       connectionCode: ctx.connectionCode,
       gateway: ctx.gateway,
       emit: ctx.emit ?? (() => {}),

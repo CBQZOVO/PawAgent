@@ -16,6 +16,7 @@ import type { WorkLog } from '../tools/worklog.js';
 export interface ServerToolExecCtx extends ToolExecutionContext {
   workspace?: string | null;
   parentSessionId?: string;
+  referencedSessionIds?: string[];
   connectionCode?: string;
   gateway?: { baseUrl: string; apiKey: string; model: string };
 }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { ArrowRightLeft, ArrowUp, Check, ChevronDown, Copy, CornerDownRight, Eye, Folder, HelpCircle, Image as ImageIcon, Link2, Paperclip, Pencil, Shield, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, ArrowUp, Check, ChevronDown, Copy, CornerDownRight, Eye, Folder, HelpCircle, Image as ImageIcon, Link2, MessageSquare, Paperclip, Pencil, Shield, Sparkles, Square, Trash2, X } from 'lucide-react';
 import FileBadge from './FileBadge';
-import type { Attachment, ContextReading, HandoffContext, SessionPermission, ViewMessage } from '@paw/shared';
+import type { Attachment, ContextReading, HandoffContext, SessionPermission, SessionRef, ViewMessage } from '@paw/shared';
+import type { SessionOption } from '../lib/session-mention';
 import { getSkills, WORKSPACE_CHANGED, type ModelInfo, type SkillSummary } from '../api/client';
 import { filesFromDataTransfer, hasDroppedFiles } from '../lib/dnd-files';
 import { chipLabel } from '../lib/attachments';
@@ -17,6 +18,7 @@ export interface QueuedMessage {
   text: string;
   attachments: Attachment[];
   skillIds: string[];
+  referencedSessions?: SessionRef[];
   connectionCode?: string;
   handoff?: HandoffContext;
   model: string;
@@ -40,6 +42,7 @@ const PERMISSION_MODES: ReadonlyArray<{ mode: SessionPermission['mode']; label: 
 export default function Composer({
   input, attachments, readingFiles, busy, compacting, model, models, modelMenu, modelSearch, modelsRefreshing,
   contextSessionId, contextTurn, contextMessages, contextReading, selectedSkills, selectedConnection, onSelectConnection, focusRef,
+  sessions = [], referencedSessions = [], onAddReferencedSession, onRemoveReferencedSession,
   permissionMode, onSetPermissionMode,
   handoffDraft, onUpdateHandoffDraft, onClearHandoffDraft, onOpenHandoffSource, onCompact, onHandoff,
   btwMode = false, onToggleBtw, planArmed = false, onTogglePlan, btwState = null, onStopBtw, onCloseBtw,
@@ -63,6 +66,12 @@ export default function Composer({
   contextMessages: ViewMessage[];
   contextReading?: ContextReading;
   selectedSkills: string[];
+  /** 可通过 @ 引用的会话列表 */
+  sessions?: SessionOption[];
+  /** 本条消息已通过 @会话 引用的其他会话 */
+  referencedSessions?: SessionRef[];
+  onAddReferencedSession?: (ref: SessionRef) => void;
+  onRemoveReferencedSession?: (sessionId: string) => void;
   /** 这条消息指定用哪个系统连接（null=不指定） */
   selectedConnection: string | null;
   onSelectConnection: (code: string | null) => void;
@@ -173,7 +182,7 @@ export default function Composer({
   const [queueOpen, setQueueOpen] = useState(true);
   const [btwCopied, setBtwCopied] = useState(false);
   const isBtwSend = !attachments.length && (btwMode || input.trim().startsWith('/btw '));
-  const canSend = !compacting && !readingFiles && (btwMode ? !!input.trim() && !attachments.length : !!(input.trim() || attachments.length || handoffDraft));
+  const canSend = !compacting && !readingFiles && (btwMode ? !!input.trim() && !attachments.length : !!(input.trim() || attachments.length || handoffDraft || referencedSessions.length));
 
   return (
     <div className="composer-wrap">
@@ -247,6 +256,12 @@ export default function Composer({
                       <span className="queue-chip skill" key={`${item.id}-s-${s}`}>
                         <Sparkles size={11} />
                         {s}
+                      </span>
+                    ))}
+                    {(item.referencedSessions || []).map((r) => (
+                      <span className="queue-chip session" key={`${item.id}-ref-${r.sessionId}`} title={`引用会话：${r.title}`}>
+                        <MessageSquare size={11} />
+                        {r.title}
                       </span>
                     ))}
                   </div>
@@ -369,17 +384,28 @@ export default function Composer({
                 ? '会话进行中，输入内容将排队发送（输入 /btw 可并行只读提问）…  Enter 加入队列'
                 : isImageModel
                   ? '描述你想画的图…  Enter 生成（可附图片做图生图）'
-                  : '给 Paw 发消息…  Enter 发送，Shift+Enter 换行'
+                  : '给 Paw 发消息…  输入 @ 可引用其他会话，Enter 发送，Shift+Enter 换行'
           }
           compactCompletion={!readingFiles && !attachments.length}
           skills={skills}
           onSelectSkill={(id) => { if (!selectedSkills.includes(id)) onToggleSkill(id); }}
+          sessions={sessions}
+          currentSessionId={contextSessionId}
+          onSelectSession={onAddReferencedSession}
           disabled={compacting}
           focusRef={focusRef}
         />
-        {/* 技能 chips 仍在框内上方（它不是正文的一部分，只是本条消息的开关） */}
-        {selectedSkills.length > 0 && (
+        {/* 技能与引用会话 chips 仍在框内上方（它们不是正文附件，而是本条消息的上下文绑定） */}
+        {(selectedSkills.length > 0 || referencedSessions.length > 0) && (
           <div className="attach-list">
+            {referencedSessions.map((r) => (
+              <span className="attach-chip session-ref-chip" key={`ref-${r.sessionId}`} title={`引用会话：${r.title}（Agent 可阅读该会话内容）`}>
+                <MessageSquare size={12} /> {r.title}
+                {onRemoveReferencedSession && (
+                  <button type="button" onClick={() => onRemoveReferencedSession(r.sessionId)} title="移除引用会话"><X size={11} /></button>
+                )}
+              </span>
+            ))}
             {selectedSkills.map((id) => (
               <span className="attach-chip skill-chip" key={`s-${id}`} title="已选技能，发送时注入完整指令">
                 <Sparkles size={12} /> {id}

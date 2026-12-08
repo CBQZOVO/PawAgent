@@ -91,6 +91,7 @@ import { isImageModel } from './tools/image-gen.js';
 import { describeImage, isVisionSupported, modelCanSeeImages } from './vision.js';
 import { addRun, deleteTask, getTask, listRuns, listTasks, touchTask, upsertTask } from './db.js';
 import { composeChatMessages } from './chat-input.js';
+import { buildReferencedSessionsBlock } from './tools/session-read.js';
 import { listSessionAttachments, persistAttachments } from './attachments.js';
 import { generateTitle } from './title.js';
 import {
@@ -1709,20 +1710,28 @@ app.post('/api/chat', (c) => {
       }
     }
 
-    // 组装最终消息：技能 → 连接 → 交接单 → 附件 → 图片转文字，基于同一条链顺序追加，互不覆盖
+    // 组装最终消息：技能 → 连接 → 交接单 → 引用会话 → 附件 → 图片转文字，基于同一条链顺序追加，互不覆盖
+    const referencedSessionsBlock = buildReferencedSessionsBlock(body.referencedSessions || []);
     const composed = composeChatMessages({
       messages: body.messages,
       skillBlocks,
       connectionBlock,
       handoff: body.handoff,
+      referencedSessionsBlock,
       attachments: body.attachments || [],
       imageDescriptions,
       canSeeImages: canSee,
       persistedPaths,
     });
+    const currentSessionRecord = body.sessionId ? getSession(body.sessionId) : null;
     const parentSessionId = body.parentSessionId
       || body.handoff?.fromSessionId
-      || (body.sessionId ? getSession(body.sessionId)?.handoffFrom?.sessionId : undefined);
+      || currentSessionRecord?.handoffFrom?.sessionId;
+    // 汇总本轮 + 本会话历史轮次引用过的会话 ID，供后续追问时仍可调用 read_session
+    const referencedSessionIds = Array.from(new Set([
+      ...(body.referencedSessions || []).map((r) => r.sessionId).filter(Boolean),
+      ...(currentSessionRecord?.messages || []).flatMap((m) => (m.referencedSessions || []).map((r) => r.sessionId).filter(Boolean)),
+    ]));
 
     // 定时任务「立即运行」：本轮结束写一条运行记录（与调度执行同表，runId 关联会话）
     const runMeta = body.taskRun;
@@ -1779,6 +1788,7 @@ app.post('/api/chat', (c) => {
         workspace,
         sessionId: body.sessionId,
         parentSessionId,
+        referencedSessionIds: referencedSessionIds.length ? referencedSessionIds : undefined,
         turnId: body.turnId,
         connectionCode: body.connectionCode,
         rawHistory: body.messages,

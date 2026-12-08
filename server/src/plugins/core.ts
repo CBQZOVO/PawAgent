@@ -3,6 +3,7 @@ import { TODO_TOOL_SCHEMA, executeTodoWrite } from '../tools/todo.js';
 import { SKILL_TOOL_SCHEMAS, executeSkillTool } from '../tools/skills.js';
 import { ASK_USER_SCHEMA } from '../tools/ask-user.js';
 import { SEARCH_PARENT_SESSION_SCHEMA, executeSearchParentSession } from '../tools/parent-session.js';
+import { READ_SESSION_SCHEMA, executeReadSession } from '../tools/session-read.js';
 import { RENDER_MERMAID_SCHEMA, executeRenderMermaid } from '../tools/mermaid.js';
 import { RENDER_TABLE_SCHEMA, executeRenderTable } from '../tools/render-table.js';
 import type { ServerToolExecCtx } from './types.js';
@@ -47,6 +48,12 @@ export const corePlugin: PawPlugin<ServerToolExecCtx> = {
       meta: { readOnly: true, prunable: true },
       available: (ctx) => Boolean(ctx.parentSessionId),
       execute: (args, _id, ctx) => executeSearchParentSession(args, ctx.parentSessionId),
+    },
+    {
+      schema: READ_SESSION_SCHEMA,
+      meta: { readOnly: true, prunable: true },
+      available: (ctx) => Array.isArray(ctx.referencedSessionIds) && ctx.referencedSessionIds.length > 0,
+      execute: (args, _id, ctx) => executeReadSession(args, ctx.referencedSessionIds),
     },
     {
       // structured_output 由内核在白名单包含它时动态注入 schema，此处仅注册执行器（默认不出现在普通工具列表）

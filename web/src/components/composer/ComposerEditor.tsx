@@ -1,5 +1,6 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import type { Attachment } from '@paw/shared';
+import { MessageSquare } from 'lucide-react';
+import type { Attachment, SessionRef } from '@paw/shared';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { closeHistory, history, redo, undo } from 'prosemirror-history';
 import { EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
@@ -7,6 +8,13 @@ import { EditorView } from 'prosemirror-view';
 import 'prosemirror-view/style/prosemirror.css';
 import { extractSkillRefs } from '../../lib/skill-refs';
 import { CMD_PINYIN, fuzzyHas } from '../../lib/slash-search';
+import {
+  filterSessionCandidates,
+  findAtSessionTrigger,
+  formatSessionRelativeTime,
+  workspaceBasename,
+  type SessionOption,
+} from '../../lib/session-mention';
 
 function highlight(text: string, query: string): ReactNode {
   const q = query.toLowerCase().trim();
@@ -42,6 +50,9 @@ export interface ComposerEditorProps {
   compactCompletion?: boolean;
   skills?: SkillOption[];
   onSelectSkill?: (id: string) => void;
+  sessions?: SessionOption[];
+  currentSessionId?: string;
+  onSelectSession?: (ref: SessionRef) => void;
   placeholder: string;
   disabled: boolean;
   focusRef?: RefObject<ComposerFocus | null> | null;
@@ -66,7 +77,18 @@ const SLASH_COMMANDS = [
 
 type SlashCandidate =
   | { kind: 'cmd'; key: string; cmd: string; insert: string; desc: string }
-  | { kind: 'skill'; key: string; cmd: string; skillId: string; desc: string; source?: 'user' | 'workspace' };
+  | { kind: 'skill'; key: string; cmd: string; skillId: string; desc: string; source?: 'user' | 'workspace' }
+  | {
+      kind: 'session';
+      key: string;
+      sessionId: string;
+      title: string;
+      workspace?: string;
+      updatedAt: number;
+      archived?: boolean;
+      atOffset: number;
+      query: string;
+    };
 
 export default function ComposerEditor(props: ComposerEditorProps) {
   const host = useRef<HTMLDivElement>(null);
@@ -74,16 +96,46 @@ export default function ComposerEditor(props: ComposerEditorProps) {
   const latest = useRef(props);
   latest.current = props;
   const [candidates, setCandidates] = useState<SlashCandidate[]>([]);
+  const [menuQuery, setMenuQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const activeIdxRef = useRef(0);
   activeIdxRef.current = activeIdx;
   const dismissed = useRef(false);
-  const matchingCommands = (v: EditorView): SlashCandidate[] => {
+  const matchingCommands = (v: EditorView): { list: SlashCandidate[]; query: string } => {
     const { doc, selection } = v.state;
+    if (!v.editable || v.composing || !v.hasFocus() || !selection.empty) return { list: [], query: '' };
+
+    // 1. `@会话` 提及补全：光标在任意位置键入 `@`（避开邮箱与附件占位符）即可检索并引用其他会话
+    if (latest.current.onSelectSession && latest.current.sessions?.length) {
+      const beforeCursor = doc.textBetween(0, selection.from, undefined, '\0');
+      const trigger = findAtSessionTrigger(beforeCursor);
+      if (trigger) {
+        const matchedSessions = filterSessionCandidates(
+          latest.current.sessions,
+          trigger.query,
+          latest.current.currentSessionId,
+        );
+        return {
+          query: trigger.query,
+          list: matchedSessions.map((s) => ({
+            kind: 'session',
+            key: `session:${s.id}`,
+            sessionId: s.id,
+            title: s.title || '新对话',
+            workspace: s.workspace,
+            updatedAt: s.updatedAt,
+            archived: s.archived,
+            atOffset: trigger.atOffset,
+            query: trigger.query,
+          })),
+        };
+      }
+    }
+
+    // 2. `/` 快捷命令与技能补全（仅整段纯文本以 `/` 开头时触发）
     const text = doc.textContent;
-    if (!v.editable || v.composing || !v.hasFocus()
-      || doc.childCount !== 1 || !doc.firstChild?.isText || !selection.empty || selection.to !== doc.content.size
-      || !text.startsWith('/') || text.includes(' ')) return [];
+    if (doc.childCount !== 1 || !doc.firstChild?.isText || selection.to !== doc.content.size
+      || !text.startsWith('/') || text.includes(' ')) return { list: [], query: '' };
     const out: SlashCandidate[] = [];
     // 若用户已完整输入内置斜杠命令（如 /compact），除非存在同前缀技能 ID，否则直接放行回车执行内置命令
     const exactBuiltin = latest.current.compactCompletion && SLASH_COMMANDS.some((c) => c.cmd === text);
@@ -117,17 +169,27 @@ export default function ComposerEditor(props: ComposerEditorProps) {
         });
       }
     }
-    return out;
+    return { list: out, query: text.slice(1) };
   };
   const syncCandidates = (v: EditorView) => {
-    const list = dismissed.current ? [] : matchingCommands(v);
-    setCandidates(list);
-    setActiveIdx((prev) => (list.length ? Math.min(prev, list.length - 1) : 0));
+    const res = dismissed.current ? { list: [], query: '' } : matchingCommands(v);
+    setCandidates(res.list);
+    setMenuQuery(res.query);
+    setActiveIdx((prev) => (res.list.length ? Math.min(prev, res.list.length - 1) : 0));
   };
   const complete = (v: EditorView, pick?: SlashCandidate) => {
-    const list = matchingCommands(v);
+    const { list } = matchingCommands(v);
     const chosen = pick ?? list[activeIdxRef.current] ?? list[0];
     if (!chosen) return;
+    if (chosen.kind === 'session') {
+      const to = v.state.selection.from;
+      const inserted = `@「${chosen.title}」 `;
+      v.dispatch(closeHistory(v.state.tr).insertText(inserted, chosen.atOffset, to));
+      latest.current.onSelectSession?.({ sessionId: chosen.sessionId, title: chosen.title });
+      setCandidates([]);
+      v.focus();
+      return;
+    }
     if (chosen.kind === 'skill') {
       v.dispatch(closeHistory(v.state.tr).insertText('', 0, v.state.doc.content.size));
       latest.current.onSelectSkill?.(chosen.skillId);
@@ -257,7 +319,7 @@ export default function ComposerEditor(props: ComposerEditorProps) {
       handleKeyDown(v, e) {
         if (!v.editable || v.composing || e.isComposing || e.keyCode === 229 || (e.target as Element).closest('button')) return false;
         const mod = e.metaKey || e.ctrlKey;
-        const list = !mod && !e.shiftKey && !e.altKey && !dismissed.current ? matchingCommands(v) : [];
+        const list = !mod && !e.shiftKey && !e.altKey && !dismissed.current ? matchingCommands(v).list : [];
         if (list.length) {
           if (e.key === 'Escape') {
             dismissed.current = true;
@@ -325,11 +387,14 @@ export default function ComposerEditor(props: ComposerEditorProps) {
       v.dispatch(tr.setSelection(TextSelection.create(tr.doc, at + added.length)));
     }
     syncCandidates(v);
-  }, [props.value, props.attachments, props.disabled, props.placeholder, props.compactCompletion, props.skills]);
+  }, [props.value, props.attachments, props.disabled, props.placeholder, props.compactCompletion, props.skills, props.sessions, props.currentSessionId]);
+
+  const isSessionMenu = candidates[0]?.kind === 'session';
 
   return <>
     {candidates.length > 0 && (
-      <div className="slash-menu" role="listbox" aria-label="快捷命令与技能">
+      <div className="slash-menu" role="listbox" aria-label={isSessionMenu ? '引用其他会话' : '快捷命令与技能'}>
+        {isSessionMenu && <div className="slash-menu-head">引用其他会话（Agent 可阅读其内容）</div>}
         {candidates.map((c, idx) => (
           <button
             key={c.key}
@@ -340,13 +405,27 @@ export default function ComposerEditor(props: ComposerEditorProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { if (editor.current) complete(editor.current, c); }}
           >
-            <strong>{highlight(c.cmd, props.value.slice(1))}</strong>
-            {c.kind === 'skill' && (
-              <span className={'slash-tag' + (c.source === 'workspace' ? ' workspace' : '')}>
-                {c.source === 'workspace' ? '项目' : '技能'}
-              </span>
+            {c.kind === 'session' ? (
+              <>
+                <MessageSquare size={13} className="session-mention-icon" />
+                <span className="session-mention-title">{highlight(c.title, menuQuery)}</span>
+                {c.workspace && (
+                  <span className="slash-tag workspace">{highlight(workspaceBasename(c.workspace), menuQuery)}</span>
+                )}
+                {c.archived && <span className="slash-tag">已归档</span>}
+                <span className="session-mention-time">{formatSessionRelativeTime(c.updatedAt)}</span>
+              </>
+            ) : (
+              <>
+                <strong>{highlight(c.cmd, menuQuery)}</strong>
+                {c.kind === 'skill' && (
+                  <span className={'slash-tag' + (c.source === 'workspace' ? ' workspace' : '')}>
+                    {c.source === 'workspace' ? '项目' : '技能'}
+                  </span>
+                )}
+                <span className="slash-desc">{highlight(c.desc, menuQuery)}</span>
+              </>
             )}
-            <span className="slash-desc">{highlight(c.desc, props.value.slice(1))}</span>
           </button>
         ))}
       </div>

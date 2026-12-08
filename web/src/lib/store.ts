@@ -145,8 +145,13 @@ export function toChatMessages(messages: ViewMessage[]): ChatMessage[] {
           ).join(' ')
         : '';
       const skillRefs = m.skillIds?.length ? '\n' + m.skillIds.map((id) => `@skill:${id}`).join(' ') : '';
+      // 仅对非最后一条历史消息补充轻量会话 ID 锚点，避免后续追问时模型忘记该调用哪个 session_id
+      const isLastUser = i === valid.length - 1;
+      const sessionRefNote = !isLastUser && m.referencedSessions?.length
+        ? '\n[引用会话：' + m.referencedSessions.map((r) => `「${r.title}」(session_id=${r.sessionId})`).join('、') + ']'
+        : '';
       const handoffPrefix = m.handoff?.summary ? formatHandoffBlock(m.handoff) + '\n\n' : '';
-      out.push({ role: 'user', content: handoffPrefix + text + refs + skillRefs });
+      out.push({ role: 'user', content: handoffPrefix + text + refs + skillRefs + sessionRefNote });
       continue;
     }
     // 跨轮次不回传旧 reasoning_content（遵循 DeepSeek/GLM 多轮规范，避免思维链在长会话累积 20w+ token）；
