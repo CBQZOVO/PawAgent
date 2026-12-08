@@ -797,6 +797,10 @@ export interface Session {
   permission?: SessionPermission; // 按会话的工具权限配置（默认 default 不拦截）
   worktreeBranch?: string; // 并行会话：worktree 隔离检出用的分支名（此时 workspace 即检出路径）
   archived?: boolean;      // 已归档会话：从主列表与任务面板收起，可在侧栏「已归档」分组里查看/恢复
+  /** 用户最后一次阅读/标为已读的时间戳；0=后台产出尚未阅读，undefined=历史老会话默认已读 */
+  lastReadAt?: number;
+  /** 最近一次后台/定时任务收尾状态，用于跨刷新/重启后在异步收件箱中准确区分状态 */
+  lastFinishStatus?: 'done' | 'ask' | 'error';
 }
 
 /** 会话列表摘要（/api/sessions 只返回这些，消息正文按需从 /api/sessions/:id 拉取） */
@@ -815,6 +819,8 @@ export interface SessionSummary {
   permission?: SessionPermission;
   worktreeBranch?: string;
   archived?: boolean;
+  lastReadAt?: number;
+  lastFinishStatus?: 'done' | 'ask' | 'error';
 }
 
 /** 历史消息搜索命中项（/api/sessions/search 返回） */

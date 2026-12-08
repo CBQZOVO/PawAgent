@@ -349,6 +349,32 @@ export async function archiveSessionApi(
   return r.json() as Promise<{ ok: boolean; archived?: boolean; error?: string }>;
 }
 
+/** 更新单个会话的异步收件箱阅读水位 / 后台收尾状态（只改 meta，不碰消息正文） */
+export async function updateSessionReadApi(
+  sessionId: string,
+  patch: { lastReadAt?: number; lastFinishStatus?: 'done' | 'ask' | 'error' | null },
+): Promise<{ ok: boolean; error?: string }> {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/read`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  return r.json() as Promise<{ ok: boolean; error?: string }>;
+}
+
+/** 异步收件箱：一键全部已读 */
+export async function markAllSessionsReadApi(
+  ids?: string[],
+  readAt = Date.now(),
+): Promise<{ ok: boolean; updated?: number; error?: string }> {
+  const r = await fetch('/api/sessions/read-all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, readAt }),
+  });
+  return r.json() as Promise<{ ok: boolean; updated?: number; error?: string }>;
+}
+
 /** 导出单个会话为 JSON 文件 */
 export function exportSessionUrl(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/export`;

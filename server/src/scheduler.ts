@@ -117,6 +117,9 @@ export async function runTask(
     source: 'task',
     taskId: task.id,
     runId,
+    // 定时任务在后台无人值守跑完，显式标为未读（lastReadAt=0）进入异步收件箱
+    lastReadAt: 0,
+    lastFinishStatus: ok ? 'done' : 'error',
   });
   const seconds = (Date.now() - t0) / 1000;
   addRun({ id: runId, taskId: task.id, at: Date.now(), ok, output: output || errText, seconds });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
@@ -259,18 +259,57 @@ export default function App({ gatewayBaseUrl, onLogout }: {
 
   const clearSessionUnread = useCallback((sid: string) => {
     dismissBgToast(sid);
+    let hadMemUnread = false;
     setUnreadFinished((prev) => {
       if (!prev.has(sid)) return prev;
+      hadMemUnread = true;
       const next = new Map(prev);
       next.delete(sid);
       return next;
     });
-  }, [dismissBgToast]);
+    const target = sessionsRef.current.find((s) => s.id === sid);
+    const hasPersisted = !!target && typeof target.lastReadAt === 'number' && target.updatedAt > target.lastReadAt;
+    if (target && (hadMemUnread || hasPersisted)) {
+      const readAt = Math.max(Date.now(), target.updatedAt);
+      setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, lastReadAt: readAt } : s)));
+      void updateSessionReadApi(sid, { lastReadAt: readAt }).catch(() => {});
+    }
+  }, [dismissBgToast, setSessions]);
+
+  const handleMarkAllInboxRead = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const readAt = Date.now();
+    for (const id of ids) dismissBgToast(id);
+    setUnreadFinished((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const id of ids) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setSessions((prev) => prev.map((s) => (
+      idSet.has(s.id) ? { ...s, lastReadAt: Math.max(readAt, s.updatedAt) } : s
+    )));
+    void markAllSessionsReadApi(ids, readAt).catch(() => {});
+  }, [dismissBgToast, setSessions]);
 
   const notifyBackgroundFinish = useCallback((sid: string, status: SessionFinishStatus, fallbackTitle: string) => {
     // 只有当前未停在该会话的对话页时，才需要后台结束提示（前台正在看时不打扰）
     if (sid === currentSession.current && pageRef.current === 'chat') return;
-    const title = sessionsRef.current.find((s) => s.id === sid)?.title || fallbackTitle || '新会话';
+    const hit = sessionsRef.current.find((s) => s.id === sid);
+    const title = hit?.title || fallbackTitle || '新会话';
+    // 持久化未读水位：刷新或重启客户端后，这条后台跑完的会话依然留在异步收件箱里
+    if (hit) {
+      const unreadWatermark = typeof hit.lastReadAt === 'number' && hit.lastReadAt < hit.updatedAt
+        ? hit.lastReadAt
+        : Math.max(0, hit.updatedAt - 1);
+      setSessions((prev) => prev.map((s) => (
+        s.id === sid ? { ...s, lastReadAt: unreadWatermark, lastFinishStatus: status } : s
+      )));
+      void updateSessionReadApi(sid, { lastReadAt: unreadWatermark, lastFinishStatus: status }).catch(() => {});
+    }
     setUnreadFinished((prev) => {
       if (prev.get(sid) === status) return prev;
       const next = new Map(prev);
@@ -287,7 +326,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       bgToastTimersRef.current.delete(sid);
       setBgToasts((prev) => prev.filter((t) => t.sessionId !== sid));
     }, 12_000));
-  }, []);
+  }, [setSessions]);
 
   useEffect(() => {
     if (activeId && page === 'chat') clearSessionUnread(activeId);
@@ -1995,6 +2034,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         onSetPermissionMode={(id, mode) => void handleSetPermissionMode(id, mode)}
         onMoveSession={handleMoveSession}
         onArchiveSession={(id, archived) => void handleArchiveSession(id, archived)}
+        onMarkSessionRead={clearSessionUnread}
+        onMarkAllInboxRead={handleMarkAllInboxRead}
         onRegenerateTitle={(id) => void regenerateTitle(id)}
         onProviderToggle={() => setProviderMenu((v) => !v)} onProviderClose={() => setProviderMenu(false)} onProviderSwitch={(p) => void switchProvider(p)}
         onSaveSearchKey={(type, key) => saveSearchKeyValue(type, key)}

@@ -20,7 +20,7 @@ import { reflectTurn } from './reflection.js';
 import {
   addContextSample, clearSessions, deleteSession, getContextReading, getContextSamples,
   getSession, getSessionUsage, listSessionSummaries, listTurnTraces, parseSessionPermission,
-  searchSessions, updateSessionArchived, updateSessionPermission, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
+  markSessionsRead, searchSessions, updateSessionArchived, updateSessionPermission, updateSessionReadState, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
 } from './db.js';
 import { isConversationHistory, prepareSessionContext } from './agent/session-context.js';
 import { generateHandoffBrief } from './agent/handoff.js';
@@ -894,6 +894,35 @@ app.patch('/api/sessions/:id/archive', async (c) => {
   }
   if (!updateSessionArchived(id, body.archived)) return c.json({ ok: false, error: '会话不存在' }, 404);
   return c.json({ ok: true, archived: body.archived });
+});
+// 异步收件箱：更新单会话阅读水位（lastReadAt）或后台收尾状态，不碰消息正文。
+app.patch('/api/sessions/:id/read', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ lastReadAt?: unknown; lastFinishStatus?: unknown }>().catch(() => null);
+  const lastReadAt = typeof body?.lastReadAt === 'number' && Number.isFinite(body.lastReadAt)
+    ? body.lastReadAt
+    : undefined;
+  const rawStatus = body?.lastFinishStatus;
+  const lastFinishStatus = rawStatus === null
+    ? null
+    : (rawStatus === 'done' || rawStatus === 'ask' || rawStatus === 'error' ? rawStatus : undefined);
+  if (lastReadAt === undefined && lastFinishStatus === undefined) {
+    return c.json({ ok: false, error: '缺少 lastReadAt 或 lastFinishStatus' }, 400);
+  }
+  if (!updateSessionReadState(id, { lastReadAt, lastFinishStatus })) {
+    return c.json({ ok: false, error: '会话不存在' }, 404);
+  }
+  return c.json({ ok: true });
+});
+// 异步收件箱：一键全部已读（传 ids 时按列表标已读，不传则把全部未读会话标已读）。
+app.post('/api/sessions/read-all', async (c) => {
+  const body = await c.req.json<{ ids?: unknown; readAt?: unknown }>().catch(() => null);
+  const ids = Array.isArray(body?.ids)
+    ? body.ids.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : null;
+  const readAt = typeof body?.readAt === 'number' && Number.isFinite(body.readAt) ? body.readAt : Date.now();
+  const updated = markSessionsRead(ids, readAt);
+  return c.json({ ok: true, updated });
 });
 /**
  * 从指定历史消息创建会话分叉（非破坏性）：

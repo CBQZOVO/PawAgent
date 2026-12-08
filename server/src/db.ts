@@ -92,7 +92,7 @@ function migrateLegacyError(m: ViewMessage): ViewMessage {
 }
 
 /** 会话归属元数据（workspace/source/taskId/runId/handoffFrom/handoffTo/forkFrom/permission），单独存 JSON 方便扩展 */
-type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'archived'>;
+type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'archived' | 'lastReadAt' | 'lastFinishStatus'>;
 interface SessionRow {
   id: string;
   title: string;
@@ -149,6 +149,9 @@ function parseSessionMeta(raw: string | null): SessionMeta {
       ...(permission ? { permission } : {}),
       ...(typeof m.worktreeBranch === 'string' && m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
       ...(m.archived === true ? { archived: true } : {}),
+      ...(typeof m.lastReadAt === 'number' && Number.isFinite(m.lastReadAt) ? { lastReadAt: m.lastReadAt } : {}),
+      ...(m.lastFinishStatus === 'done' || m.lastFinishStatus === 'ask' || m.lastFinishStatus === 'error'
+        ? { lastFinishStatus: m.lastFinishStatus } : {}),
     };
   } catch { return {}; }
 }
@@ -280,6 +283,8 @@ function serializeSessionMeta(s: SessionMeta): string {
     permission: s.permission ? parseSessionPermission(s.permission) : undefined,
     worktreeBranch: s.worktreeBranch,
     ...(s.archived ? { archived: true } : {}),
+    ...(typeof s.lastReadAt === 'number' && Number.isFinite(s.lastReadAt) ? { lastReadAt: s.lastReadAt } : {}),
+    ...(s.lastFinishStatus ? { lastFinishStatus: s.lastFinishStatus } : {}),
   });
 }
 
@@ -316,6 +321,53 @@ export function updateSessionArchived(id: string, archived: boolean): boolean {
   else delete meta.archived;
   db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
   return true;
+}
+
+/** 仅更新单个会话的异步收件箱阅读水位 / 收尾状态，绝不碰 messages。 */
+export function updateSessionReadState(
+  id: string,
+  patch: { lastReadAt?: number; lastFinishStatus?: 'done' | 'ask' | 'error' | null },
+): boolean {
+  const row = db.prepare('SELECT meta, updated_at FROM sessions WHERE id=?').get(id) as
+    { meta: string | null; updated_at: number } | undefined;
+  if (!row) return false;
+  const meta = parseSessionMeta(row.meta);
+  if (typeof patch.lastReadAt === 'number' && Number.isFinite(patch.lastReadAt)) {
+    meta.lastReadAt = patch.lastReadAt;
+  }
+  if (patch.lastFinishStatus === null) {
+    delete meta.lastFinishStatus;
+  } else if (patch.lastFinishStatus) {
+    meta.lastFinishStatus = patch.lastFinishStatus;
+  }
+  db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
+  return true;
+}
+
+/** 批量把指定会话（或所有含未读水位的会话）标为已读，绝不碰 messages。 */
+export function markSessionsRead(ids: string[] | null, readAt: number): number {
+  const rows = ids && ids.length > 0
+    ? db.prepare(`SELECT id, meta, updated_at FROM sessions WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids)
+    : db.prepare('SELECT id, meta, updated_at FROM sessions').all();
+  const typed = rows as Array<{ id: string; meta: string | null; updated_at: number }>;
+  const stmt = db.prepare('UPDATE sessions SET meta=? WHERE id=?');
+  let changed = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of typed) {
+      const meta = parseSessionMeta(r.meta);
+      const isUnread = typeof meta.lastReadAt === 'number' && r.updated_at > meta.lastReadAt;
+      if (!ids && !isUnread) continue;
+      meta.lastReadAt = Math.max(readAt, r.updated_at);
+      stmt.run(serializeSessionMeta(meta), r.id);
+      changed++;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return changed;
 }
 
 export function upsertTurnTrace(sessionId: string, trace: TurnTrace): void {

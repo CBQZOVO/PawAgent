@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, ChevronDown, Clock, Compass,
-  Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, LayoutGrid, Link2, List, ListTodo, MessageSquare,
+  Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
+  Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, Inbox, LayoutGrid, Link2, List, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
   Search, Shield, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
@@ -15,6 +15,7 @@ import Tips from './Tips';
 import type { ToolsTab } from './ToolsPage';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
 import { groupTasksByWorkspace, summarizeTaskCounts, type SessionTaskStatus } from '../lib/task-board';
+import { buildInboxItems, type InboxItemKind } from '../lib/inbox';
 
 /** 侧栏宽度：Agent 默认 260px；IDE 模式固定 360px 起步，可拖到 440px */
 const SIDE_DEFAULT_WIDTH = 260;
@@ -29,6 +30,14 @@ const TASK_STATUS_LABEL: Record<SessionTaskStatus, string> = {
   waiting: '等待输入',
   running: '运行中',
   error: '出错',
+  done: '已完成',
+};
+
+const INBOX_KIND_LABEL: Record<InboxItemKind, string> = {
+  approval: '待审批',
+  ask: '待回复',
+  error: '执行出错',
+  task: '定时任务',
   done: '已完成',
 };
 
@@ -98,7 +107,7 @@ function pickGroupUnread(
 const RECENT_PREVIEW_COUNT = 5;
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
-  onNew, onSelect, onDelete, onArchiveSession, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
+  onNew, onSelect, onDelete, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
@@ -121,6 +130,8 @@ function Sidebar({
   onSelect: (id: string, messageId?: string) => void;
   onDelete: (id: string) => void;
   onArchiveSession?: (id: string, archived: boolean) => void;
+  onMarkSessionRead?: (id: string) => void;
+  onMarkAllInboxRead?: (ids: string[]) => void;
   onHandoffSession?: (id: string) => void;
   onExportSession?: (id: string) => void;
   onImportSessions?: (file: File) => void;
@@ -157,11 +168,12 @@ function Sidebar({
   const [wsOpen, setWsOpen] = useState<Record<string, boolean>>({});
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
-  const [sideView, setSideView] = useState<'list' | 'tasks'>(() => (
-    localStorage.getItem(SIDE_VIEW_KEY) === 'tasks' ? 'tasks' : 'list'
-  ));
+  const [sideView, setSideView] = useState<'list' | 'tasks' | 'inbox'>(() => {
+    const saved = localStorage.getItem(SIDE_VIEW_KEY);
+    return saved === 'tasks' || saved === 'inbox' ? saved : 'list';
+  });
   const [taskFilter, setTaskFilter] = useState<SessionTaskStatus | 'all'>('all');
-  const changeSideView = (v: 'list' | 'tasks') => {
+  const changeSideView = (v: 'list' | 'tasks' | 'inbox') => {
     setSideView(v);
     try { localStorage.setItem(SIDE_VIEW_KEY, v); } catch { /* ignore */ }
   };
@@ -393,6 +405,20 @@ function Sidebar({
     [sideView, activeChatSessions, workspaceRoots, taskInput, taskFilter],
   );
   const activeTaskCount = taskCounts.waiting + taskCounts.running;
+  const inboxItems = useMemo(
+    () => buildInboxItems(sessions, {
+      runningIds,
+      waitingPermIds,
+      unreadFinished,
+      viewingSessionId: page === 'chat' ? activeId : undefined,
+    }),
+    [sessions, runningIds, waitingPermIds, unreadFinished, page, activeId],
+  );
+  const inboxUrgentCount = useMemo(() => inboxItems.filter((i) => i.urgent).length, [inboxItems]);
+  const readableInboxIds = useMemo(
+    () => inboxItems.filter((i) => i.canMarkRead).map((i) => i.session.id),
+    [inboxItems],
+  );
   const switchWorkspace = (ws: string) => {
     const willOpen = !wsOpen[ws];
     setWsOpen((p) => ({ ...p, [ws]: willOpen }));
@@ -641,6 +667,20 @@ function Sidebar({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideView === 'inbox'}
+              className={'side-view-btn' + (sideView === 'inbox' ? ' active' : '')}
+              onClick={() => changeSideView('inbox')}
+            >
+              <Inbox size={13} /> 收件箱
+              {inboxItems.length > 0 && (
+                <span className={'side-view-badge' + (inboxUrgentCount > 0 ? ' waiting' : '')}>
+                  {inboxItems.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       )}
@@ -681,7 +721,95 @@ function Sidebar({
           </div>
         ) : (
           <>
-        {sideView === 'tasks' ? (
+        {sideView === 'inbox' ? (
+          <div className="inbox-panel">
+            <div className="inbox-head">
+              <span className="inbox-head-title">待处理 ({inboxItems.length})</span>
+              {onMarkAllInboxRead && readableInboxIds.length > 0 && (
+                <button
+                  type="button"
+                  className="inbox-clear-btn"
+                  onClick={() => onMarkAllInboxRead(readableInboxIds)}
+                  title="将所有非审批待办标为已读"
+                >
+                  <CheckCheck size={13} /> 全部已读
+                </button>
+              )}
+            </div>
+            {inboxItems.length === 0 ? (
+              <div className="inbox-empty">
+                <Inbox size={24} strokeWidth={1.5} />
+                <div>收件箱已清空</div>
+                <small>待审批、报错、后台跑完的会话和定时任务产出都会汇总到这里</small>
+              </div>
+            ) : (
+              <div className="inbox-list">
+                {inboxItems.map((item) => {
+                  const s = item.session;
+                  return (
+                    <div
+                      key={s.id}
+                      role="button"
+                      tabIndex={0}
+                      className={'inbox-item' + (s.id === activeId ? ' active' : '') + ` kind-${item.kind}`}
+                      onClick={() => onSelect(s.id)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(s.id); } }}
+                    >
+                      <div className="inbox-item-top">
+                        <span className={`inbox-kind-pill kind-${item.kind}`}>
+                          {INBOX_KIND_LABEL[item.kind]}
+                        </span>
+                        <span className="inbox-item-time">{formatRelTime(s.updatedAt)}</span>
+                      </div>
+                      <div className="inbox-item-title">{s.title}</div>
+                      <div className="inbox-item-foot">
+                        {s.worktreeBranch ? (
+                          <span className="task-branch-tag" title={`worktree 分支：${s.worktreeBranch}`}>
+                            <GitBranch size={10} /> {s.worktreeBranch}
+                          </span>
+                        ) : s.workspace ? (
+                          <span className="inbox-ws-tag" title={s.workspace}>
+                            <Folder size={10} /> {wsShort(s.workspace)}
+                          </span>
+                        ) : s.source === 'task' ? (
+                          <span className="inbox-ws-tag"><Clock size={10} /> 定时任务</span>
+                        ) : null}
+                        {item.canMarkRead && (
+                          <div className="inbox-item-actions" onClick={(e) => e.stopPropagation()}>
+                            {onMarkSessionRead && (
+                              <Tips label="标为已读">
+                                <button
+                                  type="button"
+                                  className="row-icon-btn"
+                                  aria-label="标为已读"
+                                  onClick={() => onMarkSessionRead(s.id)}
+                                >
+                                  <Check size={14} />
+                                </button>
+                              </Tips>
+                            )}
+                            {onArchiveSession && s.source !== 'task' && (
+                              <Tips label="归档会话">
+                                <button
+                                  type="button"
+                                  className="row-icon-btn"
+                                  aria-label="归档会话"
+                                  onClick={() => onArchiveSession(s.id, true)}
+                                >
+                                  <Archive size={13} />
+                                </button>
+                              </Tips>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : sideView === 'tasks' ? (
           <div className="task-board">
             <div className="task-board-filters" role="group" aria-label="任务状态筛选">
               {([
@@ -914,6 +1042,8 @@ export default memo(Sidebar, (a, b) =>
       && s.permission?.mode === t.permission?.mode
       && s.worktreeBranch === t.worktreeBranch
       && Boolean(s.archived) === Boolean(t.archived)
+      && s.lastReadAt === t.lastReadAt
+      && s.lastFinishStatus === t.lastFinishStatus
       && sLast?.error === tLast?.error
       && (sLast?.content?.length ?? 0) === (tLast?.content?.length ?? 0)
       && Math.floor(s.updatedAt / 1000) === Math.floor(t.updatedAt / 1000);
