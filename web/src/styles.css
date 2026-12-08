@@ -1029,6 +1029,8 @@ button { font-family: inherit; cursor: pointer; }
   margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--brand);
   background: #f6f9fe; color: var(--text-secondary); border-radius: 0 6px 6px 0;
 }
+.tool-output.tool-markdown .md-code-block { margin: 8px 0; }
+.tool-output.tool-markdown .md-code-block > pre { margin: 0; padding-right: 72px; }
 .tool-output.tool-markdown pre {
   margin: 8px 0; padding: 9px 12px; border-radius: 8px;
   background: #f6f8fc; border: 1px solid var(--line-light); overflow: auto;
@@ -1458,6 +1460,25 @@ button { font-family: inherit; cursor: pointer; }
   padding: 14px 16px; overflow-x: auto; margin: 12px 0;
 }
 .answer pre code { background: none; border: 0; padding: 0; font-size: 13.5px; line-height: 1.65; color: var(--ink); }
+/* Markdown 代码块右上角复制按钮：外层 relative，按钮不随 pre 横向滚动漂移也不干扰选字 */
+.md-code-block { position: relative; margin: 12px 0; }
+.md-code-block > pre { margin: 0; padding-right: 76px; }
+.md-code-copy {
+  position: absolute; top: 8px; right: 8px; z-index: 1;
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 8px;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: rgb(255 255 255 / 86%); backdrop-filter: blur(4px);
+  color: var(--text-secondary); font-family: inherit;
+  font-size: 12px; font-weight: 500; line-height: 1;
+  cursor: pointer; user-select: none;
+  opacity: .72; transition: opacity .15s, background .15s, color .15s, border-color .15s;
+}
+.md-code-block:hover .md-code-copy,
+.md-code-copy:focus-visible,
+.md-code-copy.copied { opacity: 1; }
+.md-code-copy:hover { background: #fff; color: var(--ink); border-color: #cbd5e1; }
+.md-code-copy.copied { color: #16a34a; border-color: #bbf7d0; background: #f0fdf4; }
 /* Mermaid 图（聊天正文 + 文件预览共用）：精致顶栏 + 缩放/全屏/源码切换 + 自适应尺寸 */
 .mermaid-block {
   margin: 14px 0; border: 1px solid var(--line-light); border-radius: 12px;
@@ -3164,7 +3185,10 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 .paw-pdf-sheet .md-flex { display: block; }
 .paw-pdf-sheet .md-body { width: 100%; }
 .paw-pdf-sheet .md-outline { display: none !important; }
+.paw-pdf-sheet .md-code-copy { display: none !important; }
+.paw-pdf-sheet .md-code-block > pre { padding-right: 16px; }
 @media print {
+  .md-code-copy { display: none !important; }
   .paw-pdf-sheet { position: static; inset: auto; z-index: auto; overflow: visible; padding: 0; }
   .paw-pdf-sheet .md-preview { font-size: 12pt; line-height: 1.6; }
   .paw-pdf-sheet table { width: 100%; }
@@ -3211,6 +3235,19 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 .md-preview input[type="checkbox"] { margin: 0 7px 0 0; vertical-align: middle; accent-color: var(--gh-link); }
 .md-preview code { font-family: var(--font-mono); font-size: 13.8px; background: var(--gh-list-active); padding: .18em .4em; border-radius: 6px; }
 .md-preview pre { background: var(--gh-canvas-inset); border: 1px solid var(--gh-border); border-radius: 8px; padding: 14px 16px; overflow: auto; margin: 0 0 16px; line-height: 1.55; }
+.md-preview .md-code-block { margin: 0 0 16px; }
+.md-preview .md-code-block > pre { margin: 0; padding-right: 76px; }
+.md-preview .md-code-copy {
+  background: color-mix(in srgb, var(--gh-bg) 88%, transparent);
+  border-color: var(--gh-border);
+  color: var(--gh-fg-muted);
+}
+.md-preview .md-code-copy:hover { background: var(--gh-bg); color: var(--gh-fg); }
+.md-preview .md-code-copy.copied {
+  color: var(--gh-term-green);
+  border-color: color-mix(in srgb, var(--gh-term-green) 45%, var(--gh-border));
+  background: color-mix(in srgb, var(--gh-term-green) 12%, var(--gh-bg));
+}
 .md-preview pre code { background: none; padding: 0; font-size: 14px; border-radius: 0; }
 .md-preview blockquote { margin: 0 0 16px; padding: 0 14px; border-left: 4px solid var(--gh-border); color: var(--gh-fg-muted); }
 .md-preview blockquote > *:last-child { margin-bottom: 0; }

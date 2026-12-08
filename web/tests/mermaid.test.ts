@@ -5,7 +5,7 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import rehypeStringify from 'rehype-stringify';
-import { containsMermaidBlock, detectMermaidLabel, isMermaidLanguage, isSafeMermaidSvg, textFromChildren } from '../src/lib/markdown-mermaid.js';
+import { containsMermaidBlock, detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, textFromChildren } from '../src/lib/markdown-mermaid.js';
 import { extractMessageDeliverables, formatFileSize } from '../src/lib/deliverables.js';
 
 let pass = 0;
@@ -50,6 +50,13 @@ test('textFromChildren 从 pre 的子节点取出完整代码', () => {
   assert.equal(textFromChildren(child), 'graph TD\nA-->B');
   assert.equal(textFromChildren(['前缀', child]), '前缀graph TD\nA-->B');
   assert.equal(textFromChildren(null), '');
+});
+
+test('happy：extractCodeBlockText 提取普通代码块待复制文本，去掉 remark 末尾单个换行但保留内部缩进与空行', () => {
+  const block = { props: { children: '  第一行\n\n第二行\n' } };
+  assert.equal(extractCodeBlockText(block), '  第一行\n\n第二行');
+  assert.equal(extractCodeBlockText({ props: { children: '单行命令\n' } }), '单行命令');
+  assert.equal(extractCodeBlockText({ props: { children: '' } }), '');
 });
 
 test('isSafeMermaidSvg 拦截脚本与事件属性，但不误杀普通单词（如 config=、content=、response=）', () => {

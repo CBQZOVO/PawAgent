@@ -75,3 +75,8 @@ export function textFromChildren(node: unknown): string {
   }
   return '';
 }
+
+/** 提取普通代码块待复制的纯文本：保留内部换行与缩进，仅去掉 remark 默认附带的单个末尾换行 */
+export function extractCodeBlockText(node: unknown): string {
+  return textFromChildren(node).replace(/\n$/, '');
+}

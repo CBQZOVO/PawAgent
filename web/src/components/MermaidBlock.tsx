@@ -1,8 +1,8 @@
-import { isValidElement, memo, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { isValidElement, memo, useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Components } from 'react-markdown';
 import { Check, Code2, Copy, Eye, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
-import { detectMermaidLabel, isMermaidLanguage, isSafeMermaidSvg, textFromChildren } from '../lib/markdown-mermaid';
+import { detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, textFromChildren } from '../lib/markdown-mermaid';
 
 /** mermaid 渲染时会往 body 挂临时节点，固定 id 在并发/双跑时会撞车，所以每次渲染递增 */
 let renderSeq = 0;
@@ -439,7 +439,51 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
   );
 });
 
-/** 两处 Markdown 渲染共用：在 pre 层拦截 language-mermaid，普通代码块原样走 */
+/** 普通 Markdown 代码块：外层包 relative 容器，右上角悬浮复制按钮，不随横向滚动漂移也不干扰选字 */
+export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
+  children,
+  ...props
+}: ComponentPropsWithoutRef<'pre'>) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const text = extractCodeBlockText(children);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const onCopy = () => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1600);
+    }).catch(() => undefined);
+  };
+
+  return (
+    <div className="md-code-block">
+      {text && (
+        <button
+          type="button"
+          className={'md-code-copy' + (copied ? ' copied' : '')}
+          title={copied ? '已复制' : '复制内容'}
+          aria-label={copied ? '已复制' : '复制代码块内容'}
+          onClick={onCopy}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          <span>{copied ? '已复制' : '复制'}</span>
+        </button>
+      )}
+      <pre {...props}>{children}</pre>
+    </div>
+  );
+});
+
+/** 两处 Markdown 渲染共用：在 pre 层拦截 language-mermaid，普通代码块附带右上角复制按钮 */
 export const mermaidComponents: Components = {
   pre: ({ children, ...props }) => {
     const first = Array.isArray(children) ? children[0] : children;
@@ -447,6 +491,6 @@ export const mermaidComponents: Components = {
     if (isMermaidLanguage(className)) {
       return <MermaidBlock code={textFromChildren(first).trim()} />;
     }
-    return <pre {...props}>{children}</pre>;
+    return <MarkdownCodeBlock {...props}>{children}</MarkdownCodeBlock>;
   },
 };
