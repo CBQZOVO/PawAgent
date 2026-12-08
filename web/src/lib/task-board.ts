@@ -124,13 +124,14 @@ function addCount(counts: TaskCounts, status: SessionTaskStatus): void {
   counts[status] += 1;
 }
 
-/** 汇总所有会话的各状态数量 */
+/** 汇总所有会话的各状态数量（自动排除已归档会话） */
 export function summarizeTaskCounts(
   sessions: Session[],
   input: TaskStatusInput,
 ): TaskCounts {
   const counts = emptyTaskCounts();
   for (const s of sessions) {
+    if (s.archived) continue;
     addCount(counts, resolveSessionTaskStatus(s, input));
   }
   return counts;
@@ -138,7 +139,7 @@ export function summarizeTaskCounts(
 
 /**
  * 按工作区聚合任务，组内按「等待输入 > 运行中 > 出错 > 已完成」+ 最近更新时间排序，
- * 分组间把有活跃任务（waiting/running）的工作区排在最前。
+ * 分组间把有活跃任务（waiting/running）的工作区排在最前。已归档会话不计入主任务看板。
  */
 export function groupTasksByWorkspace(
   sessions: Session[],
@@ -149,6 +150,7 @@ export function groupTasksByWorkspace(
   const map = new Map<string, TaskWorkspaceGroup>();
 
   for (const session of sessions) {
+    if (session.archived) continue;
     const status = resolveSessionTaskStatus(session, input);
     if (filter !== 'all' && status !== filter) continue;
 

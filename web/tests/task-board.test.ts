@@ -140,4 +140,17 @@ test('groupTasksByWorkspace 把同一仓库的 worktree 并行会话聚合到主
   assert.deepEqual(onlyWaiting[0].sessions.map((x) => x.session.id), ['wtWait']);
 });
 
+test('已归档会话自动排除在任务面板汇总与工作区分组之外', () => {
+  const repo = '/repo/PawAgent';
+  const sessions: Session[] = [
+    mkSession({ id: 'active1', workspace: repo, updatedAt: 2000 }),
+    mkSession({ id: 'arch1', workspace: repo, archived: true, updatedAt: 3000 }),
+  ];
+  const counts = summarizeTaskCounts(sessions, { runningIds: new Set() });
+  assert.equal(counts.total, 1);
+  const groups = groupTasksByWorkspace(sessions, [repo], { runningIds: new Set() });
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].sessions.map((x) => x.session.id), ['active1']);
+});
+
 console.log(`\n${pass}/${total} 通过`);

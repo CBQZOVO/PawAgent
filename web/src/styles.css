@@ -167,10 +167,11 @@ button { font-family: inherit; cursor: pointer; }
 }
 @keyframes session-spin { to { transform: rotate(360deg); } }
 
-/* 侧栏「列表 / 任务」双视图切换条与任务面板 */
+/* 侧栏「列表 / 任务」双视图切换条与任务面板（固定在滚动区上方，不随列表滚动） */
 .side-view-switch {
+  flex: none;
   display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
-  padding: 3px; margin: 2px 4px 8px;
+  padding: 3px; margin: 6px 8px 6px;
   background: var(--soft); border-radius: 9px;
 }
 .side-view-btn {
@@ -275,6 +276,30 @@ button { font-family: inherit; cursor: pointer; }
   font-family: var(--font-mono); font-size: 10.5px; color: var(--text-regular);
 }
 .task-time { margin-left: auto; opacity: .8; font-variant-numeric: tabular-nums; }
+
+/* 侧栏底部「已归档」可折叠分组与搜索结果归档徽标 */
+.side-archive-section {
+  margin-top: 8px; padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.side-archive-toggle {
+  width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-secondary);
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 500; cursor: pointer;
+  transition: background .14s, color .14s;
+}
+.side-archive-toggle:hover { background: var(--soft); color: var(--ink); }
+.side-archive-toggle svg.collapsed { transform: rotate(-90deg); }
+.side-archive-count {
+  margin-left: auto; font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--soft); color: var(--text-secondary); font-variant-numeric: tabular-nums;
+}
+.side-archive-list { margin-top: 2px; opacity: .86; }
+.session-archived-tag {
+  flex: 0 0 auto; font-size: 10.5px; padding: 1px 5px; border-radius: 4px;
+  background: var(--soft); color: var(--text-secondary);
+}
 .side-bottom { padding: 10px 10px 12px; border-top: 1px solid var(--line); }
 .provider-wrap, .model-wrap { position: relative; }
 .provider-btn {

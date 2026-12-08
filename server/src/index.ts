@@ -20,7 +20,7 @@ import { reflectTurn } from './reflection.js';
 import {
   addContextSample, clearSessions, deleteSession, getContextReading, getContextSamples,
   getSession, getSessionUsage, listSessionSummaries, listTurnTraces, parseSessionPermission,
-  searchSessions, updateSessionPermission, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
+  searchSessions, updateSessionArchived, updateSessionPermission, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
 } from './db.js';
 import { isConversationHistory, prepareSessionContext } from './agent/session-context.js';
 import { generateHandoffBrief } from './agent/handoff.js';
@@ -884,6 +884,16 @@ app.patch('/api/sessions/:id/workspace', async (c) => {
   if (ws === '') return c.json({ ok: false, error: 'workspace 不能是空字符串' }, 400);
   if (!updateSessionWorkspace(id, ws)) return c.json({ ok: false, error: '会话不存在' }, 404);
   return c.json({ ok: true, workspace: ws });
+});
+// 归档 / 取消归档会话：只改 meta.archived，不碰消息正文。
+app.patch('/api/sessions/:id/archive', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ archived?: unknown }>().catch(() => null);
+  if (typeof body?.archived !== 'boolean') {
+    return c.json({ ok: false, error: 'archived 必须是布尔值' }, 400);
+  }
+  if (!updateSessionArchived(id, body.archived)) return c.json({ ok: false, error: '会话不存在' }, 404);
+  return c.json({ ok: true, archived: body.archived });
 });
 /**
  * 从指定历史消息创建会话分叉（非破坏性）：

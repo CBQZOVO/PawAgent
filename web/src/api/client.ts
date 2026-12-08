@@ -336,6 +336,19 @@ export async function moveSessionApi(
   return r.json() as Promise<{ ok: boolean; workspace?: string | null; error?: string }>;
 }
 
+/** 归档 / 取消归档会话（只改 meta.archived，不碰消息正文） */
+export async function archiveSessionApi(
+  sessionId: string,
+  archived: boolean,
+): Promise<{ ok: boolean; archived?: boolean; error?: string }> {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ archived }),
+  });
+  return r.json() as Promise<{ ok: boolean; archived?: boolean; error?: string }>;
+}
+
 /** 导出单个会话为 JSON 文件 */
 export function exportSessionUrl(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/export`;

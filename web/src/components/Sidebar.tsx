@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, ChevronDown, Clock, Compass,
+  Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, ChevronDown, Clock, Compass,
   Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, LayoutGrid, Link2, List, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
   Search, Shield, Sparkles, Trash2, Upload, X,
@@ -98,7 +98,7 @@ function pickGroupUnread(
 const RECENT_PREVIEW_COUNT = 5;
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
-  onNew, onSelect, onDelete, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
+  onNew, onSelect, onDelete, onArchiveSession, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
@@ -120,6 +120,7 @@ function Sidebar({
   onNewWorktreeSession?: (root: string) => void;
   onSelect: (id: string, messageId?: string) => void;
   onDelete: (id: string) => void;
+  onArchiveSession?: (id: string, archived: boolean) => void;
   onHandoffSession?: (id: string) => void;
   onExportSession?: (id: string) => void;
   onImportSessions?: (file: File) => void;
@@ -155,6 +156,7 @@ function Sidebar({
   const [sessionDragOver, setSessionDragOver] = useState<string | null>(null);
   const [wsOpen, setWsOpen] = useState<Record<string, boolean>>({});
   const [recentExpanded, setRecentExpanded] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [sideView, setSideView] = useState<'list' | 'tasks'>(() => (
     localStorage.getItem(SIDE_VIEW_KEY) === 'tasks' ? 'tasks' : 'list'
   ));
@@ -350,6 +352,8 @@ function Sidebar({
   };
 
   const chatSessions = sessions.filter((s) => s.source !== 'task' && s.source !== 'subagent');
+  const activeChatSessions = useMemo(() => chatSessions.filter((s) => !s.archived), [chatSessions]);
+  const archivedSessions = useMemo(() => chatSessions.filter((s) => s.archived), [chatSessions]);
   const titleHits = useMemo(() => {
     if (!trimmedQuery) return [];
     const q = trimmedQuery.toLowerCase();
@@ -371,7 +375,7 @@ function Sidebar({
   };
   const byWorkspace: Record<string, Session[]> = {};
   const recentSessions: Session[] = [];
-  for (const s of chatSessions) {
+  for (const s of activeChatSessions) {
     if (s.workspace) (byWorkspace[s.workspace] ||= []).push(s);
     else recentSessions.push(s);
   }
@@ -381,12 +385,12 @@ function Sidebar({
     [runningIds, waitingPermIds, unreadFinished],
   );
   const taskCounts = useMemo(
-    () => summarizeTaskCounts(chatSessions, taskInput),
-    [chatSessions, taskInput],
+    () => summarizeTaskCounts(activeChatSessions, taskInput),
+    [activeChatSessions, taskInput],
   );
   const taskGroups = useMemo(
-    () => (sideView === 'tasks' ? groupTasksByWorkspace(chatSessions, workspaceRoots, taskInput, taskFilter) : []),
-    [sideView, chatSessions, workspaceRoots, taskInput, taskFilter],
+    () => (sideView === 'tasks' ? groupTasksByWorkspace(activeChatSessions, workspaceRoots, taskInput, taskFilter) : []),
+    [sideView, activeChatSessions, workspaceRoots, taskInput, taskFilter],
   );
   const activeTaskCount = taskCounts.waiting + taskCounts.running;
   const switchWorkspace = (ws: string) => {
@@ -456,6 +460,9 @@ function Sidebar({
       >
         {!nested && <MessageSquare size={14} className="session-icon" />}
         <span className="session-title">{s.title}</span>
+        {s.archived && trimmedQuery && (
+          <span className="session-archived-tag">已归档</span>
+        )}
         {s.worktreeBranch && (
           <span className="session-strict-badge" title={`并行会话：worktree 隔离检出（分支 ${s.worktreeBranch}）`}>
             <GitBranch size={11} />
@@ -497,6 +504,11 @@ function Sidebar({
           {onRegenerateTitle && menuItem('重新生成标题', <Sparkles size={15} />, () => onRegenerateTitle(s.id))}
           {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
           {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
+          {onArchiveSession && menuItem(
+            s.archived ? '取消归档' : '归档会话',
+            s.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />,
+            () => onArchiveSession(s.id, !s.archived),
+          )}
           {menuItem('删除会话', <Trash2 size={15} />, () => onDelete(s.id), true)}
         </>)}
       </div>
@@ -605,6 +617,31 @@ function Sidebar({
               <GripVertical size={12} className="side-drag-handle" />
             </button>
           ))}
+          <div className="side-view-switch" role="tablist" aria-label="侧栏视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideView === 'list'}
+              className={'side-view-btn' + (sideView === 'list' ? ' active' : '')}
+              onClick={() => changeSideView('list')}
+            >
+              <List size={13} /> 列表
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideView === 'tasks'}
+              className={'side-view-btn' + (sideView === 'tasks' ? ' active' : '')}
+              onClick={() => changeSideView('tasks')}
+            >
+              <ListTodo size={13} /> 任务
+              {activeTaskCount > 0 && (
+                <span className={'side-view-badge' + (taskCounts.waiting > 0 ? ' waiting' : '')}>
+                  {activeTaskCount}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
       )}
       <div className="side-scroll-area">
@@ -644,31 +681,6 @@ function Sidebar({
           </div>
         ) : (
           <>
-        <div className="side-view-switch" role="tablist" aria-label="侧栏视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={sideView === 'list'}
-            className={'side-view-btn' + (sideView === 'list' ? ' active' : '')}
-            onClick={() => changeSideView('list')}
-          >
-            <List size={13} /> 列表
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={sideView === 'tasks'}
-            className={'side-view-btn' + (sideView === 'tasks' ? ' active' : '')}
-            onClick={() => changeSideView('tasks')}
-          >
-            <ListTodo size={13} /> 任务
-            {activeTaskCount > 0 && (
-              <span className={'side-view-badge' + (taskCounts.waiting > 0 ? ' waiting' : '')}>
-                {activeTaskCount}
-              </span>
-            )}
-          </button>
-        </div>
         {sideView === 'tasks' ? (
           <div className="task-board">
             <div className="task-board-filters" role="group" aria-label="任务状态筛选">
@@ -844,6 +856,26 @@ function Sidebar({
             );
           })()}
         </div>
+        {archivedSessions.length > 0 && (
+          <div className="side-archive-section">
+            <button
+              type="button"
+              className="side-archive-toggle"
+              aria-expanded={archivedOpen}
+              onClick={() => setArchivedOpen((v) => !v)}
+            >
+              <ChevronDown size={13} className={archivedOpen ? '' : 'collapsed'} />
+              <Archive size={13} />
+              <span>已归档</span>
+              <span className="side-archive-count">{archivedSessions.length}</span>
+            </button>
+            {archivedOpen && (
+              <div className="session-list side-archive-list">
+                {archivedSessions.map((s) => renderSession(s))}
+              </div>
+            )}
+          </div>
+        )}
           </>
         )}
           </>
@@ -881,6 +913,7 @@ export default memo(Sidebar, (a, b) =>
       && s.source === t.source && s.messages.length === t.messages.length
       && s.permission?.mode === t.permission?.mode
       && s.worktreeBranch === t.worktreeBranch
+      && Boolean(s.archived) === Boolean(t.archived)
       && sLast?.error === tLast?.error
       && (sLast?.content?.length ?? 0) === (tLast?.content?.length ?? 0)
       && Math.floor(s.updatedAt / 1000) === Math.floor(t.updatedAt / 1000);

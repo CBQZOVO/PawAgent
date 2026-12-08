@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
@@ -1539,6 +1539,26 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     }
   };
 
+  /** 归档 / 取消归档会话：乐观更新，失败回滚；归档当前会话时平滑切回新对话界面 */
+  const handleArchiveSession = async (sid: string, archived: boolean) => {
+    const s = sessions.find((x) => x.id === sid);
+    if (!s || Boolean(s.archived) === archived) return;
+    const prevArchived = s.archived;
+    setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, archived: archived || undefined } : x));
+    if (archived) {
+      clearSessionUnread(sid);
+      if (sid === activeIdRef.current) onNew();
+    }
+    try {
+      const r = await archiveSessionApi(sid, archived);
+      if (r.ok || r.error === '会话不存在') return;
+      throw new Error(r.error || (archived ? '归档会话失败' : '取消归档失败'));
+    } catch (e) {
+      setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, archived: prevArchived } : x));
+      setError((e as Error).message || (archived ? '归档会话失败' : '取消归档失败'));
+    }
+  };
+
   const handleAllowGlobal = async () => {
     const ask = globalAllowAsk;
     if (!ask) return;
@@ -1974,6 +1994,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         onImportSessions={(file) => void handleImportSessions(file)}
         onSetPermissionMode={(id, mode) => void handleSetPermissionMode(id, mode)}
         onMoveSession={handleMoveSession}
+        onArchiveSession={(id, archived) => void handleArchiveSession(id, archived)}
         onRegenerateTitle={(id) => void regenerateTitle(id)}
         onProviderToggle={() => setProviderMenu((v) => !v)} onProviderClose={() => setProviderMenu(false)} onProviderSwitch={(p) => void switchProvider(p)}
         onSaveSearchKey={(type, key) => saveSearchKeyValue(type, key)}

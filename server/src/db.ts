@@ -92,7 +92,7 @@ function migrateLegacyError(m: ViewMessage): ViewMessage {
 }
 
 /** 会话归属元数据（workspace/source/taskId/runId/handoffFrom/handoffTo/forkFrom/permission），单独存 JSON 方便扩展 */
-type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch'>;
+type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'archived'>;
 interface SessionRow {
   id: string;
   title: string;
@@ -148,6 +148,7 @@ function parseSessionMeta(raw: string | null): SessionMeta {
       ...(forkFrom ? { forkFrom } : {}),
       ...(permission ? { permission } : {}),
       ...(typeof m.worktreeBranch === 'string' && m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
+      ...(m.archived === true ? { archived: true } : {}),
     };
   } catch { return {}; }
 }
@@ -278,6 +279,7 @@ function serializeSessionMeta(s: SessionMeta): string {
     forkFrom: s.forkFrom ? parseForkLink(s.forkFrom) : undefined,
     permission: s.permission ? parseSessionPermission(s.permission) : undefined,
     worktreeBranch: s.worktreeBranch,
+    ...(s.archived ? { archived: true } : {}),
   });
 }
 
@@ -301,6 +303,17 @@ export function updateSessionWorkspace(id: string, workspace: string | null): bo
   const meta = parseSessionMeta(row.meta);
   if (workspace) meta.workspace = workspace;
   else delete meta.workspace;
+  db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
+  return true;
+}
+
+/** 仅更新单个会话的 archived 归档标记，绝不碰 messages。返回 false = 会话不存在。 */
+export function updateSessionArchived(id: string, archived: boolean): boolean {
+  const row = db.prepare('SELECT meta FROM sessions WHERE id=?').get(id) as { meta: string | null } | undefined;
+  if (!row) return false;
+  const meta = parseSessionMeta(row.meta);
+  if (archived) meta.archived = true;
+  else delete meta.archived;
   db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
   return true;
 }

@@ -796,6 +796,7 @@ export interface Session {
   forkFrom?: ForkLink;       // 分叉来源会话及基线消息/时间戳
   permission?: SessionPermission; // 按会话的工具权限配置（默认 default 不拦截）
   worktreeBranch?: string; // 并行会话：worktree 隔离检出用的分支名（此时 workspace 即检出路径）
+  archived?: boolean;      // 已归档会话：从主列表与任务面板收起，可在侧栏「已归档」分组里查看/恢复
 }
 
 /** 会话列表摘要（/api/sessions 只返回这些，消息正文按需从 /api/sessions/:id 拉取） */
@@ -813,6 +814,7 @@ export interface SessionSummary {
   forkFrom?: ForkLink;
   permission?: SessionPermission;
   worktreeBranch?: string;
+  archived?: boolean;
 }
 
 /** 历史消息搜索命中项（/api/sessions/search 返回） */
