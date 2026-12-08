@@ -1,5 +1,3 @@
-import { fuzzyHas } from './slash-search';
-
 export interface SessionOption {
   id: string;
   title: string;
@@ -53,28 +51,89 @@ export function workspaceBasename(workspace?: string): string {
   return workspace.split(/[\\/]/).filter(Boolean).slice(-1)[0] || workspace;
 }
 
+/**
+ * 模糊匹配并返回命中的字符下标（不区分大小写）：
+ * 1) 优先连续子串命中（体验最直觉）；
+ * 2) 否则做有序子序列（跳字）模糊匹配，如「派生同步」命中「完善派生会话实时同步」。
+ */
+export function fuzzyMatchIndices(text: string, query: string): number[] | null {
+  const q = query.toLowerCase().trim();
+  if (!q) return [];
+  const lower = text.toLowerCase();
+  const exact = lower.indexOf(q);
+  if (exact >= 0) {
+    const out: number[] = [];
+    for (let i = 0; i < q.length; i++) out.push(exact + i);
+    return out;
+  }
+  const indices: number[] = [];
+  let from = 0;
+  for (let i = 0; i < q.length; i++) {
+    const ch = q[i];
+    if (ch === ' ') continue;
+    const found = lower.indexOf(ch, from);
+    if (found < 0) return null;
+    indices.push(found);
+    from = found + 1;
+  }
+  return indices.length ? indices : null;
+}
+
+/** 计算单个字段的模糊匹配得分（0 = 不命中；越高越靠前） */
+export function fuzzyMatchScore(text: string, query: string): number {
+  const q = query.toLowerCase().trim();
+  if (!q) return 1;
+  if (!text) return 0;
+  const lower = text.toLowerCase();
+  const exact = lower.indexOf(q);
+  if (exact === 0) return 120;
+  if (exact > 0) return 90 - Math.min(20, exact);
+  const indices = fuzzyMatchIndices(lower, q);
+  if (!indices || !indices.length) return 0;
+  // 子序列越紧凑分越高
+  const span = indices[indices.length - 1] - indices[0] + 1;
+  const compactness = Math.round((indices.length / Math.max(1, span)) * 30);
+  return 30 + compactness;
+}
+
 export function filterSessionCandidates(
   sessions: readonly SessionOption[],
   query: string,
   currentSessionId?: string,
-  limit = 12,
+  limit = 50,
 ): SessionOption[] {
   const q = query.trim();
-  const matched = sessions.filter((s) => {
-    if (!s.id || s.id === currentSessionId) return false;
-    if (s.source === 'subagent') return false;
-    if (!q) return true;
-    const haystack = [s.title || '新对话', workspaceBasename(s.workspace), s.worktreeBranch || ''].join(' ');
-    return fuzzyHas(haystack, q);
-  });
+  const scored: { session: SessionOption; score: number }[] = [];
 
-  matched.sort((a, b) => {
-    const archDiff = Number(Boolean(a.archived)) - Number(Boolean(b.archived));
+  for (const s of sessions) {
+    if (!s.id || s.id === currentSessionId) continue;
+    if (s.source === 'subagent') continue;
+    if (!q) {
+      scored.push({ session: s, score: 1 });
+      continue;
+    }
+    const title = s.title || '新对话';
+    const ws = workspaceBasename(s.workspace);
+    const branch = s.worktreeBranch || '';
+    const titleScore = fuzzyMatchScore(title, q);
+    const wsScore = fuzzyMatchScore(ws, q) * 0.8;
+    const branchScore = fuzzyMatchScore(branch, q) * 0.7;
+    const idScore = fuzzyMatchScore(s.id, q) * 0.5;
+    const combinedScore = fuzzyMatchScore(`${title} ${ws} ${branch}`, q) * 0.6;
+    const best = Math.max(titleScore, wsScore, branchScore, idScore, combinedScore);
+    if (best > 0) {
+      scored.push({ session: s, score: best });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (q && b.score !== a.score) return b.score - a.score;
+    const archDiff = Number(Boolean(a.session.archived)) - Number(Boolean(b.session.archived));
     if (archDiff !== 0) return archDiff;
-    return (b.updatedAt || 0) - (a.updatedAt || 0);
+    return (b.session.updatedAt || 0) - (a.session.updatedAt || 0);
   });
 
-  return matched.slice(0, limit);
+  return scored.slice(0, limit).map((x) => x.session);
 }
 
 export function formatSessionRelativeTime(updatedAt: number, now = Date.now()): string {

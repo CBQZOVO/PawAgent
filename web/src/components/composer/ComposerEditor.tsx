@@ -12,16 +12,28 @@ import {
   filterSessionCandidates,
   findAtSessionTrigger,
   formatSessionRelativeTime,
+  fuzzyMatchIndices,
   workspaceBasename,
   type SessionOption,
 } from '../../lib/session-mention';
 
 function highlight(text: string, query: string): ReactNode {
-  const q = query.toLowerCase().trim();
+  const q = query.trim();
   if (!q) return text;
-  const at = text.toLowerCase().indexOf(q);
-  if (at < 0) return text;
-  return <>{text.slice(0, at)}<mark className="slash-hit">{text.slice(at, at + q.length)}</mark>{text.slice(at + q.length)}</>;
+  const hits = fuzzyMatchIndices(text, q);
+  if (!hits || !hits.length) return text;
+  const hitSet = new Set(hits);
+  const parts: ReactNode[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const matched = hitSet.has(i);
+    let j = i + 1;
+    while (j < text.length && hitSet.has(j) === matched) j++;
+    const seg = text.slice(i, j);
+    parts.push(matched ? <mark className="slash-hit" key={i}>{seg}</mark> : seg);
+    i = j;
+  }
+  return <>{parts}</>;
 }
 import { attachmentKey } from '../../lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from '../../lib/dnd-files';
@@ -92,6 +104,7 @@ type SlashCandidate =
 
 export default function ComposerEditor(props: ComposerEditorProps) {
   const host = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -261,6 +274,12 @@ export default function ComposerEditor(props: ComposerEditorProps) {
         focus(v) { syncCandidates(v); return false; },
         blur() { setCandidates([]); return false; },
         compositionstart() { setCandidates([]); return false; },
+        compositionend(v) {
+          // 中文输入法上屏时 ProseMirror 的 composing 标记会在微任务/下一帧才复位，延后一步重算候选列表
+          dismissed.current = false;
+          setTimeout(() => { if (editor.current === v) syncCandidates(v); }, 0);
+          return false;
+        },
         mousedown(_v, e) {
           if (!(e.target instanceof Element) || !e.target.closest('.attachment-token button')) return false;
           e.preventDefault();
@@ -389,11 +408,16 @@ export default function ComposerEditor(props: ComposerEditorProps) {
     syncCandidates(v);
   }, [props.value, props.attachments, props.disabled, props.placeholder, props.compactCompletion, props.skills, props.sessions, props.currentSessionId]);
 
+  useLayoutEffect(() => {
+    const activeEl = menuRef.current?.querySelector('.compact-candidate.active');
+    if (activeEl instanceof HTMLElement) activeEl.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx, candidates]);
+
   const isSessionMenu = candidates[0]?.kind === 'session';
 
   return <>
     {candidates.length > 0 && (
-      <div className="slash-menu" role="listbox" aria-label={isSessionMenu ? '引用其他会话' : '快捷命令与技能'}>
+      <div ref={menuRef} className="slash-menu" role="listbox" aria-label={isSessionMenu ? '引用其他会话' : '快捷命令与技能'}>
         {isSessionMenu && <div className="slash-menu-head">引用其他会话（Agent 可阅读其内容）</div>}
         {candidates.map((c, idx) => (
           <button

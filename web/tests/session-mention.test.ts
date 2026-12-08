@@ -3,6 +3,7 @@ import type { ViewMessage } from '@paw/shared';
 import {
   filterSessionCandidates,
   findAtSessionTrigger,
+  fuzzyMatchIndices,
   type SessionOption,
 } from '../src/lib/session-mention';
 import { toChatMessages } from '../src/lib/store';
@@ -43,6 +44,27 @@ test('filterSessionCandidates 排除当前会话与子代理会话，按未归�
 
   const byWs = filterSessionCandidates(sessions, 'paw', 'cur');
   assert.deepEqual(byWs.map((s) => s.id), ['s1']);
+});
+
+test('回归：@会话支持跳字模糊搜索、按匹配度排序且默认展示超过 12 条历史会话', () => {
+  const many: SessionOption[] = Array.from({ length: 25 }, (_, i) => ({
+    id: `sess-${i + 1}`,
+    title: i === 20 ? '完善派生会话实时同步与通知点击直达' : `常规会话 ${i + 1}`,
+    updatedAt: 1000 + i,
+    workspace: '/repo/paw',
+  }));
+  // 默认不再截断在 12 条，25 条全部可选
+  const all = filterSessionCandidates(many, '', 'other');
+  assert.equal(all.length, 25);
+
+  // 跳字模糊搜索命中第 21 条
+  const fuzzy = filterSessionCandidates(many, '派生同步', 'other');
+  assert.equal(fuzzy[0]?.id, 'sess-21');
+  assert.deepEqual(fuzzyMatchIndices('完善派生会话实时同步', '派生同步'), [2, 3, 8, 9]);
+
+  // 也支持按会话 ID 匹配
+  const byId = filterSessionCandidates(many, 'sess-21', 'other');
+  assert.equal(byId[0]?.id, 'sess-21');
 });
 
 test('toChatMessages 在历史用户消息上保留引用会话 ID 锚点，最后一条留给服务端注入', () => {
