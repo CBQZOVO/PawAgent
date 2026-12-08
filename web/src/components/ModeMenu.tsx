@@ -4,8 +4,8 @@ import { Bot, Check, ChevronDown, Code2 } from 'lucide-react';
 export type PawMode = 'agent' | 'ide';
 
 const MODES: { id: PawMode; name: string; desc: string; icon: typeof Bot }[] = [
-  { id: 'agent', name: 'Agent', desc: '对话为主，全屏聊天', icon: Bot },
-  { id: 'ide', name: 'IDE', desc: '文件树 + 代码 + 侧边聊天', icon: Code2 },
+  { id: 'agent', name: 'ADE', desc: '并行任务编排、收件箱与全屏对话', icon: Bot },
+  { id: 'ide', name: 'IDE', desc: '文件树 + 代码 + Diff 审查 + 终端', icon: Code2 },
 ];
 
 /**
@@ -42,7 +42,7 @@ export default function ModeMenu({ mode, onChange, compact, down, end }: {
       <button
         className={'mode-trigger' + (mode === 'ide' ? ' ide' : '')}
         onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
-        title="切换模式：Agent 对话为主，IDE 带文件树和编辑器"
+        title="切换模式：ADE 并行任务编排为主，IDE 带文件树、编辑器、Diff 审查与终端"
       >
         {!compact && <Icon size={14} />}
         <span>{cur.name}</span>

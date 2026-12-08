@@ -15,6 +15,8 @@ const DEFAULT_BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json
 export type NotifyChannel = 'disabled' | 'desktop' | 'osascript' | 'skipped';
 
 export interface NotifyOptions {
+  /** 可选目标会话 ID：桌面端点击通知时自动聚焦窗口并直达该会话 */
+  sessionId?: string;
   /** 仅测试用：覆盖桌面端桥信息文件路径 */
   bridgeFile?: string;
   /** 仅测试用：覆盖 osascript 执行器 */
@@ -42,7 +44,12 @@ function literal(text: string): string {
   return `"${flat.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-async function tryDesktopBridge(title: string, body: string, bridgeFile: string): Promise<boolean> {
+async function tryDesktopBridge(
+  title: string,
+  body: string,
+  bridgeFile: string,
+  sessionId?: string,
+): Promise<boolean> {
   try {
     const raw = await readFile(bridgeFile, 'utf-8');
     const info = JSON.parse(raw) as { url?: unknown; token?: unknown };
@@ -55,7 +62,7 @@ async function tryDesktopBridge(title: string, body: string, bridgeFile: string)
         'Content-Type': 'application/json',
         Authorization: `Bearer ${info.token}`,
       },
-      body: JSON.stringify({ title, body }),
+      body: JSON.stringify({ title, body, ...(sessionId ? { sessionId } : {}) }),
       signal: AbortSignal.timeout(2000),
     });
     return res.ok;
@@ -75,7 +82,7 @@ export async function deliverNotification(
   const cleanBody = normalizeText(body);
   const bridgeFile = opts.bridgeFile || process.env.PAW_DESKTOP_BRIDGE_FILE || DEFAULT_BRIDGE_FILE;
 
-  if (await tryDesktopBridge(cleanTitle, cleanBody, bridgeFile)) {
+  if (await tryDesktopBridge(cleanTitle, cleanBody, bridgeFile, opts.sessionId)) {
     return 'desktop';
   }
 
@@ -95,7 +102,7 @@ export async function deliverNotification(
   }
 }
 
-/** 弹一条系统通知，异步发出、不等结果。 */
-export function notifyDone(body: string, title = 'Paw'): void {
-  void deliverNotification(body, title).catch(() => {});
+/** 弹一条系统通知，异步发出、不等结果。可选附带 sessionId 供桌面端点击直达会话。 */
+export function notifyDone(body: string, title = 'Paw', sessionId?: string): void {
+  void deliverNotification(body, title, sessionId ? { sessionId } : {}).catch(() => {});
 }

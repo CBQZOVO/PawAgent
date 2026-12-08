@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
@@ -99,6 +99,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const titleGenRef = useRef(new Map<string, Promise<string>>());
   // 「生成中」绑定到会话：切走会话后，旧会话的运行状态不会错画到当前会话上
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  // 服务端后台派生会话的运行态（刷新/切回/Agent 自主 spawn 后由 /api/sessions 轻量同步）
+  const [bgRunningIds, setBgRunningIds] = useState<Set<string>>(new Set());
+  const allRunningIds = useMemo(() => {
+    if (bgRunningIds.size === 0) return runningIds;
+    const merged = new Set(runningIds);
+    for (const id of bgRunningIds) merged.add(id);
+    return merged;
+  }, [runningIds, bgRunningIds]);
   // 后台会话运行结束后的未读标记（侧栏徽标，点进会话后自动清除）与右上角可点击浮层提示
   const [unreadFinished, setUnreadFinished] = useState<Map<string, SessionFinishStatus>>(new Map());
   const [bgToasts, setBgToasts] = useState<Array<{ id: string; sessionId: string; title: string; status: SessionFinishStatus; at: number }>>([]);
@@ -146,6 +154,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [traceView, setTraceView] = useState<{ trace: TurnTrace | null; loading: boolean } | null>(null);
   const [mergeModalSessionId, setMergeModalSessionId] = useState<string | null>(null);
   const [spawnModalOpen, setSpawnModalOpen] = useState(false);
+  const [ideDiffTarget, setIdeDiffTarget] = useState<{ path: string; seq: number } | null>(null);
   // 按会话隔离的输入草稿与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
   const draftsRef = useRef<Map<string, string>>(new Map());
   // 模型选择要跨刷新保留：SQLite 不存输入偏好，单独落 localStorage，冷启动也能带回
@@ -336,6 +345,71 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (activeId && page === 'chat') clearSessionUnread(activeId);
   }, [activeId, page, clearSessionUnread]);
 
+  const syncBackgroundSessions = useCallback(async () => {
+    try {
+      const snap = await getSessionsSnapshot();
+      setBgRunningIds((prev) => {
+        const next = new Set(snap.runningIds);
+        if (prev.size === next.size && [...prev].every((id) => next.has(id))) return prev;
+        return next;
+      });
+      setSessions((prev) => {
+        const byId = new Map(prev.map((s) => [s.id, s]));
+        let changed = false;
+        const merged: typeof prev = [];
+        for (const incoming of snap.sessions) {
+          const cur = byId.get(incoming.id);
+          if (!cur) {
+            merged.push(incoming);
+            changed = true;
+          } else {
+            // 绝不覆盖前端已加载的 messages，只同步服务端新增或后台更新的元数据
+            const metaChanged = cur.updatedAt < incoming.updatedAt
+              || cur.lastReadAt !== incoming.lastReadAt
+              || cur.lastFinishStatus !== incoming.lastFinishStatus
+              || Boolean(cur.archived) !== Boolean(incoming.archived);
+            if (metaChanged) {
+              merged.push({
+                ...cur,
+                title: incoming.title || cur.title,
+                updatedAt: Math.max(cur.updatedAt, incoming.updatedAt),
+                lastReadAt: incoming.lastReadAt,
+                lastFinishStatus: incoming.lastFinishStatus,
+                archived: incoming.archived,
+              });
+              changed = true;
+            } else {
+              merged.push(cur);
+            }
+            byId.delete(incoming.id);
+          }
+        }
+        // 保留前端刚创建尚未落库的会话
+        for (const rest of byId.values()) merged.push(rest);
+        return changed ? merged : prev;
+      });
+    } catch { /* 网络偶发波动静默忽略 */ }
+  }, [setSessions]);
+
+  useEffect(() => {
+    void syncBackgroundSessions();
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') void syncBackgroundSessions();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [syncBackgroundSessions]);
+
+  useEffect(() => {
+    if (bgRunningIds.size === 0) return;
+    const timer = setInterval(() => { void syncBackgroundSessions(); }, 3000);
+    return () => clearInterval(timer);
+  }, [bgRunningIds.size, syncBackgroundSessions]);
+
   useEffect(() => () => {
     for (const timer of bgToastTimersRef.current.values()) clearTimeout(timer);
     bgToastTimersRef.current.clear();
@@ -502,13 +576,27 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     return () => document.removeEventListener('click', onClick, true);
   }, [openBrowserUrl]);
 
-  // Electron 主进程把 target=_blank/window.open 转到这里
+  // Electron 主进程把 target=_blank/window.open 与系统通知点击直达转到这里
   useEffect(() => {
     const bridge = (window as unknown as {
-      pawDesktop?: { onOpenUrl?: (cb: (url: string) => void) => () => void };
+      pawDesktop?: {
+        onOpenUrl?: (cb: (url: string) => void) => () => void;
+        onOpenSession?: (cb: (sessionId: string) => void) => () => void;
+      };
     }).pawDesktop;
-    return bridge?.onOpenUrl?.((url) => openBrowserUrl(url, `link:${url}`));
-  }, [openBrowserUrl]);
+    const offUrl = bridge?.onOpenUrl?.((url) => openBrowserUrl(url, `link:${url}`));
+    const offSession = bridge?.onOpenSession?.((sessionId) => {
+      if (!sessionId) return;
+      void syncBackgroundSessions().then(() => {
+        setPage('chat');
+        void openLinkedSession(sessionId);
+      });
+    });
+    return () => {
+      offUrl?.();
+      offSession?.();
+    };
+  }, [openBrowserUrl, syncBackgroundSessions]);
 
   // 菜单被移除后补回 Cmd/Ctrl+W：IDE 页面让 IdePanel 关标签，其他页面关窗口
   useEffect(() => {
@@ -1092,6 +1180,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         }
         // IDE 模式：Agent 写/改/删文件 → 记变更路径，触发文件树徽标与当前标签重载。
         // 只有「正在流的会话就是当前会话」才应用，后台流的变更不能污染当前会话的文件树。
+        if (ev.type === 'tool_done' && ev.ok && ev.name === 'spawn_session') {
+          void syncBackgroundSessions();
+        }
         if (ev.type === 'tool_done' && ev.ok && ['write_file', 'edit_file', 'delete_file'].includes(ev.name)
           && activeIdRef.current === targetId) {
           const start = m0tools.get(ev.id);
@@ -2017,7 +2108,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   return (
     <div className="app">
       <Sidebar
-        sessions={sessions} activeId={activeId} runningIds={runningIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
+        sessions={sessions} activeId={activeId} runningIds={allRunningIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
         onNew={onNew}
         onSelect={selectSession}
         onNewInWorkspace={onNewInWorkspace}
@@ -2087,6 +2178,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             ? <IdePanel root={ideRoot} changedPaths={changedFiles} reloadTick={ideReloadTick}
                 chatHidden={chatHidden} onToggleChat={toggleChat}
                 onPreviewHtml={previewHtmlFile}
+                openDiffTarget={ideDiffTarget}
                 onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }}
                 onSendReview={(feedback) => {
                   if (chatHidden) toggleChat();
@@ -2094,7 +2186,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                 }} />
             : <div className="ide-no-ws">
                 <p>IDE 模式需要先选一个工作区</p>
-                <small>点下面的「工作区」选一个目录，左边会打开它的文件树</small>
+                <small>点下面的「工作区」选一个目录，左边会打开它的文件树、Diff 审查与内置终端</small>
                 <WorkspacePicker variant="chip" />
               </div>
         )}
@@ -2159,7 +2251,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             <button
               type="button"
               className="topbar-merge-btn"
-              disabled={runningIds.has(active.id)}
+              disabled={allRunningIds.has(active.id)}
               title={`预检并将隔离分支 ${active.worktreeBranch} 合回 ${active.worktreeBaseBranch || '主分支'}`}
               onClick={() => setMergeModalSessionId(active.id)}
             >
@@ -2471,6 +2563,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           onClose={() => setSpawnModalOpen(false)}
           onSpawned={(s) => {
             setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+            setBgRunningIds((prev) => new Set(prev).add(s.id));
           }}
         />
       )}
@@ -2493,6 +2586,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             onSendConflictPrompt={(prompt) => {
               if (chatHidden) toggleChat();
               void send(prompt);
+            }}
+            onOpenDiffFile={(relPath) => {
+              if (!target.workspace) return;
+              const base = target.workspace.replace(/[\\/]+$/, '');
+              const absPath = `${base}/${relPath.replace(/^[\\/]+/, '')}`;
+              setIdeRoot(target.workspace);
+              setMode('ide');
+              setIdeDiffTarget({ path: absPath, seq: Date.now() });
             }}
           />
         );

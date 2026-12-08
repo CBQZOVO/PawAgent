@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, GitBranch, GitMerge, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileDiff, GitBranch, GitMerge, RefreshCw, X } from 'lucide-react';
 import {
   mergeWorktreeApi,
   previewWorktreeMergeApi,
@@ -20,12 +20,14 @@ export default function WorktreeMergeModal({
   onClose,
   onMerged,
   onSendConflictPrompt,
+  onOpenDiffFile,
 }: {
   sessionId: string;
   sessionTitle: string;
   onClose: () => void;
   onMerged: (res: { commitHash: string; baseBranch: string; cleaned: boolean; archived: boolean }) => void;
   onSendConflictPrompt: (prompt: string) => void;
+  onOpenDiffFile?: (relPath: string) => void;
 }) {
   const [preview, setPreview] = useState<WorktreeMergePreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -168,9 +170,24 @@ export default function WorktreeMergeModal({
 
               {preview.changedFiles.length > 0 && (
                 <div className="wt-section">
-                  <div className="wt-section-label">变更文件（{preview.changedFiles.length}）</div>
+                  <div className="wt-section-label">变更文件（{preview.changedFiles.length}，点击直达 Diff 审查）</div>
                   <ul className="wt-file-list">
-                    {preview.changedFiles.slice(0, 12).map((f) => <li key={f}><code>{f}</code></li>)}
+                    {preview.changedFiles.slice(0, 12).map((f) => (
+                      <li key={f}>
+                        {onOpenDiffFile ? (
+                          <button
+                            type="button"
+                            className="wt-file-link"
+                            title="在 IDE Diff 视图中审查此文件"
+                            onClick={() => { onClose(); onOpenDiffFile(f); }}
+                          >
+                            <FileDiff size={12} /> <code>{f}</code>
+                          </button>
+                        ) : (
+                          <code>{f}</code>
+                        )}
+                      </li>
+                    ))}
                     {preview.changedFiles.length > 12 && <li>… 其余 {preview.changedFiles.length - 12} 个文件</li>}
                   </ul>
                 </div>

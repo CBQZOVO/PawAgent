@@ -23,6 +23,12 @@ contextBridge.exposeInMainWorld('pawDesktop', {
     ipcRenderer.on('paw:open-url', listener);
     return () => ipcRenderer.removeListener('paw:open-url', listener);
   },
+  /** 点击桌面系统通知时直达对应会话 */
+  onOpenSession: (cb) => {
+    const listener = (_e, sessionId) => cb(sessionId);
+    ipcRenderer.on('paw:open-session', listener);
+    return () => ipcRenderer.removeListener('paw:open-session', listener);
+  },
   /** Electron 33 起 File.path 不再暴露；用官方 API 取拖入/上传文件的本机路径 */
   getPathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch { return undefined; }

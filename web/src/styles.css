@@ -437,6 +437,11 @@ button { font-family: inherit; cursor: pointer; }
   margin: 4px 0 0; padding-left: 16px; max-height: 120px; overflow-y: auto;
   font-size: 12px; line-height: 1.55; color: var(--text-regular);
 }
+.wt-file-link {
+  display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent;
+  padding: 1px 4px; border-radius: 4px; color: var(--brand); cursor: pointer; font: inherit;
+}
+.wt-file-link:hover { background: var(--brand-soft); text-decoration: underline; }
 .wt-sync-btn {
   margin-top: 8px; height: 28px; padding: 0 10px; border-radius: 6px;
   border: 1px solid rgb(217 119 6 / 45%); background: #fff; color: #B45309;

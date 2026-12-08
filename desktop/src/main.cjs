@@ -351,6 +351,7 @@ function showSystemNotification(payload) {
   if (!Notification.isSupported()) return;
   const title = typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : 'Paw';
   const body = typeof payload?.body === 'string' ? payload.body : '';
+  const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.trim() ? payload.sessionId.trim() : '';
   const n = new Notification({ title, body, icon: APP_ICON });
   n.on('click', () => {
     app.focus({ steal: true });
@@ -358,6 +359,7 @@ function showSystemNotification(payload) {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
+    if (sessionId) win.webContents.send('paw:open-session', sessionId);
   });
   n.show();
 }

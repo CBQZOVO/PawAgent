@@ -267,6 +267,7 @@ function startBrowserBridge(app, options = {}) {
         onNotify({
           title: typeof body.title === 'string' ? body.title : 'Paw',
           body: typeof body.body === 'string' ? body.body : '',
+          sessionId: typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined,
         });
         return sendJson(res, 200, { ok: true });
       }

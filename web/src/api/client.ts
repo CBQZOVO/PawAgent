@@ -478,12 +478,17 @@ export async function saveSearchKey(keyType: 'deepseekKey' | 'kimiKey', key: str
 }
 
 // 会话持久化（SQLite via server）
-export async function getSessions(): Promise<Session[]> {
-  const r = await fetch('/api/sessions');
+export async function getSessionsSnapshot(): Promise<{ sessions: Session[]; runningIds: string[] }> {
+  const r = await fetch('/api/sessions', { cache: 'no-store' });
   const d = await r.json();
-  // 列表接口只给摘要（不含 messages）。这里补成空数组，
-  // 保证「摘要态」的会话也能安全参与渲染/停止标记；正文由 getSession 按需加载。
-  return (d.sessions || []).map((s: Session) => ({ ...s, messages: [] }));
+  return {
+    sessions: (d.sessions || []).map((s: Session) => ({ ...s, messages: [] })),
+    runningIds: Array.isArray(d.runningIds) ? d.runningIds.filter((x: unknown): x is string => typeof x === 'string') : [],
+  };
+}
+
+export async function getSessions(): Promise<Session[]> {
+  return (await getSessionsSnapshot()).sessions;
 }
 
 /** 取单个会话的完整消息（列表接口只有摘要） */

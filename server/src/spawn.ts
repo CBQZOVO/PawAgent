@@ -238,7 +238,7 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
       lastReadAt: 0,
       lastFinishStatus: ok ? 'done' : 'error',
     });
-    notifyDone(ok ? `并行任务「${title}」已完成` : `并行任务「${title}」执行失败`);
+    notifyDone(ok ? `并行任务「${title}」已完成` : `并行任务「${title}」执行失败`, 'Paw', sid);
   })();
 
   return {

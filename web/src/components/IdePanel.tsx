@@ -354,7 +354,7 @@ const CODE_MIN = 340;
  * IDE 面板：左文件树 + 右代码查看器（标签页/行号/语法着色）。
  * Agent 改过的文件打变更点；正在看的文件被改时自动重载。
  */
-export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, onToggleChat, onAddRef, onPreviewHtml, onSendReview }: {
+export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, onToggleChat, onAddRef, onPreviewHtml, onSendReview, openDiffTarget }: {
   root: string;
   changedPaths: Set<string>;   // 本会话 Agent 写/改/删过的文件绝对路径
   reloadTick: number;          // 每次工具写文件后 +1，触发当前标签重载
@@ -366,6 +366,8 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   onPreviewHtml?: (path: string, forceReload?: boolean) => void;
   /** Diff 审查回注：把整理好的逐行审查评论直接发回当前会话 */
   onSendReview?: (feedback: string) => void;
+  /** 外部请求直接打开指定文件的 Diff 视图（如合并预检弹窗点击变更文件） */
+  openDiffTarget?: { path: string; seq: number } | null;
 }) {
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [treeErr, setTreeErr] = useState('');
@@ -646,6 +648,19 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
     setFile(f);
     setFileLoading(false);
   }, [root]);
+
+  // 外部直达某文件的 Diff 视图（如合并预检弹窗点击变更文件）
+  useEffect(() => {
+    if (!openDiffTarget?.path) return;
+    const targetPath = openDiffTarget.path;
+    const seq = ++diffSeqRef.current;
+    void openFile(targetPath);
+    void getGitOriginal(root, targetPath).then((r) => {
+      if (seq !== diffSeqRef.current || 'error' in r) return;
+      setDiffOriginal({ path: targetPath, content: r.content });
+      setDiffPath(targetPath);
+    });
+  }, [openDiffTarget?.path, openDiffTarget?.seq, root, openFile]);
 
   /** 引用用的相对路径 */
   const relOf = useCallback((abs: string) =>

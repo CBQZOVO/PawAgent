@@ -126,7 +126,7 @@ export async function runTask(
   touchTask(task.id, Date.now());
   // 定时任务本来就没人盯着，跑完弹通知才有意义
   const label = task.name || task.prompt.slice(0, 20);
-  notifyDone(ok ? `定时任务「${label}」已完成` : `定时任务「${label}」执行失败`);
+  notifyDone(ok ? `定时任务「${label}」已完成` : `定时任务「${label}」执行失败`, 'Paw', `task-${task.id}-${runId}`);
   return { ok, output: output || errText, seconds, runId };
 }
 
