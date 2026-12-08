@@ -134,6 +134,8 @@ export function toolStepSummary(
     case 'git_log': return '查看提交记录';
     case 'web_search': return one(a.query) ? `搜索 ${one(a.query)}` : '网页搜索';
     case 'search_parent_session': return one(a.query) ? `回查原会话：${one(a.query)}` : '回查原会话记录';
+    case 'spawn_session': return one(a.title) ? `派生并行任务：${one(a.title)}` : '派生并行会话';
+    case 'list_spawned_sessions': return '查看并行任务进度';
     case 'analyze_code_impact': {
       const target = Array.isArray(a.target) ? a.target.map(fileLabel).filter(Boolean).join(', ') : fileLabel(a.target);
       return target ? `分析影响面 ${target}` : '分析代码影响面';
@@ -796,6 +798,10 @@ export interface Session {
   forkFrom?: ForkLink;       // 分叉来源会话及基线消息/时间戳
   permission?: SessionPermission; // 按会话的工具权限配置（默认 default 不拦截）
   worktreeBranch?: string; // 并行会话：worktree 隔离检出用的分支名（此时 workspace 即检出路径）
+  worktreeSource?: string; // 并行会话：源主仓库绝对路径（用于聚合与合回主分支）
+  worktreeBaseBranch?: string; // 并行会话：切出时的基准分支名（如 main）
+  worktreeBaseCommit?: string; // 并行会话：切出时的基准 commit hash
+  spawnedFrom?: HandoffLink; // 由父会话异步派生而来（侧栏可见的一等公民会话）
   archived?: boolean;      // 已归档会话：从主列表与任务面板收起，可在侧栏「已归档」分组里查看/恢复
   /** 用户最后一次阅读/标为已读的时间戳；0=后台产出尚未阅读，undefined=历史老会话默认已读 */
   lastReadAt?: number;
@@ -818,6 +824,10 @@ export interface SessionSummary {
   forkFrom?: ForkLink;
   permission?: SessionPermission;
   worktreeBranch?: string;
+  worktreeSource?: string;
+  worktreeBaseBranch?: string;
+  worktreeBaseCommit?: string;
+  spawnedFrom?: HandoffLink;
   archived?: boolean;
   lastReadAt?: number;
   lastFinishStatus?: 'done' | 'ask' | 'error';

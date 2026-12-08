@@ -576,16 +576,114 @@ export async function delSession(id: string): Promise<{ worktreeKept?: string } 
   return r.json().catch(() => undefined);
 }
 
-// 并行会话（worktree 隔离）：在源仓库 HEAD 上创建独立检出 + paw/<sessionId> 分支
-export async function createWorktree(workspace: string, sessionId: string): Promise<{ path: string; branch: string }> {
+export interface WorktreeCreated {
+  path: string;
+  branch: string;
+  source: string;
+  baseBranch: string;
+  baseCommit: string;
+}
+
+export interface WorktreeMergePreview {
+  branch: string;
+  baseBranch: string;
+  sourceRepo: string;
+  ahead: number;
+  changedFiles: string[];
+  wtDirty: boolean;
+  wtDirtyFiles: string[];
+  mainDirty: boolean;
+  conflicts: string[];
+  canMerge: boolean;
+}
+
+// 并行会话（worktree 隔离）：在源仓库 HEAD 上创建独立检出 + 语义分支
+export async function createWorktree(
+  workspace: string,
+  sessionId: string,
+  branchSlug?: string,
+): Promise<WorktreeCreated> {
   const r = await fetch('/api/worktree', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ workspace, sessionId }),
+    body: JSON.stringify({ workspace, sessionId, branchSlug }),
   });
-  const d = await r.json().catch(() => ({} as { ok?: boolean; error?: string; path?: string; branch?: string }));
+  const d = await r.json().catch(() => ({} as Partial<WorktreeCreated> & { ok?: boolean; error?: string }));
   if (!r.ok || !d.ok || !d.path || !d.branch) throw new Error(d.error || `创建 worktree 失败 HTTP ${r.status}`);
-  return { path: d.path, branch: d.branch };
+  return {
+    path: d.path,
+    branch: d.branch,
+    source: d.source || workspace,
+    baseBranch: d.baseBranch || 'main',
+    baseCommit: d.baseCommit || '',
+  };
+}
+
+/** 合并回主分支前的零污染预检 */
+export async function previewWorktreeMergeApi(sessionId: string): Promise<WorktreeMergePreview> {
+  const r = await fetch(`/api/worktree/merge-preview?sessionId=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+  const d = await r.json().catch(() => ({} as { ok?: boolean; preview?: WorktreeMergePreview; error?: string }));
+  if (!r.ok || !d.ok || !d.preview) throw new Error(d.error || `预检失败 HTTP ${r.status}`);
+  return d.preview;
+}
+
+/** 将 worktree 隔离分支合回基准分支 */
+export async function mergeWorktreeApi(opts: {
+  sessionId: string;
+  mode: 'squash' | 'merge';
+  commitMessage?: string;
+  autoCommitDirty?: boolean;
+  cleanup?: boolean;
+  archive?: boolean;
+}): Promise<{ ok: true; commitHash: string; baseBranch: string; mode: 'squash' | 'merge'; cleaned: boolean; archived: boolean }> {
+  const r = await fetch('/api/worktree/merge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const d = await r.json().catch(() => ({} as { ok?: boolean; error?: string; commitHash?: string; baseBranch?: string; mode?: 'squash' | 'merge'; cleaned?: boolean; archived?: boolean }));
+  if (!r.ok || !d.ok || !d.commitHash) throw new Error(d.error || `合并失败 HTTP ${r.status}`);
+  return {
+    ok: true,
+    commitHash: d.commitHash,
+    baseBranch: d.baseBranch || 'main',
+    mode: d.mode || opts.mode,
+    cleaned: Boolean(d.cleaned),
+    archived: Boolean(d.archived),
+  };
+}
+
+/** 将主分支同步进当前 worktree 以隔离解决冲突 */
+export async function syncWorktreeBaseApi(sessionId: string): Promise<{ ok: boolean; baseBranch: string; conflicts: string[]; error?: string }> {
+  const r = await fetch('/api/worktree/sync-base', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  });
+  return r.json() as Promise<{ ok: boolean; baseBranch: string; conflicts: string[]; error?: string }>;
+}
+
+/** 异步派生一个并行开发会话（默认带独立 git worktree + 语义分支） */
+export async function spawnSessionApi(req: {
+  parentSessionId?: string;
+  workspace: string;
+  title: string;
+  prompt: string;
+  branchSlug?: string;
+  ownedPaths?: string[];
+  useWorktree?: boolean;
+  model?: string;
+}): Promise<{ ok: true; session: Session; info: { sessionId: string; worktreeBranch?: string } }> {
+  const r = await fetch('/api/sessions/spawn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  const d = await r.json().catch(() => ({} as { ok?: boolean; error?: string; session?: Session; info?: { sessionId: string; worktreeBranch?: string } }));
+  if (!r.ok || !d.ok || !d.session || !d.info) {
+    throw new Error(d.error || `派生并行任务失败 HTTP ${r.status}`);
+  }
+  return { ok: true, session: d.session, info: d.info };
 }
 
 // 定时任务

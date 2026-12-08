@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Sparkles, X } from 'lucide-react';
 import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
@@ -25,6 +25,8 @@ import PluginPageView from './components/PluginPageView';
 import AgentFilePanel, { collectPreviewFiles, type PreviewFile } from './components/AgentFilePanel';
 import type { TaskRunWithName } from './api/client';
 import IdePanel from './components/IdePanel';
+import WorktreeMergeModal from './components/WorktreeMergeModal';
+import SpawnSessionModal from './components/SpawnSessionModal';
 import { buildHtmlPreviewUrl } from './lib/file-preview';
 import WorkspacePicker from './components/WorkspacePicker';
 import ConfirmDialog from './components/ConfirmDialog';
@@ -142,6 +144,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 本地裁决与服务端 permission_resolved 会各来一次，计数只减一次
   const locallyDecidedRef = useRef(new Set<string>());
   const [traceView, setTraceView] = useState<{ trace: TurnTrace | null; loading: boolean } | null>(null);
+  const [mergeModalSessionId, setMergeModalSessionId] = useState<string | null>(null);
+  const [spawnModalOpen, setSpawnModalOpen] = useState(false);
   // 按会话隔离的输入草稿与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
   const draftsRef = useRef<Map<string, string>>(new Map());
   // 模型选择要跨刷新保留：SQLite 不存输入偏好，单独落 localStorage，冷启动也能带回
@@ -841,7 +845,18 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             const wt = await createWorktree(worktreeSource, sid);
             ws = wt.path;
             worktreeBranch = wt.branch;
-            targetId = createSession({ id: sid, title: titleFromText(text), source, taskId, workspace: ws, worktreeBranch, permission: createdPermission });
+            targetId = createSession({
+              id: sid,
+              title: titleFromText(text),
+              source,
+              taskId,
+              workspace: ws,
+              worktreeBranch,
+              worktreeSource: wt.source,
+              worktreeBaseBranch: wt.baseBranch,
+              worktreeBaseCommit: wt.baseCommit,
+              permission: createdPermission,
+            });
           } catch (err) {
             setError(`并行会话创建失败，已按普通会话继续：${(err as Error).message}`);
             ws = worktreeSource;
@@ -2105,6 +2120,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               <ArrowLeft size={13} /> 承接自：{active.handoffFrom.title.slice(0, 12)}
             </button>
           )}
+          {active?.spawnedFrom && active.source !== 'subagent' && (
+            <button className="topbar-back" title={`跳回统筹父会话：${active.spawnedFrom.title}`}
+              onClick={() => void openLinkedSession(active.spawnedFrom!.sessionId)}>
+              <ArrowLeft size={13} /> 派生自：{active.spawnedFrom.title.slice(0, 12)}
+            </button>
+          )}
           {titleEditing ? (
             <>
               <input className="top-title-input" value={titleDraft} autoFocus maxLength={24}
@@ -2133,6 +2154,27 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           )}
           {(active?.source === 'subagent' || active?.parentId) && (
             <span className="top-badge subagent-badge" title="这是子代理会话，完整过程不会显示在左侧列表">子代理</span>
+          )}
+          {active?.worktreeBranch && (
+            <button
+              type="button"
+              className="topbar-merge-btn"
+              disabled={runningIds.has(active.id)}
+              title={`预检并将隔离分支 ${active.worktreeBranch} 合回 ${active.worktreeBaseBranch || '主分支'}`}
+              onClick={() => setMergeModalSessionId(active.id)}
+            >
+              <GitMerge size={13} /> 合回 {active.worktreeBaseBranch || '主分支'}
+            </button>
+          )}
+          {active && !active.spawnedFrom && !active.parentId && active.source !== 'subagent' && (active.worktreeSource || active.workspace || ideRoot) && (
+            <button
+              type="button"
+              className="topbar-spawn-btn"
+              title="从当前会话派生一个独立的 worktree 并行任务在后台执行"
+              onClick={() => setSpawnModalOpen(true)}
+            >
+              <GitBranch size={13} /> 派生并行任务
+            </button>
           )}
           {active?.permission?.mode === 'plan' && (
             <button className="top-badge plan-badge" title="只读计划模式：点击退出并回到默认模式"
@@ -2421,6 +2463,40 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           }}
         />
       )}
+      {spawnModalOpen && (active?.worktreeSource || active?.workspace || ideRoot) && (
+        <SpawnSessionModal
+          parentSessionId={active?.id}
+          workspace={(active?.worktreeSource || active?.workspace || ideRoot)!}
+          model={model}
+          onClose={() => setSpawnModalOpen(false)}
+          onSpawned={(s) => {
+            setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+          }}
+        />
+      )}
+      {mergeModalSessionId && (() => {
+        const target = sessions.find((s) => s.id === mergeModalSessionId);
+        if (!target) return null;
+        return (
+          <WorktreeMergeModal
+            sessionId={target.id}
+            sessionTitle={target.title}
+            onClose={() => setMergeModalSessionId(null)}
+            onMerged={(res) => {
+              setMergeModalSessionId(null);
+              if (res.archived) {
+                setSessions((prev) => prev.map((s) => (s.id === target.id ? { ...s, archived: true } : s)));
+                if (target.id === activeIdRef.current) onNew();
+              }
+              setError(`已合回 ${res.baseBranch}（提交 ${res.commitHash}）${res.cleaned ? '，已清理 worktree 与临时分支' : ''}`);
+            }}
+            onSendConflictPrompt={(prompt) => {
+              if (chatHidden) toggleChat();
+              void send(prompt);
+            }}
+          />
+        );
+      })()}
       {globalAllowAsk && (
         <ConfirmDialog
           title="所有新会话都允许这个工具？"

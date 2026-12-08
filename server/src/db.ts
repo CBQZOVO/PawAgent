@@ -92,7 +92,7 @@ function migrateLegacyError(m: ViewMessage): ViewMessage {
 }
 
 /** 会话归属元数据（workspace/source/taskId/runId/handoffFrom/handoffTo/forkFrom/permission），单独存 JSON 方便扩展 */
-type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'archived' | 'lastReadAt' | 'lastFinishStatus'>;
+type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'worktreeSource' | 'worktreeBaseBranch' | 'worktreeBaseCommit' | 'spawnedFrom' | 'archived' | 'lastReadAt' | 'lastFinishStatus'>;
 interface SessionRow {
   id: string;
   title: string;
@@ -135,6 +135,7 @@ function parseSessionMeta(raw: string | null): SessionMeta {
     const m = JSON.parse(raw || '{}') as SessionMeta;
     const handoffFrom = parseHandoffLink(m.handoffFrom);
     const handoffTo = parseHandoffLink(m.handoffTo);
+    const spawnedFrom = parseHandoffLink(m.spawnedFrom);
     const forkFrom = parseForkLink(m.forkFrom);
     const permission = parseSessionPermission(m.permission);
     return {
@@ -145,9 +146,13 @@ function parseSessionMeta(raw: string | null): SessionMeta {
       ...(typeof m.parentId === 'string' && m.parentId ? { parentId: m.parentId } : {}),
       ...(handoffFrom ? { handoffFrom } : {}),
       ...(handoffTo ? { handoffTo } : {}),
+      ...(spawnedFrom ? { spawnedFrom } : {}),
       ...(forkFrom ? { forkFrom } : {}),
       ...(permission ? { permission } : {}),
       ...(typeof m.worktreeBranch === 'string' && m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
+      ...(typeof m.worktreeSource === 'string' && m.worktreeSource ? { worktreeSource: m.worktreeSource } : {}),
+      ...(typeof m.worktreeBaseBranch === 'string' && m.worktreeBaseBranch ? { worktreeBaseBranch: m.worktreeBaseBranch } : {}),
+      ...(typeof m.worktreeBaseCommit === 'string' && m.worktreeBaseCommit ? { worktreeBaseCommit: m.worktreeBaseCommit } : {}),
       ...(m.archived === true ? { archived: true } : {}),
       ...(typeof m.lastReadAt === 'number' && Number.isFinite(m.lastReadAt) ? { lastReadAt: m.lastReadAt } : {}),
       ...(m.lastFinishStatus === 'done' || m.lastFinishStatus === 'ask' || m.lastFinishStatus === 'error'
@@ -279,9 +284,13 @@ function serializeSessionMeta(s: SessionMeta): string {
     parentId: s.parentId,
     handoffFrom: s.handoffFrom,
     handoffTo: s.handoffTo,
+    spawnedFrom: s.spawnedFrom,
     forkFrom: s.forkFrom ? parseForkLink(s.forkFrom) : undefined,
     permission: s.permission ? parseSessionPermission(s.permission) : undefined,
     worktreeBranch: s.worktreeBranch,
+    worktreeSource: s.worktreeSource,
+    worktreeBaseBranch: s.worktreeBaseBranch,
+    worktreeBaseCommit: s.worktreeBaseCommit,
     ...(s.archived ? { archived: true } : {}),
     ...(typeof s.lastReadAt === 'number' && Number.isFinite(s.lastReadAt) ? { lastReadAt: s.lastReadAt } : {}),
     ...(s.lastFinishStatus ? { lastFinishStatus: s.lastFinishStatus } : {}),

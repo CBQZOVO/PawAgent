@@ -346,19 +346,24 @@ ipcMain.handle('paw:openExternal', async (_e, url) => {
 });
 // 系统通知：由 App 自己发，通知栏才是 Paw 的图标和应用名（osascript 发的身份不可控）。
 // 点一下把窗口叫回前台——这是 osascript 做不到的。
-ipcMain.handle('paw:notify', (_e, payload) => {
+// 同时供渲染进程 IPC（paw:notify）和服务端回环桥（POST /notify）复用。
+function showSystemNotification(payload) {
   if (!Notification.isSupported()) return;
-  const title = typeof payload?.title === 'string' ? payload.title : 'Paw';
+  const title = typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : 'Paw';
   const body = typeof payload?.body === 'string' ? payload.body : '';
   const n = new Notification({ title, body, icon: APP_ICON });
   n.on('click', () => {
     app.focus({ steal: true });
-    if (!win) return;
+    if (!win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
   });
   n.show();
+}
+
+ipcMain.handle('paw:notify', (_e, payload) => {
+  showSystemNotification(payload);
 });
 
 let browserBridge = null;
@@ -366,7 +371,7 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   if (process.platform === 'win32') app.setAppUserModelId('com.paw.desktop');
   if (process.platform === 'darwin') app.dock.setIcon(APP_ICON);
-  browserBridge = startBrowserBridge(app);
+  browserBridge = startBrowserBridge(app, { notify: showSystemNotification });
   try { await createWindow(); }
   catch (e) {
     dialog.showErrorBox('Paw 启动失败', (e && e.message) ? e.message : String(e));

@@ -63,7 +63,15 @@ import {
   type Connection,
 } from './connections.js';
 import { getWorkspaceRoot, listWorkspaces, setWorkspaceRoot, removeWorkspace, listWorkspaceCandidates, resolveToolPath } from './workspace.js';
-import { createWorktree, removeWorktree, isWorktreePath } from './worktree.js';
+import {
+  createWorktree,
+  isWorktreePath,
+  mergeWorktreeToBase,
+  previewWorktreeMerge,
+  removeWorktree,
+  syncBaseIntoWorktree,
+} from './worktree.js';
+import { getRunningSpawnIds, listSpawnedSessions, spawnParallelSession } from './spawn.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
 import {
   getPluginInventory,
@@ -727,8 +735,49 @@ app.post('/api/connections/:code/sso/resolve', async (c) => {
   }
 });
 
-// 会话持久化 API（SQLite）。列表只给摘要，消息正文按需取单条（避免全量解析）
-app.get('/api/sessions', (c) => c.json({ sessions: listSessionSummaries() }));
+// 会话持久化 API（SQLite）。列表只给摘要，消息正文按需取单条（避免全量解析）；
+// 同时附带后台正在运行的派生会话 id，前端刷新/重连后任务面板仍能准确显示转圈。
+app.get('/api/sessions', (c) => c.json({ sessions: listSessionSummaries(), runningIds: getRunningSpawnIds() }));
+// 手动/界面派生异步并行会话（复用与 spawn_session 工具同一套引擎与并发/防递归护栏）
+app.post('/api/sessions/spawn', async (c) => {
+  const body = await c.req.json<{
+    parentSessionId?: unknown;
+    workspace?: unknown;
+    title?: unknown;
+    prompt?: unknown;
+    branchSlug?: unknown;
+    ownedPaths?: unknown;
+    useWorktree?: unknown;
+    model?: unknown;
+  }>().catch(() => null);
+  const workspace = typeof body?.workspace === 'string' ? body.workspace.trim() : '';
+  const title = typeof body?.title === 'string' ? body.title.trim() : '';
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+  const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : cfg.model;
+  if (!workspace) return c.json({ ok: false, error: '缺少工作区路径（workspace）' }, 400);
+  if (!prompt) return c.json({ ok: false, error: '缺少任务说明（prompt）' }, 400);
+  const ownedPaths = Array.isArray(body?.ownedPaths)
+    ? body.ownedPaths.filter((x): x is string => typeof x === 'string' && !!x.trim())
+    : undefined;
+  try {
+    const info = await spawnParallelSession({
+      parentSessionId: typeof body?.parentSessionId === 'string' ? body.parentSessionId.trim() : undefined,
+      workspace,
+      title: title || prompt.slice(0, 20),
+      prompt,
+      branchSlug: typeof body?.branchSlug === 'string' ? body.branchSlug.trim() : undefined,
+      ownedPaths,
+      useWorktree: body?.useWorktree !== false,
+      gateway: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model },
+    });
+    return c.json({ ok: true, session: getSession(info.sessionId), info });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+app.get('/api/sessions/:id/spawned', (c) => {
+  return c.json({ ok: true, sessions: listSpawnedSessions(c.req.param('id')) });
+});
 // 必须注册在 /api/sessions/:id 之前，避免被 :id 吞掉
 app.get('/api/sessions/search', (c) => {
   const q = (c.req.query('q') || '').trim();
@@ -1027,16 +1076,96 @@ app.put('/api/sessions', async (c) => {
 // 并行会话（worktree 隔离）：为会话在源仓库 HEAD 上创建独立检出 + paw/<sessionId> 分支。
 // 前端在首条消息发出时调用（此时才确定会话 id），把返回的检出路径作为会话 workspace。
 app.post('/api/worktree', async (c) => {
-  const body = await c.req.json<{ workspace?: unknown; sessionId?: unknown }>().catch(() => null);
+  const body = await c.req.json<{ workspace?: unknown; sessionId?: unknown; branchSlug?: unknown }>().catch(() => null);
   const ws = typeof body?.workspace === 'string' ? body.workspace.trim() : '';
   const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+  const branchSlug = typeof body?.branchSlug === 'string' ? body.branchSlug.trim() : undefined;
   if (!ws) return c.json({ ok: false, error: '缺少 workspace（源仓库路径）' }, 400);
   if (!sid) return c.json({ ok: false, error: '缺少 sessionId' }, 400);
   try {
-    const wt = await createWorktree(ws, sid);
-    return c.json({ ok: true, path: wt.path, branch: wt.branch });
+    const wt = await createWorktree(ws, sid, { branchSlug });
+    return c.json({ ok: true, ...wt });
   } catch (e) {
     return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+// 合并前预检：统计领先提交、改动文件、双侧脏状态，并用 merge-tree 纯内存检测冲突（不污染主仓库）。
+app.get('/api/worktree/merge-preview', async (c) => {
+  const sessionId = (c.req.query('sessionId') || '').trim();
+  if (!sessionId) return c.json({ ok: false, error: '缺少 sessionId' }, 400);
+  const s = getSession(sessionId);
+  if (!s?.worktreeBranch || !s.workspace || !isWorktreePath(s.workspace)) {
+    return c.json({ ok: false, error: '该会话不是 worktree 并行会话' }, 400);
+  }
+  try {
+    const preview = await previewWorktreeMerge({
+      wtPath: s.workspace,
+      branch: s.worktreeBranch,
+      sourceRepo: s.worktreeSource,
+      baseBranch: s.worktreeBaseBranch,
+    });
+    return c.json({ ok: true, preview });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+// 受控合回主分支：默认 Squash Merge，支持 Merge Commit；主仓库有未提交改动或存在冲突时拒绝强合。
+app.post('/api/worktree/merge', async (c) => {
+  const body = await c.req.json<{
+    sessionId?: unknown;
+    mode?: unknown;
+    commitMessage?: unknown;
+    autoCommitDirty?: unknown;
+    cleanup?: unknown;
+    archive?: unknown;
+  }>().catch(() => null);
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+  if (!sessionId) return c.json({ ok: false, error: '缺少 sessionId' }, 400);
+  const s = getSession(sessionId);
+  if (!s?.worktreeBranch || !s.workspace || !isWorktreePath(s.workspace)) {
+    return c.json({ ok: false, error: '该会话不是 worktree 并行会话' }, 400);
+  }
+  try {
+    const res = await mergeWorktreeToBase({
+      wtPath: s.workspace,
+      branch: s.worktreeBranch,
+      sourceRepo: s.worktreeSource,
+      baseBranch: s.worktreeBaseBranch,
+      mode: body?.mode === 'merge' ? 'merge' : 'squash',
+      commitMessage: typeof body?.commitMessage === 'string' ? body.commitMessage : undefined,
+      autoCommitDirty: body?.autoCommitDirty === true,
+    });
+    let cleaned = false;
+    if (body?.cleanup === true) {
+      const rm = await removeWorktree(s.workspace, s.worktreeBranch).catch(() => ({ removed: false }));
+      cleaned = rm.removed;
+    }
+    if (body?.archive === true) {
+      updateSessionArchived(sessionId, true);
+    }
+    return c.json({ ...res, cleaned, archived: body?.archive === true });
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 400);
+  }
+});
+// 发生冲突时，把基准分支同步进当前 worktree（把冲突隔离在 worktree 内解决，不污染主仓库）。
+app.post('/api/worktree/sync-base', async (c) => {
+  const body = await c.req.json<{ sessionId?: unknown }>().catch(() => null);
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+  if (!sessionId) return c.json({ ok: false, error: '缺少 sessionId' }, 400);
+  const s = getSession(sessionId);
+  if (!s?.worktreeBranch || !s.workspace || !isWorktreePath(s.workspace)) {
+    return c.json({ ok: false, error: '该会话不是 worktree 并行会话' }, 400);
+  }
+  try {
+    const res = await syncBaseIntoWorktree({
+      wtPath: s.workspace,
+      sourceRepo: s.worktreeSource,
+      baseBranch: s.worktreeBaseBranch,
+    });
+    return c.json(res);
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message, conflicts: [] }, 400);
   }
 });
 // 手动清理残留的 worktree 检出（比如删除会话时有未提交改动被保留下来）。

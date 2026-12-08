@@ -67,7 +67,8 @@ function formatRemoteArgs(args) {
   }).join(' ');
 }
 
-function startBrowserBridge(app) {
+function startBrowserBridge(app, options = {}) {
+  const onNotify = typeof options?.notify === 'function' ? options.notify : null;
   const token = crypto.randomBytes(24).toString('hex');
   /** @type {Map<number, { wc: Electron.WebContents, network: any[], netMap: Map<string, any>, console: any[], attached: boolean }>} */
   const views = new Map();
@@ -257,6 +258,19 @@ function startBrowserBridge(app) {
       }
 
       const body = await readJson(req);
+      // 桌面端原生系统通知通道：服务端触发的通知（并行任务/定时任务/插件）经此由 Electron 主进程发出，
+      // 确保通知栏显示 Paw 图标与应用名，而不是 macOS osascript 的「脚本编辑器」。不依赖内置浏览器标签页。
+      if (req.method === 'POST' && urlPath === '/notify') {
+        if (!onNotify) {
+          return sendJson(res, 501, { error: 'Desktop notify handler not configured' });
+        }
+        onNotify({
+          title: typeof body.title === 'string' ? body.title : 'Paw',
+          body: typeof body.body === 'string' ? body.body : '',
+        });
+        return sendJson(res, 200, { ok: true });
+      }
+
       const view = resolveView(body.tab_id);
       if (!view) {
         return sendJson(res, 404, { error: '当前没有打开的内置浏览器标签页：请先调用 open_browser 打开页面' });

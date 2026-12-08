@@ -99,6 +99,14 @@ export function resolveTaskWorkspace(
     return { key: '__recent__', label: '其他会话', workspaceRoot: null };
   }
   if (session.worktreeBranch) {
+    // 优先使用显式持久化的主仓库路径，兼容旧会话再回退目录名反推
+    if (session.worktreeSource) {
+      return {
+        key: session.worktreeSource,
+        label: baseName(session.worktreeSource),
+        workspaceRoot: session.worktreeSource,
+      };
+    }
     const repoName = inferWorktreeRepoName(session.workspace, session.id);
     if (repoName) {
       const matched = knownWorkspaces.find((w) => baseName(w) === repoName);

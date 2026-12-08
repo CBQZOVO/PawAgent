@@ -6,6 +6,8 @@ import type { ToolSchema, ToolResult } from '@paw/shared';
 import { mcpToolSchemas, executeMcpTool } from '../mcp.js';
 import { loadSubagents } from '../agent/agents.js';
 import { runSubagentTool } from '../agent/subagent.js';
+import { listSpawnedSessions, spawnParallelSession } from '../spawn.js';
+import { getSession } from '../db.js';
 import { configurePluginsGateway, pawPlugins } from '../plugins/index.js';
 import { WEB_SEARCH_SCHEMA } from '../plugins/web.js';
 import { READ_FILE_SCHEMA } from '../plugins/workspace-fs.js';
@@ -166,6 +168,34 @@ export async function getAllToolSchemas(
       required: ['subagent_name', 'prompt'],
     },
   }] : [];
+  const spawnSchemas: ToolSchema[] = workspace && !opts?.hasParentSession ? [
+    {
+      name: 'spawn_session',
+      description: '异步派生一个独立的并行开发会话（默认创建隔离 git worktree 与语义分支），在后台运行不阻塞当前回合。适合主会话拆完需求、定好接口契约后，把多个互相独立的模块/测试并行派出去干；派出的会话直接出现在侧栏「任务」面板和「收件箱」，用户可随时点进去干预、看 Diff 审查并一键合回主分支。不适合简单只读查询（只读探查用 subagent）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '新会话简短标题（10-20字以内）' },
+          prompt: { type: 'string', description: '完整、自包含的任务说明：目标、接口契约、实现要求与验收命令' },
+          branch_slug: { type: 'string', description: '可选英文语义分支名片段（如 oauth-login），将生成 paw/<slug>-<shortId>' },
+          owned_paths: { type: 'array', items: { type: 'string' }, description: '可选：本任务负责修改的目录/文件列表，用于约束边界防止与其他并行分支冲突' },
+          use_worktree: { type: 'boolean', description: '是否创建独立 git worktree 隔离检出，默认 true' },
+          summary: { type: 'string', description: '用简体中文简述本次派单目的，20字以内' },
+        },
+        required: ['title', 'prompt'],
+      },
+    },
+    {
+      name: 'list_spawned_sessions',
+      description: '查看当前会话派生出的所有并行会话状态（运行中/已完成/出错、隔离分支名、最近更新时间），用于统筹进度与汇总验收。',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: '用简体中文简述本次查询目的，20字以内' },
+        },
+      },
+    },
+  ] : [];
   return [
     ...pawPlugins.getSchemas({
       workspace,
@@ -173,6 +203,7 @@ export async function getAllToolSchemas(
     }),
     ...remoteDocumentSchemas(),
     ...subagentSchema,
+    ...spawnSchemas,
     ...mcpToolSchemas(),
   ];
 }
@@ -219,6 +250,50 @@ export async function executeTool(
       parentMessages: ctx.parentMessages,
       authorize: ctx.authorize,
     });
+  }
+  if (name === 'spawn_session') {
+    if ((ctx.depth || 0) >= 1) {
+      return { tool_call_id: toolCallId, content: '子代理不能派生并行会话（防递归）', isError: true };
+    }
+    if (!ctx.gateway || !ctx.workspace) {
+      return { tool_call_id: toolCallId, content: 'spawn_session 需要已绑定工作区与模型网关配置', isError: true };
+    }
+    const parent = ctx.sessionId ? getSession(ctx.sessionId) : null;
+    if (parent?.spawnedFrom) {
+      return { tool_call_id: toolCallId, content: '派生子会话禁止继续递归派生新会话（最多 1 层扇出）', isError: true };
+    }
+    try {
+      const owned = Array.isArray(args.owned_paths)
+        ? args.owned_paths.filter((x): x is string => typeof x === 'string' && !!x.trim())
+        : undefined;
+      const info = await spawnParallelSession({
+        parentSessionId: ctx.sessionId,
+        parentTitle: parent?.title,
+        workspace: ctx.workspace,
+        title: typeof args.title === 'string' ? args.title : '并行任务',
+        prompt: typeof args.prompt === 'string' ? args.prompt : '',
+        branchSlug: typeof args.branch_slug === 'string' ? args.branch_slug : undefined,
+        useWorktree: args.use_worktree !== false,
+        ownedPaths: owned,
+        gateway: ctx.gateway,
+      });
+      return {
+        tool_call_id: toolCallId,
+        content: JSON.stringify(info, null, 2),
+      };
+    } catch (e) {
+      return { tool_call_id: toolCallId, content: `派生并行会话失败：${(e as Error).message}`, isError: true };
+    }
+  }
+  if (name === 'list_spawned_sessions') {
+    if (!ctx.sessionId) {
+      return { tool_call_id: toolCallId, content: '缺少当前会话 ID', isError: true };
+    }
+    const list = listSpawnedSessions(ctx.sessionId);
+    return {
+      tool_call_id: toolCallId,
+      content: list.length ? JSON.stringify(list, null, 2) : '当前会话还没有派生过并行会话。',
+    };
   }
   if (pawPlugins.hasTool(name)) {
     const res = await pawPlugins.execute(name, args, toolCallId, {

@@ -12,7 +12,14 @@ import { promisify } from 'node:util';
 const dataDir = await mkdtemp(path.join(tmpdir(), 'paw-worktree-test-'));
 process.env.PAW_DATA_DIR = dataDir;
 
-const { createWorktree, removeWorktree, isWorktreePath } = await import('../src/worktree.js');
+const {
+  createWorktree,
+  mergeWorktreeToBase,
+  previewWorktreeMerge,
+  removeWorktree,
+  isWorktreePath,
+  syncBaseIntoWorktree,
+} = await import('../src/worktree.js');
 const { listWorkspaces, setWorkspaceRoot } = await import('../src/workspace.js');
 const exec = promisify(execFile);
 
@@ -108,6 +115,111 @@ try {
     const list = await listWorkspaces();
     assert.ok(!list.includes(wt.path), '检出目录不应混入用户的工作区列表');
     assert.ok(list.includes(repo), '普通目录应登记');
+    await removeWorktree(wt.path, wt.branch);
+  });
+
+  await test('语义化分支名 + 无冲突 Squash Merge 完整合回主分支', async () => {
+    const wt = await createWorktree(repo, 'sess-abc123', { branchSlug: 'OAuth Login!' });
+    assert.equal(wt.branch, 'paw/oauth-login-abc123');
+    assert.equal(wt.source, path.resolve(repo));
+    assert.ok(wt.baseBranch && wt.baseCommit);
+
+    await writeFile(path.join(wt.path, 'feature.txt'), 'oauth ok\n');
+    await exec('git', ['-C', wt.path, 'add', 'feature.txt']);
+    await exec('git', ['-C', wt.path, 'commit', '-m', 'add oauth']);
+
+    const preview = await previewWorktreeMerge({
+      wtPath: wt.path,
+      branch: wt.branch,
+      sourceRepo: wt.source,
+      baseBranch: wt.baseBranch,
+    });
+    assert.equal(preview.ahead, 1);
+    assert.deepEqual(preview.changedFiles, ['feature.txt']);
+    assert.equal(preview.conflicts.length, 0);
+    assert.equal(preview.canMerge, true);
+
+    const merged = await mergeWorktreeToBase({
+      wtPath: wt.path,
+      branch: wt.branch,
+      sourceRepo: wt.source,
+      baseBranch: wt.baseBranch,
+      mode: 'squash',
+      commitMessage: 'feat: oauth login',
+    });
+    assert.equal(merged.ok, true);
+    assert.equal(existsSync(path.join(repo, 'feature.txt')), true);
+    await removeWorktree(wt.path, wt.branch);
+  });
+
+  await test('主仓库有未提交改动时拒绝合并（保护用户现场）', async () => {
+    const wt = await createWorktree(repo, 'dirtymain', { branchSlug: 'safe' });
+    await writeFile(path.join(wt.path, 'ok.txt'), '1\n');
+    await exec('git', ['-C', wt.path, 'add', 'ok.txt']);
+    await exec('git', ['-C', wt.path, 'commit', '-m', 'add ok']);
+
+    // 主仓库制造未提交改动
+    await writeFile(path.join(repo, 'untracked-main.txt'), 'wip\n');
+    try {
+      const preview = await previewWorktreeMerge({
+        wtPath: wt.path,
+        branch: wt.branch,
+        sourceRepo: wt.source,
+        baseBranch: wt.baseBranch,
+      });
+      assert.equal(preview.mainDirty, true);
+      assert.equal(preview.canMerge, false);
+      await assert.rejects(
+        () => mergeWorktreeToBase({
+          wtPath: wt.path,
+          branch: wt.branch,
+          sourceRepo: wt.source,
+          baseBranch: wt.baseBranch,
+        }),
+        /主仓库存在未提交改动/,
+      );
+    } finally {
+      await exec('git', ['-C', repo, 'clean', '-fd', 'untracked-main.txt']);
+      await removeWorktree(wt.path, wt.branch);
+    }
+  });
+
+  await test('merge-tree 无污染检测冲突，且 syncBaseIntoWorktree 把冲突隔离在 worktree 内', async () => {
+    await writeFile(path.join(repo, 'shared.txt'), 'line1\n');
+    await exec('git', ['-C', repo, 'add', 'shared.txt']);
+    await exec('git', ['-C', repo, 'commit', '-m', 'base shared']);
+
+    const wt = await createWorktree(repo, 'conf01', { branchSlug: 'conflict' });
+    // worktree 改同一行
+    await writeFile(path.join(wt.path, 'shared.txt'), 'from-wt\n');
+    await exec('git', ['-C', wt.path, 'add', 'shared.txt']);
+    await exec('git', ['-C', wt.path, 'commit', '-m', 'wt change']);
+    // 主仓库也改同一行
+    await writeFile(path.join(repo, 'shared.txt'), 'from-main\n');
+    await exec('git', ['-C', repo, 'add', 'shared.txt']);
+    await exec('git', ['-C', repo, 'commit', '-m', 'main change']);
+
+    const preview = await previewWorktreeMerge({
+      wtPath: wt.path,
+      branch: wt.branch,
+      sourceRepo: wt.source,
+      baseBranch: wt.baseBranch,
+    });
+    assert.ok(preview.conflicts.includes('shared.txt'));
+    assert.equal(preview.canMerge, false);
+    // 主仓库工作区保持完全干净
+    assert.equal(await git(['status', '--porcelain'], repo), '');
+
+    // 把主分支同步进 worktree，冲突隔离在 worktree 内
+    const synced = await syncBaseIntoWorktree({
+      wtPath: wt.path,
+      sourceRepo: wt.source,
+      baseBranch: wt.baseBranch,
+    });
+    assert.equal(synced.ok, false);
+    assert.ok(synced.conflicts.includes('shared.txt'));
+    // 中止冲突后清理
+    await exec('git', ['-C', wt.path, 'merge', '--abort']);
     await removeWorktree(wt.path, wt.branch);
   });
 } finally {

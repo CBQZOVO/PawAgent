@@ -175,6 +175,10 @@ export function useSessions() {
     taskId?: string;
     workspace?: string;
     worktreeBranch?: string;
+    worktreeSource?: string;
+    worktreeBaseBranch?: string;
+    worktreeBaseCommit?: string;
+    spawnedFrom?: Session['spawnedFrom'];
     handoffFrom?: Session['handoffFrom'];
     /** 初始工具权限（全局许可只在新会话创建时带入） */
     permission?: SessionPermission;
@@ -184,6 +188,10 @@ export function useSessions() {
       id: sid, title: init.title, messages: [], updatedAt: Date.now(),
       source: init.source, taskId: init.taskId, workspace: init.workspace,
       worktreeBranch: init.worktreeBranch,
+      worktreeSource: init.worktreeSource,
+      worktreeBaseBranch: init.worktreeBaseBranch,
+      worktreeBaseCommit: init.worktreeBaseCommit,
+      spawnedFrom: init.spawnedFrom,
       handoffFrom: init.handoffFrom,
       ...(init.permission ? { permission: init.permission } : {}),
     };
