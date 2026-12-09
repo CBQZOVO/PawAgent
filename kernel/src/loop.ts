@@ -124,6 +124,23 @@ function claimGuardReminder(reasons: string[], evidence: ClaimEvidence): string 
     + '不要道歉，不要写「抱歉」「我错了」，直接给更正后的事实。\n</system-reminder>';
 }
 
+export type SteeringInput = string | { text: string; images?: MessageImage[] };
+
+function normalizeSteering(items?: SteeringInput[]): { combined: string; images: MessageImage[] } {
+  if (!items?.length) return { combined: '', images: [] };
+  const texts: string[] = [];
+  const images: MessageImage[] = [];
+  for (const item of items) {
+    if (typeof item === 'string') {
+      if (item.trim()) texts.push(item);
+    } else {
+      if (item.text.trim()) texts.push(item.text);
+      if (item.images?.length) images.push(...item.images);
+    }
+  }
+  return { combined: texts.join('\n\n'), images };
+}
+
 export interface RunAgentParams {
   streamChat: StreamChatFn;
   model: string;
@@ -149,8 +166,10 @@ export interface RunAgentParams {
   rawHistory?: ChatMessage[];
   unattended?: boolean;
   outputSchema?: Record<string, unknown>;
-  /** 运行中拉取用户强行提醒（插话）消息队列；每次调用清空并返回待注入内容 */
-  drainSteering?: () => string[];
+  /** 运行中拉取用户中途提醒（插话）消息队列；每次调用清空并返回待注入内容 */
+  drainSteering?: () => SteeringInput[];
+  /** 只读探针：当前是否有待处理的中途提醒（用于多批次工具执行间隙提前跳出、加快提醒响应） */
+  hasSteering?: () => boolean;
 }
 
 /** 对多模态图片 dataUrl 取摘要键，避免在去重 Map 里直接持有多份数 MB 字符串 */
@@ -204,6 +223,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     outputSchema,
     windowTokens,
     drainSteering,
+    hasSteering,
   } = params;
   const maxRounds = params.maxRounds || DEFAULT_MAX_ROUNDS;
   const maxParallelCalls = params.maxParallelCalls || DEFAULT_MAX_PARALLEL_CALLS;
@@ -398,16 +418,16 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
         continue;
       }
       messages.push({ role: 'assistant', content: answerText, reasoning_content: reasoningText || undefined });
-      // 本轮准备收尾前再检查一次：若用户在生成期间点了「强行提醒」，立刻注入并续跑一轮
-      const endSteers = round < maxRounds - 1 ? drainSteering?.() : undefined;
-      if (endSteers?.length) {
-        const combined = endSteers.join('\n\n');
+      // 本轮准备收尾前再检查一次：若用户在生成期间发了「中途提醒」，立刻注入并续跑一轮
+      const endSteers = round < maxRounds - 1 ? normalizeSteering(drainSteering?.()) : { combined: '', images: [] };
+      if (endSteers.combined) {
         const sid = `steer-${randomUUID().slice(0, 8)}`;
-        yield { type: 'tool_start', id: sid, name: 'user_steer', summary: `强行提醒：${combined.slice(0, 48)}` };
-        yield { type: 'tool_done', id: sid, name: 'user_steer', ok: true, output: combined };
+        yield { type: 'tool_start', id: sid, name: 'user_steer', summary: `中途提醒：${endSteers.combined.slice(0, 48)}` };
+        yield { type: 'tool_done', id: sid, name: 'user_steer', ok: true, output: endSteers.combined };
         messages.push({
           role: 'user',
-          content: `<system-reminder>\n用户在你执行过程中发来了强行提醒（插话），请立刻优先响应：\n${combined}\n</system-reminder>`,
+          content: `<system-reminder>\n用户在你执行过程中发来了中途提醒（插话），请立刻优先响应：\n${endSteers.combined}\n</system-reminder>`,
+          ...(endSteers.images.length ? { images: endSteers.images } : {}),
         });
         continue;
       }
@@ -509,8 +529,24 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     };
     const scheduledBatches = scheduleToolBatches(runnableCalls, (p) => classifyAccess(p.call.name, p.args));
 
-    for (const scheduled of scheduledBatches) {
+    for (let bi = 0; bi < scheduledBatches.length; bi++) {
+      const scheduled = scheduledBatches[bi];
       if (signal?.aborted) return;
+
+      // 批次间提前抢占：一旦收到用户中途提醒，不再启动尚未开始的后续批次，
+      // 立刻跳过剩余未执行工具并把提醒送入下一轮推理，把等待耗时从多轮串联压到秒级。
+      if (hasSteering?.()) {
+        for (let restBi = bi; restBi < scheduledBatches.length; restBi++) {
+          for (const skipped of scheduledBatches[restBi].items) {
+            results.set(skipped.call.id, {
+              tool_call_id: skipped.call.id,
+              content: '[已跳过：用户发来了中途提醒，请先响应用户提醒再决定是否继续]',
+              isError: false,
+            });
+          }
+        }
+        break;
+      }
 
       if (scheduled.lane === 'subagent') {
         const subBatch = scheduled.items;
@@ -712,13 +748,15 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     if (round === maxRounds - 3) {
       reminders.push('⚠️ 工具轮次预算只剩 2 轮：停止继续探索，立刻基于已有发现给出结论；没查清的地方直接说明缺口。');
     }
-    const midSteers = drainSteering?.();
-    if (midSteers?.length) {
-      const combined = midSteers.join('\n\n');
+    const midSteers = normalizeSteering(drainSteering?.());
+    if (midSteers.combined) {
       const sid = `steer-${randomUUID().slice(0, 8)}`;
-      yield { type: 'tool_start', id: sid, name: 'user_steer', summary: `强行提醒：${combined.slice(0, 48)}` };
-      yield { type: 'tool_done', id: sid, name: 'user_steer', ok: true, output: combined };
-      reminders.push(`用户在你执行过程中发来了强行提醒（插话），请立刻优先响应并在接下来的行动中遵循：\n${combined}`);
+      yield { type: 'tool_start', id: sid, name: 'user_steer', summary: `中途提醒：${midSteers.combined.slice(0, 48)}` };
+      yield { type: 'tool_done', id: sid, name: 'user_steer', ok: true, output: midSteers.combined };
+      reminders.push(`用户在你执行过程中发来了中途提醒（插话），请立刻优先响应并在接下来的行动中遵循：\n${midSteers.combined}`);
+      if (midSteers.images.length) {
+        roundBridgeImages.push(...midSteers.images);
+      }
     }
     if (reminders.length) {
       const lastMsg = messages[messages.length - 1];

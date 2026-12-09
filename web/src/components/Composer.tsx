@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { ArrowRightLeft, ArrowUp, Check, ChevronDown, ClipboardType, Copy, CornerDownRight, Eye, Folder, HelpCircle, Image as ImageIcon, Link2, MessageSquare, Paperclip, Pencil, Shield, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, ArrowUp, ArrowUpToLine, Check, ChevronDown, ClipboardType, Copy, CornerDownRight, Eye, Folder, HelpCircle, Image as ImageIcon, Link2, MessageSquare, Paperclip, Pencil, Send, Shield, Sparkles, Square, Trash2, X } from 'lucide-react';
 import FileBadge from './FileBadge';
 import type { Attachment, ContextReading, HandoffContext, SessionPermission, SessionRef, ViewMessage } from '@paw/shared';
 import type { SessionOption } from '../lib/session-mention';
@@ -46,7 +46,7 @@ export default function Composer({
   permissionMode, onSetPermissionMode,
   handoffDraft, onUpdateHandoffDraft, onClearHandoffDraft, onOpenHandoffSource, onCompact, onHandoff,
   btwMode = false, onToggleBtw, planArmed = false, onTogglePlan, btwState = null, onStopBtw, onCloseBtw,
-  queuedMessages = [], onSteerQueued, onEditQueued, onDeleteQueued,
+  queuedMessages = [], onSteerQueued, onInterruptSendQueued, onEditQueued, onDeleteQueued,
   onInput, onAddFiles, onRemoveFile, onSkillPaste, onRestoreAttachment,
   onToggleSkill, onClearSkills,
   onToggleModel, onCloseModel, onModelSearch, onSelectModel, onSend, onStop,
@@ -96,6 +96,7 @@ export default function Composer({
   onCloseBtw?: () => void;
   queuedMessages?: QueuedMessage[];
   onSteerQueued?: (id: string) => void;
+  onInterruptSendQueued?: (id: string) => void;
   onEditQueued?: (id: string) => void;
   onDeleteQueued?: (id: string) => void;
   onInput: (v: string) => void;
@@ -237,7 +238,7 @@ export default function Composer({
           <button type="button" className="queue-head" onClick={() => setQueueOpen((v) => !v)}>
             <ChevronDown size={13} className={queueOpen ? '' : 'collapsed'} />
             <span>队列 ({queuedMessages.length})</span>
-            <span className="queue-hint">{busy ? '本轮完成后按顺序发送，点 ↑ 可强行提醒模型' : '等待发送'}</span>
+            <span className="queue-hint">{busy ? '本轮完成后按顺序发送；可追加提醒或中断直发' : '等待发送'}</span>
           </button>
           {queueOpen && (
             <div className="queue-list">
@@ -274,11 +275,33 @@ export default function Composer({
                     ))}
                   </div>
                   <div className="queue-item-actions">
-                    {onSteerQueued && (
+                    {busy && onSteerQueued && (
                       <button
                         type="button"
                         className="queue-act-btn steer"
-                        title={busy ? '强行提醒模型（立即插入当前轮次）' : '立即发送'}
+                        title="追加此消息，不中断模型输出"
+                        aria-label="追加此消息，不中断模型输出"
+                        onClick={() => onSteerQueued(item.id)}
+                      >
+                        <ArrowUpToLine size={13} />
+                      </button>
+                    )}
+                    {onInterruptSendQueued && (
+                      <button
+                        type="button"
+                        className="queue-act-btn interrupt-send"
+                        title={busy ? '中断当前输出并发送此消息' : '立即发送此消息'}
+                        aria-label={busy ? '中断当前输出并发送此消息' : '立即发送此消息'}
+                        onClick={() => onInterruptSendQueued(item.id)}
+                      >
+                        <Send size={13} />
+                      </button>
+                    )}
+                    {!onInterruptSendQueued && !busy && onSteerQueued && (
+                      <button
+                        type="button"
+                        className="queue-act-btn steer"
+                        title="立即发送"
                         onClick={() => onSteerQueued(item.id)}
                       >
                         <ArrowUp size={13} />

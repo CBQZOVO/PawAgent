@@ -121,6 +121,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   queuesRef.current = queues;
   const manualStopRef = useRef<Set<string>>(new Set());
   const autoDrainIdsRef = useRef<Set<string>>(new Set());
+  // 「中断当前输出并发送此消息」暂存区：中止旧流后等其 finally 释放锁即刻发出，不与旧流并发
+  const pendingInterruptSendRef = useRef<Map<string, QueuedMessage>>(new Map());
+  const [interruptSendTick, setInterruptSendTick] = useState(0);
   // 已发往 /api/chat/steer 但尚未被内核确认消费的插话；若本轮提前结束未消费则自动回滚回队首
   const inFlightSteersRef = useRef<Map<string, { sid: string; item: QueuedMessage }>>(new Map());
   /** 空串 = 还没拿到可用模型列表。别硬编码模型名：没权限时按钮还挂着它，误导用户 */
@@ -1316,6 +1319,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setRunningIds((prev) => { const n = new Set(prev); n.delete(targetId!); return n; });
       if (targetId) dispatchingIdsRef.current.delete(targetId);
       dispatchingIdsRef.current.delete('__creating__');
+      if (targetId && pendingInterruptSendRef.current.has(targetId)) {
+        setInterruptSendTick((t) => t + 1);
+      }
       // 第二次模型调用：主对话结束后异步跑，失败/超时就留着上面的字符串兜底标题。
       // 只覆盖「还是兜底标题」的会话——用户在这期间手动改过就不动。
       if (isFirstMessage && source !== 'task' && !existingSession?.handoffFrom) {
@@ -1995,6 +2001,29 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
   };
 
+  /** 中断当前输出并立即发送指定队列消息（若当前空闲则直接发送） */
+  const interruptSendQueued = (id: string) => {
+    if (!activeId) return;
+    const sid = activeId;
+    const item = popQueuedItem(sid, id);
+    if (!item) return;
+    const ctrl = abortMap.current.get(sid);
+    if (!ctrl && !dispatchingIdsRef.current.has(sid)) {
+      void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+      return;
+    }
+    pendingInterruptSendRef.current.set(sid, item);
+    autoDrainIdsRef.current.delete(sid);
+    if (ctrl) {
+      manualStopRef.current.add(sid);
+      abortMap.current.delete(sid);
+      setRunningIds((prev) => { const n = new Set(prev); n.delete(sid); return n; });
+      markStreamStopped(sid);
+      ctrl.abort();
+    }
+    setInterruptSendTick((t) => t + 1);
+  };
+
   /** 从队列点编辑：移出队列并回填回输入框；编辑完再发送会自然排到队尾 */
   const editQueued = (id: string) => {
     if (!activeId) return;
@@ -2017,8 +2046,15 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     popQueuedItem(activeId, id);
   };
 
-  // 本轮结束后，自动从该会话队列取出队首第一条继续发送（在 React 提交最新 sessions 后触发，避免陈旧闭包）
+  // 优先处理「中断并发送」的队列项；其次本轮正常结束后自动出队队首消息
   useEffect(() => {
+    if (pendingInterruptSendRef.current.size > 0) {
+      for (const [sid, item] of [...pendingInterruptSendRef.current]) {
+        if (runningIds.has(sid) || dispatchingIdsRef.current.has(sid)) continue;
+        pendingInterruptSendRef.current.delete(sid);
+        void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+      }
+    }
     if (autoDrainIdsRef.current.size === 0) return;
     for (const sid of [...autoDrainIdsRef.current]) {
       if (runningIds.has(sid) || dispatchingIdsRef.current.has(sid)) continue;
@@ -2035,7 +2071,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       void dispatch(head.text, head.model, head.attachments, head.skillIds, sid, undefined, undefined, undefined, head.connectionCode, head.handoff, undefined, head.referencedSessions);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runningIds, queues, sessions]);
+  }, [runningIds, queues, sessions, interruptSendTick]);
 
   /** 定时任务"立即运行"：关面板、切回聊天、开新对话执行任务（能看到 MCP 等工具调用） */
   const runTaskInChat = (task: ScheduledTask) => {
@@ -2051,6 +2087,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (!ctrl) return;
     manualStopRef.current.add(activeId);
     autoDrainIdsRef.current.delete(activeId);
+    pendingInterruptSendRef.current.delete(activeId);
     abortMap.current.delete(activeId);
     setRunningIds((prev) => { const n = new Set(prev); n.delete(activeId); return n; });
     markStreamStopped(activeId); // 立即解除“生成中”，不依赖流是否及时抛 AbortError
@@ -2551,6 +2588,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           }}
           queuedMessages={activeId ? (queues.get(activeId) || []) : []}
           onSteerQueued={(id) => void steerQueued(id)}
+          onInterruptSendQueued={interruptSendQueued}
           onEditQueued={editQueued}
           onDeleteQueued={deleteQueued}
           onSend={send} onStop={stop}

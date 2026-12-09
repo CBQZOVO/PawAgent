@@ -1483,8 +1483,8 @@ app.post('/api/context/handoff', async (c) => {
   }
 });
 
-// 正在运行的会话强行提醒队列（sessionId → 待注入条目列表，带 id 以便未消费时通知前端回滚）
-interface SteerEntry { id: string; text: string }
+// 正在运行的会话中途提醒队列（sessionId → 待注入条目列表，带 id 以便未消费时通知前端回滚）
+interface SteerEntry { id: string; text: string; images?: Array<{ url: string; label?: string }> }
 const activeSteerQueues = new Map<string, SteerEntry[]>();
 
 app.post('/api/chat/steer', async (c) => {
@@ -1501,11 +1501,21 @@ app.post('/api/chat/steer', async (c) => {
   const parts: string[] = [];
   if (body.text?.trim()) parts.push(body.text.trim());
   const atts = body.attachments || [];
+  const steerImages: Array<{ url: string; label?: string }> = [];
   if (atts.length) {
     await persistAttachments(atts, { sessionId: sid });
-    // 与普通消息一致：只给路径清单，正文由模型按需调 read_image / read_file / document_text 读取
     const attDesc = atts.map((a) => {
-      if (a.kind === 'image') return `[附带图片：${a.name}${a.localPath ? ` (${a.localPath}，需要查看画面可调用 read_image)` : ''}]`;
+      if (a.kind === 'image') {
+        if (a.content?.startsWith('data:image/')) {
+          steerImages.push({ url: a.content, label: `中途提醒图片: ${a.name}` });
+          return `[附带图片：${a.name}（画面已随本提醒一并送达，请直接查看，无需调用 read_image）]`;
+        }
+        return `[附带图片：${a.name}${a.localPath ? ` (${a.localPath}，需要查看画面可调用 read_image)` : ''}]`;
+      }
+      // 粘贴长文本 ≤16KB 直接内联，省去模型多跑一轮 read_file
+      if (a.mime === 'text/x-pasted' && a.content && a.content.length <= 16_000) {
+        return `<file name="${a.name}" mime="text/plain" size="${a.size}">\n${a.content}\n</file>`;
+      }
       return `[附带文件：${a.name}${a.localPath ? ` (${a.localPath}，需要读取内容可调用 read_file 或 document_text)` : ''}]`;
     }).join('\n');
     parts.push(attDesc);
@@ -1519,7 +1529,7 @@ app.post('/api/chat/steer', async (c) => {
   }
   const combined = parts.join('\n\n').trim();
   if (!combined) return c.json({ ok: false, error: '提醒内容为空' }, 400);
-  q.push({ id: String(body.id || ''), text: combined });
+  q.push({ id: String(body.id || ''), text: combined, ...(steerImages.length ? { images: steerImages } : {}) });
   return c.json({ ok: true, injected: true });
 });
 
@@ -1795,7 +1805,8 @@ app.post('/api/chat', (c) => {
         turnId: body.turnId,
         connectionCode: body.connectionCode,
         rawHistory: body.messages,
-        drainSteering: () => (steerQ.length ? steerQ.splice(0).map((e) => e.text) : []),
+        drainSteering: () => (steerQ.length ? steerQ.splice(0).map((e) => ({ text: e.text, images: e.images })) : []),
+        hasSteering: () => steerQ.length > 0,
         authorize,
         extraSystemNote: sessionPermission?.mode === 'plan'
           ? '[只读计划模式约束] 当前会话处于只读计划模式（plan）：禁止修改、创建或删除文件，禁止 git 提交或运行任何带副作用的命令。请仅使用只读工具（及纯只读查询命令）完成调研，并直接输出结构清晰的实施计划。'

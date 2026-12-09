@@ -769,4 +769,58 @@ assert.equal(rtRes.isError, false);
   assert.ok(fallbackRes.insight.estimatedTokens < fallbackRes.beforeTokens, '降级截断后仍应有效缩减上下文');
 }
 
+// 13. 中途提醒提速：多批次工具执行期间收到提醒时，跳过尚未启动的后续批次并立刻将提醒与附图直达模型
+{
+  const executed: string[] = [];
+  const pendingSteers: Array<{ text: string; images?: Array<{ url: string; label?: string }> }> = [];
+  const roundSnapshots: ChatMessage[][] = [];
+  let round = 0;
+  const steerStream: StreamChatFn = async function* ({ messages }) {
+    round++;
+    roundSnapshots.push(messages.map((m) => ({ ...m, images: m.images ? [...m.images] : undefined })));
+    if (round === 1) {
+      // 两个写操作工具会被 DAG 拆成 2 个串行批次
+      yield {
+        toolCalls: [
+          { index: 0, id: 'w1', name: 'write_file', arguments: '{"path":"/tmp/a.txt","content":"v1"}' },
+          { index: 1, id: 'w2', name: 'write_file', arguments: '{"path":"/tmp/a.txt","content":"v2"}' },
+        ],
+        finishReason: 'tool_calls',
+      };
+      return;
+    }
+    yield { content: '已按中途提醒调整方案', finishReason: 'stop' };
+  };
+
+  for await (const _ of runAgent({
+    streamChat: steerStream,
+    model: 'mock-model',
+    tools: {
+      getSchemas: () => [{ name: 'write_file', description: 'write', parameters: { type: 'object', properties: {} } }],
+      classifyAccess: () => ({ reads: [], writes: ['file:/tmp/a.txt'] }),
+      execute: async (_n, _a, id) => {
+        executed.push(id);
+        if (id === 'w1') {
+          pendingSteers.push({
+            text: '先别写第二版，按这张原型图来',
+            images: [{ url: 'data:image/png;base64,U1RF', label: '中途提醒图片: proto.png' }],
+          });
+        }
+        return { tool_call_id: id, content: 'ok', isError: false };
+      },
+    },
+    input: [{ role: 'user', content: '改一下文件' }],
+    hasSteering: () => pendingSteers.length > 0,
+    drainSteering: () => pendingSteers.splice(0),
+  })) { /* 消费完即可 */ }
+
+  assert.deepEqual(executed, ['w1'], '收到中途提醒后应跳过尚未启动的后续批次 w2');
+  assert.equal(round, 2);
+  const r2 = roundSnapshots[1];
+  const w2Tool = r2.find((m) => m.role === 'tool' && m.tool_call_id === 'w2');
+  assert.match(w2Tool?.content || '', /已跳过.*中途提醒/, '被跳过的工具调用应补齐占位回执保持协议完整');
+  const bridgeImgMsg = r2.find((m) => m.role === 'user' && m.images?.some((img) => img.label === '中途提醒图片: proto.png'));
+  assert.ok(bridgeImgMsg, '中途提醒附带的图片应直接随本轮送达模型，无需再调 read_image');
+}
+
 console.log('✓ @paw/kernel standalone tests passed');

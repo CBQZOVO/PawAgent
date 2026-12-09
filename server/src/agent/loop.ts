@@ -9,6 +9,7 @@ import {
   isSafeReadOnlyShellCommand,
   parseToolArguments,
   runAgent as kernelRunAgent,
+  type SteeringInput,
   type StreamChatFn,
   type ToolResourceAccess,
   type ToolRuntime,
@@ -217,7 +218,8 @@ export interface RunAgentOptions {
   rawHistory?: ChatMessage[];
   unattended?: boolean;
   outputSchema?: Record<string, unknown>;
-  drainSteering?: () => string[];
+  drainSteering?: () => SteeringInput[];
+  hasSteering?: () => boolean;
   authorize?: ToolRuntime['authorize'];
   extraSystemNote?: string;
 }
@@ -263,5 +265,6 @@ export async function* runAgent(
     unattended: options.unattended,
     outputSchema: options.outputSchema,
     drainSteering: options.drainSteering,
+    hasSteering: options.hasSteering,
   });
 }
