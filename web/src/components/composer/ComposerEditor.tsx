@@ -35,7 +35,7 @@ function highlight(text: string, query: string): ReactNode {
   }
   return <>{parts}</>;
 }
-import { attachmentKey } from '../../lib/attachments';
+import { attachmentKey, createPastedTextAttachment, shouldCollapsePastedText } from '../../lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from '../../lib/dnd-files';
 import AttachmentHoverArea from '../AttachmentHoverArea';
 import { attachmentNode, documentKeys, draftText, parseDraft, schema } from './attachmentDocument';
@@ -322,8 +322,14 @@ export default function ComposerEditor(props: ComposerEditorProps) {
             }
             if (text) {
               const { from, to } = v.state.selection;
-              const content = parseDraft(text, [...latest.current.attachments, ...[...removed.current.values()].flat()]).content;
-              v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, content).scrollIntoView());
+              if (shouldCollapsePastedText(text, latest.current.attachments.length)) {
+                const pasted = createPastedTextAttachment(text, latest.current.attachments);
+                latest.current.onRestoreAttachment(pasted);
+                v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, attachmentNode(pasted)).scrollIntoView());
+              } else {
+                const content = parseDraft(text, [...latest.current.attachments, ...[...removed.current.values()].flat()]).content;
+                v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, content).scrollIntoView());
+              }
             }
           }
           return true;

@@ -191,6 +191,35 @@ await test('回归：文本显式引用（带目录/行号/文件夹说明）仍
   assert.ok(text.includes('（文件夹，共 2 项）'), '文件夹说明仍内联');
 });
 
+await test('粘贴长文本 chip（text/x-pasted）：常规长度直接内联原文，超长 >16KB 截断预览并附落盘路径', () => {
+  const stack = 'java.lang.RuntimeException: boom\n  at Foo.bar(Foo.java:12)';
+  const normal = composeChatMessages({
+    messages: [{ role: 'user', content: '看下这个报错 @"粘贴文本 (2行)"' }],
+    skillBlocks: [],
+    attachments: [{
+      name: '粘贴文本 (2行)', content: stack, size: stack.length,
+      mime: 'text/x-pasted', kind: 'file', localPath: '/store/pasted-1.txt',
+    }],
+    canSeeImages: true,
+  });
+  const normalText = normal.messages[0].content as string;
+  assert.ok(normalText.includes('java.lang.RuntimeException: boom'), '常规粘贴长文本应直接内联原文');
+
+  const huge = 'LOG_LINE\n'.repeat(3000); // > 16KB
+  const big = composeChatMessages({
+    messages: [{ role: 'user', content: '分析 @"粘贴文本 (3000行)"' }],
+    skillBlocks: [],
+    attachments: [{
+      name: '粘贴文本 (3000行)', content: huge, size: huge.length,
+      mime: 'text/x-pasted', kind: 'file', localPath: '/store/pasted-big.txt',
+    }],
+    canSeeImages: true,
+  });
+  const bigText = big.messages[0].content as string;
+  assert.ok(bigText.includes('已截断'), '超长粘贴文本应截断预览');
+  assert.ok(bigText.includes('/store/pasted-big.txt'), '超长粘贴文本应给出落盘路径便于按需查阅');
+});
+
 // ---------- listSessionAttachments / nameKey ----------
 await test('会话附件清单：从目录还原原名→路径映射，按落盘时间排序，会话之间互不可见', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'paw-att-'));

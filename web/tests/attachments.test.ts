@@ -2,7 +2,17 @@
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
 import type { Attachment } from '@paw/shared';
-import { addAttachments, attachmentRefs, chipLabel, clearAttachments, removeAttachment } from '../src/lib/attachments.js';
+import {
+  addAttachments,
+  attachmentRefs,
+  chipLabel,
+  clearAttachments,
+  createPastedTextAttachment,
+  isPastedTextAttachment,
+  MAX_ATTACHMENTS,
+  removeAttachment,
+  shouldCollapsePastedText,
+} from '../src/lib/attachments.js';
 
 const img = (name: string, size = 1000): Attachment => ({ name, size, mime: 'image/png', content: 'base64...', kind: 'image' });
 const file = (name: string, size = 500): Attachment => ({ name, size, mime: 'text/markdown', content: '# content', kind: 'file' });
@@ -97,6 +107,24 @@ test('回归：chip 只显示文件名，不显示路径', () => {
   // 本来就没有路径的（粘贴/上传的普通附件）原样返回
   assert.equal(chipLabel('简历.md'), '简历.md');
   assert.equal(chipLabel(''), '');
+});
+
+test('长文本粘贴折叠：多行/超长文本自动封装为 [粘贴文本] chip，短文本与草稿引用不折叠', () => {
+  assert.equal(shouldCollapsePastedText('hello world'), false);
+  assert.equal(shouldCollapsePastedText('a\nb\nc\nd\ne'), false, '5 行不折叠');
+  assert.equal(shouldCollapsePastedText('1\n2\n3\n4\n5\n6'), true, '6 行折叠');
+  assert.equal(shouldCollapsePastedText('x'.repeat(300)), true, '300 字符折叠');
+  assert.equal(shouldCollapsePastedText('1\n2\n3\n4\n5\n@"a.ts"'), false, '含附件引用的草稿不折叠');
+  assert.equal(shouldCollapsePastedText('1\n2\n3\n4\n5\n6', MAX_ATTACHMENTS), false, '附件已满时不折叠');
+
+  const first = createPastedTextAttachment('line1\nline2\nline3\nline4\nline5\nline6', []);
+  assert.equal(isPastedTextAttachment(first), true);
+  assert.equal(first.name, '粘贴文本 (6行)');
+  assert.equal(first.kind, 'file');
+  assert.equal(first.content, 'line1\nline2\nline3\nline4\nline5\nline6');
+
+  const second = createPastedTextAttachment('x'.repeat(320), [first]);
+  assert.equal(second.name, '粘贴文本 #2 (320字)');
 });
 
 console.log(`\n${pass} 通过`);

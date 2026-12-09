@@ -4524,6 +4524,12 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 .composer-input[contenteditable="true"] .attachment-token:active { cursor: grabbing; }
 .attachment-token > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-token svg { flex-shrink: 0; }
+.attachment-token.is-pasted {
+  border-color: color-mix(in srgb, var(--brand) 28%, var(--line));
+  background: color-mix(in srgb, var(--brand-soft) 55%, #fff);
+  color: var(--ink);
+}
+.attachment-token.is-pasted svg:first-child { color: var(--brand); }
 .composer-input .attachment-token.ProseMirror-selectednode { outline: none; border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
 .attachment-token button {
   display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; padding: 0;

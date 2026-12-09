@@ -92,6 +92,20 @@ function fileAttachmentBlock(a: Attachment): string {
     const hint = a.localPath ? `使用 analyze_har 分析本地文件：${a.localPath}` : '请用户提供服务端可读的 HAR 文件路径，再调用 analyze_har。';
     return `<file name="${a.name}" size="${a.size}">正文未注入对话。${hint} 不要读取或转发原始报文。</file>`;
   }
+  // 用户在输入框粘贴的长文本折叠 chip（text/x-pasted）：
+  // 常规长度（≤16KB）直接内联原文，模型无需额外调 read_file；超长日志只内联前 4000 字预览 + 落盘路径。
+  if (a.mime === 'text/x-pasted' && !isBinaryPlaceholder(a.content)) {
+    const INLINE_LIMIT = 16_000;
+    const PREVIEW_LIMIT = 4_000;
+    const pathAttr = a.localPath ? ` local_path="${a.localPath}"` : '';
+    if (a.content.length <= INLINE_LIMIT) {
+      return `<file name="${a.name}" mime="text/plain" size="${a.size}"${pathAttr}>\n${a.content}\n</file>`;
+    }
+    const hint = a.localPath
+      ? `完整粘贴内容（共 ${a.content.length} 字）已落盘至 ${a.localPath}，如需查看后续内容请用 read_file / search_content 按需查阅。`
+      : `粘贴内容过长（共 ${a.content.length} 字），仅展示前 ${PREVIEW_LIMIT} 字。`;
+    return `<file name="${a.name}" mime="text/plain" size="${a.size}"${pathAttr}>\n${a.content.slice(0, PREVIEW_LIMIT)}\n…[已截断，${hint}]\n</file>`;
+  }
   // 显式引用（name 带目录、行号或占位说明）是用户圈定的小片段，仍按原文注入。
   // 例外：二进制占位（content 是「（二进制文件…）」提示文案）绝不能当正文内联——
   // 那是读不出内容时的说明，模型需要的是真实路径 + 解析工具指引（见 attachments.ts 同名守卫）。

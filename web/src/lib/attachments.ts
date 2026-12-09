@@ -2,6 +2,46 @@
 import type { Attachment } from '@paw/shared';
 
 export const MAX_ATTACHMENTS = 10;
+export const PASTE_TEXT_MIME = 'text/x-pasted';
+export const PASTE_COLLAPSE_MIN_LINES = 6;
+export const PASTE_COLLAPSE_MIN_CHARS = 300;
+
+export function isPastedTextAttachment(a: Pick<Attachment, 'mime'>): boolean {
+  return a.mime === PASTE_TEXT_MIME;
+}
+
+/** 判断粘贴的纯文本是否应压缩为 [粘贴文本] chip（多行堆栈/长文本折叠，短文本与带附件引用的草稿保持原样） */
+export function shouldCollapsePastedText(text: string, existingCount = 0): boolean {
+  if (!text || existingCount >= MAX_ATTACHMENTS) return false;
+  // 复制自本输入框带附件占位符的草稿，保持原样让 parseDraft 还原原附件
+  if (/@"[^"\n]+"/.test(text)) return false;
+  const lineCount = text.split('\n').length;
+  return lineCount >= PASTE_COLLAPSE_MIN_LINES || text.length >= PASTE_COLLAPSE_MIN_CHARS;
+}
+
+/** 把粘贴的长文本封装为标准文本附件，供输入框行内 chip 与右侧预览面板复用 */
+export function createPastedTextAttachment(text: string, existing: Attachment[] = []): Attachment {
+  const lineCount = text.split('\n').length;
+  const metric = lineCount > 1 ? `${lineCount}行` : `${text.length}字`;
+  const usedNames = new Set(existing.map((a) => a.name));
+  const pastedCount = existing.filter(isPastedTextAttachment).length;
+  let seq = pastedCount + 1;
+  let name = seq === 1 && !usedNames.has(`粘贴文本 (${metric})`)
+    ? `粘贴文本 (${metric})`
+    : `粘贴文本 #${seq} (${metric})`;
+  while (usedNames.has(name)) {
+    seq++;
+    name = `粘贴文本 #${seq} (${metric})`;
+  }
+  const size = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(text).length : text.length;
+  return {
+    name,
+    content: text,
+    size,
+    mime: PASTE_TEXT_MIME,
+    kind: 'file',
+  };
+}
 
 /** 标记来自拖放的「文件夹本体」File：readOne 走文件夹附件分支，不读正文 */
 export const dirFiles = new WeakSet<File>();
