@@ -2620,6 +2620,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             <div className="col-resizer agent-panel-resizer" title="拖动调整预览宽度（双击还原各占一半）" {...panelResizeHalf} />
             <AgentFilePanel files={previewFiles} root={active?.workspace || ideRoot || ''}
               editorTheme={localStorage.getItem('paw-editor-theme') === 'dark' ? 'dark' : 'light'}
+              onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }}
               previewRequest={previewRequest} width={panelW} onPreviewHtml={previewHtmlFile}
               onClosePanel={() => { setFilePanelOpen(false); setPreviewRequest(null); }} />
           </>

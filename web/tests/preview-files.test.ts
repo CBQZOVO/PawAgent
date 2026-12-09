@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
-import type { ViewMessage } from '@paw/shared';
-import { collectPreviewFiles, findExistingPreviewFile } from '../src/lib/preview-files';
+import type { Attachment, ViewMessage } from '@paw/shared';
+import {
+  buildPreviewFileAttachment,
+  collectPreviewFiles,
+  findExistingPreviewFile,
+  resolvePreviewAbsPath,
+  type PreviewFile,
+} from '../src/lib/preview-files';
 
 let pass = 0;
 let total = 0;
-const test = (label: string, fn: () => void) => {
+const test = async (label: string, fn: () => void | Promise<void>) => {
   total++;
-  try { fn(); pass++; console.log('✓', label); }
+  try { await fn(); pass++; console.log('✓', label); }
   catch (e) { console.error('✗', label, '\n  ', (e as Error).message); process.exitCode = 1; }
 };
 
-test('回归：同名不同目录的 README.md 各自独立保留，点开根目录写入卡片不会串到子目录 patch-all/README.md', () => {
+await test('回归：同名不同目录的 README.md 各自独立保留，点开根目录写入卡片不会串到子目录 patch-all/README.md', () => {
   const root = '/repo/tax-otf-personalincometax';
   const messages: ViewMessage[] = [
     {
@@ -38,6 +44,70 @@ test('回归：同名不同目录的 README.md 各自独立保留，点开根目
   // 即使列表中仅有子目录 README.md，点击根目录 README.md 也绝不能错误回退到子目录文件
   const onlySub = files.filter((f) => f.key !== 'README.md');
   assert.equal(findExistingPreviewFile(onlySub, 'README.md', root), undefined);
+});
+
+await test('本次会话文件右键：在 Finder 中显示的路径解析覆盖绝对路径、相对路径和无路径附件', () => {
+  assert.equal(resolvePreviewAbsPath('/repo/a/b.md', '/repo'), '/repo/a/b.md');
+  assert.equal(resolvePreviewAbsPath('README.md', '/repo'), '/repo/README.md');
+  assert.equal(resolvePreviewAbsPath('./src/index.ts', '/repo/'), '/repo/src/index.ts');
+  assert.equal(resolvePreviewAbsPath(undefined, '/repo'), '');
+  assert.equal(resolvePreviewAbsPath('README.md', ''), '');
+});
+
+await test('本次会话文件右键「添加到 Paw 对话」：覆盖跨工作区文本文件、二进制文件与内联附件', async () => {
+  const root = '/repo/main';
+  const calls: Array<{ fsRoot: string; fsPath: string }> = [];
+  const deps = {
+    async getFsFile(fsRoot: string, fsPath: string) {
+      calls.push({ fsRoot, fsPath });
+      if (fsPath.endsWith('.docx')) {
+        return { content: '（二进制文件）', size: 12000, binary: true };
+      }
+      return { content: '# 标题\n正文', size: 16 };
+    },
+    async getFsTree() {
+      return { entries: [{ name: 'a.ts', dir: false }], total: 1 };
+    },
+  };
+
+  // 1. 跨工作区绝对路径文本文件：按父目录拆 root 读取，避免 root 越界
+  const extFile: PreviewFile = {
+    key: '/other/docs/spec.md',
+    name: 'spec.md',
+    path: '/other/docs/spec.md',
+    source: 'tool',
+  };
+  const r1 = await buildPreviewFileAttachment(extFile, root, deps);
+  assert.deepEqual(calls[0], { fsRoot: '/other/docs', fsPath: 'spec.md' });
+  assert.equal(r1.error, undefined);
+  assert.equal(r1.attachment?.name, '/other/docs/spec.md');
+  assert.equal(r1.attachment?.mime, 'text/markdown');
+  assert.equal(r1.attachment?.content, '# 标题\n正文');
+  assert.equal(r1.attachment?.localPath, undefined);
+
+  // 2. 工作区内二进制文件：name 保持相对路径，localPath 带绝对路径供后端读原件
+  const binFile: PreviewFile = {
+    key: 'docs/report.docx',
+    name: 'report.docx',
+    path: 'docs/report.docx',
+    source: 'tool',
+  };
+  const r2 = await buildPreviewFileAttachment(binFile, root, deps);
+  assert.deepEqual(calls[1], { fsRoot: '/repo/main', fsPath: 'docs/report.docx' });
+  assert.equal(r2.attachment?.name, 'docs/report.docx');
+  assert.equal(r2.attachment?.localPath, '/repo/main/docs/report.docx');
+
+  // 3. 无本地路径的内联图片附件：直接复用原 Attachment，不触发磁盘读取
+  const inlineImg: Attachment = {
+    name: 'image.png',
+    content: 'data:image/png;base64,AAAA',
+    size: 4,
+    mime: 'image/png',
+    kind: 'image',
+  };
+  const r3 = await buildPreviewFileAttachment({ key: 'image.png', name: 'image.png', inline: inlineImg, source: 'attachment' }, root, deps);
+  assert.equal(calls.length, 2);
+  assert.equal(r3.attachment, inlineImg);
 });
 
 console.log(`\npreview-files: ${pass}/${total} passed`);

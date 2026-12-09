@@ -1,6 +1,17 @@
 // 右侧文件预览面板的纯函数：按完整路径去重汇总文件，避免同名不同目录（如多个 README.md）互相覆盖或点错。
 import { messageTools, type Attachment, type ViewMessage } from '@paw/shared';
 import { extractMessageDeliverables } from './deliverables';
+import { extOf } from './highlight';
+
+const REF_MAX_CHARS = 200_000;
+const REF_MIME: Record<string, string> = {
+  ts: 'text/typescript', tsx: 'text/typescript', js: 'text/javascript', jsx: 'text/javascript',
+  mjs: 'text/javascript', cjs: 'text/javascript', json: 'application/json',
+  css: 'text/css', scss: 'text/css', less: 'text/css', html: 'text/html', vue: 'text/html',
+  md: 'text/markdown', py: 'text/x-python', java: 'text/x-java', kt: 'text/x-kotlin',
+  go: 'text/x-go', rs: 'text/x-rust', yml: 'text/yaml', yaml: 'text/yaml',
+  sh: 'text/x-sh', sql: 'text/x-sql', xml: 'text/xml',
+};
 
 export interface PreviewFile {
   /** 唯一标识：工具文件用完整路径（防同名不同目录撞车），内联附件用 localPath || name */
@@ -81,4 +92,87 @@ export function findExistingPreviewFile(
 ): PreviewFile | undefined {
   const norm = normPathKey(targetPath, root);
   return allFiles.find((f) => (f.path && normPathKey(f.path, root) === norm) || normPathKey(f.key, root) === norm);
+}
+
+/** 把预览项的 path（可能是相对工作区的路径）解析为本机绝对路径，供「在 Finder 中显示」和二进制附件 localPath 使用 */
+export function resolvePreviewAbsPath(filePath: string | undefined, root: string): string {
+  if (!filePath) return '';
+  if (filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath)) return filePath;
+  if (!root) return '';
+  const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
+  const trimmedRoot = root.replace(/[\\/]+$/, '');
+  const trimmedRel = filePath.replace(/^\.[\\/]/, '');
+  return `${trimmedRoot}${sep}${trimmedRel}`;
+}
+
+/** 拆出 fs 接口所需的 (root, subPath)：绝对路径用父目录作 root，避免跨工作区文件触发 root 越界报错 */
+export function splitFsRootAndPath(filePath: string, fallbackRoot: string): { fsRoot: string; fsPath: string } {
+  const isAbs = filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath);
+  const lastSep = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  const fsRoot = isAbs && lastSep >= 0 ? filePath.slice(0, lastSep || 1) : fallbackRoot;
+  const fsPath = isAbs ? (filePath.split(/[\\/]/).pop() || filePath) : filePath;
+  return { fsRoot, fsPath };
+}
+
+function refNameOf(absOrRelPath: string, root: string): string {
+  if (!root) return absOrRelPath;
+  const trimmedRoot = root.replace(/[\\/]+$/, '');
+  if (absOrRelPath.startsWith(`${trimmedRoot}/`) || absOrRelPath.startsWith(`${trimmedRoot}\\`)) {
+    return absOrRelPath.slice(trimmedRoot.length + 1);
+  }
+  return absOrRelPath;
+}
+
+export interface PreviewFileFsDeps {
+  getFsFile: (root: string, file: string) => Promise<{ content: string; size: number; binary?: boolean; error?: string }>;
+  getFsTree: (root: string, sub?: string) => Promise<{ entries: { name: string; dir: boolean }[]; truncated?: boolean; total?: number; error?: string }>;
+}
+
+/**
+ * 把「本次会话文件」里的条目转成可挂入输入框的 Attachment：
+ * - 已有内联附件（如粘贴图片 / 上传文档）直接复用原对象，保留 base64 与 localPath；
+ * - 磁盘目录 / 文件按绝对路径拆父目录读取，兼容 Agent 跨工作区访问的文件。
+ */
+export async function buildPreviewFileAttachment(
+  file: PreviewFile,
+  root: string,
+  deps: PreviewFileFsDeps,
+): Promise<{ attachment?: Attachment; error?: string }> {
+  if (file.inline) return { attachment: file.inline };
+  if (!file.path) return { error: '文件没有可读取的路径' };
+
+  const absPath = resolvePreviewAbsPath(file.path, root) || file.path;
+  const { fsRoot, fsPath } = splitFsRootAndPath(file.path, root);
+  if (!fsRoot) return { error: '未指定工作区，无法读取相对路径文件' };
+
+  if (file.isDir) {
+    const r = await deps.getFsTree(fsRoot, fsPath);
+    if (r.error) return { error: r.error };
+    const list = (r.entries || []).map((e) => (e.dir ? `${e.name}/` : e.name)).join('\n');
+    const total = r.total ?? r.entries.length;
+    const tail = r.truncated ? `\n…（共 ${total} 项，仅列出前 ${r.entries.length} 项）` : '';
+    return {
+      attachment: {
+        name: `${refNameOf(absPath, root)}/`,
+        content: `（文件夹，共 ${total} 项）\n${list}${tail}`,
+        size: list.length,
+        mime: 'text/plain',
+        kind: 'file',
+      },
+    };
+  }
+
+  const f = await deps.getFsFile(fsRoot, fsPath);
+  if (f.error) return { error: f.error };
+  return {
+    attachment: {
+      name: refNameOf(absPath, root),
+      content: f.content.slice(0, REF_MAX_CHARS),
+      size: f.size,
+      mime: REF_MIME[extOf(absPath)] || 'text/plain',
+      kind: 'file',
+      // 二进制文件（docx/xlsx/pdf/图片等）必须带上本机绝对路径，供后端读取原件
+      ...(f.binary ? { localPath: absPath } : {}),
+    },
+  };
 }

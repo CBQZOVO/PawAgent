@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight, Copy, Download, ExternalLink, Eye, FileText, FileX, Folder, RefreshCw, X } from 'lucide-react';
+import { Check, ChevronRight, Copy, Download, ExternalLink, Eye, FileText, FileX, Folder, Plus, RefreshCw, X } from 'lucide-react';
 import { type Attachment } from '@paw/shared';
 import { downloadOfficeEngine, getFsFile, getFsTree, getOfficeDownloadProgress, getOfficePreview, OfficeError, type FsEntry, type FsFile, type OfficeDownloadProgress } from '../api/client';
 import { inlineMediaSrc } from '../lib/attachments';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 import { extOf, fileBadgeStyle, isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
-import { basenameOf, collectPreviewFiles, findExistingPreviewFile, type PreviewFile } from '../lib/preview-files';
+import {
+  basenameOf,
+  buildPreviewFileAttachment,
+  collectPreviewFiles,
+  findExistingPreviewFile,
+  resolvePreviewAbsPath,
+  splitFsRootAndPath,
+  type PreviewFile,
+} from '../lib/preview-files';
 export { collectPreviewFiles, type PreviewFile };
 import ConfirmDialog from './ConfirmDialog';
 import ContextMenu, { type CtxItem } from './ContextMenu';
@@ -326,11 +334,13 @@ function FolderPreview({ file, onOpenPath }: { file: PreviewFile; onOpenPath: (p
   );
 }
 
-export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, previewRequest, width, onClosePanel, onPreviewHtml }: {
+export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, onAddRef, previewRequest, width, onClosePanel, onPreviewHtml }: {
   files: PreviewFile[];
   root: string;
   editorTheme: 'light' | 'dark';
   onAddToChat?: (name: string, start: number | null, end: number | null) => void;
+  /** 右键「添加到 Paw 对话」：把本次会话文件作为引用加入输入框 */
+  onAddRef?: (a: Attachment) => void;
   /** HTML 产物点「预览」时在内置浏览器打开 */
   onPreviewHtml?: (path: string) => void;
   /** 外部指定要预览的文件：附件卡片传 attachment，工具卡片的文件名传 path；id 变化触发打开 */
@@ -348,6 +358,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
   const [loadTick, setLoadTick] = useState(0);
   const [diskCache, setDiskCache] = useState<Record<string, FsFile>>({});
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; key: string } | null>(null);
+  const [homeMenu, setHomeMenu] = useState<{ x: number; y: number; file: PreviewFile } | null>(null);
   // 点卡片指定的附件优先于同名工具文件：看的就是消息里挂的那一份
   const allFiles = useMemo<PreviewFile[]>(() => {
     const base = previewRequest?.attachment
@@ -415,9 +426,20 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
   };
   const closeFile = (key: string) => closeTabs([key]);
 
+  const addFileToChat = async (file: PreviewFile) => {
+    if (!onAddRef) return;
+    const { attachment, error } = await buildPreviewFileAttachment(file, root, { getFsFile, getFsTree });
+    if (error || !attachment) {
+      window.alert(`添加到对话失败：${error || '无法读取文件'}`);
+      return;
+    }
+    onAddRef(attachment);
+  };
+
   const tabMenuItems: CtxItem[] = tabMenu ? (() => {
     const idx = openKeys.indexOf(tabMenu.key);
     const target = allFiles.find((f) => f.key === tabMenu.key);
+    const absPath = resolvePreviewAbsPath(target?.path, root);
     return [
       { label: '关闭', icon: <X size={14} />, onClick: () => closeTabs([tabMenu.key]) },
       { label: '关闭全部', icon: <X size={14} />, onClick: () => closeTabs([...openKeys]) },
@@ -426,8 +448,30 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
         onClick: () => closeTabs(openKeys.slice(idx + 1)) },
       { separator: true, label: '', onClick: () => {} },
       { label: revealItemLabel(), icon: <ExternalLink size={14} />,
-        disabled: !target?.path, hint: target?.path || '无本地路径',
-        onClick: () => { if (target?.path) revealPath(target.path); } },
+        disabled: !absPath, hint: absPath || '无本地路径',
+        onClick: () => { if (absPath) revealPath(absPath); } },
+    ];
+  })() : [];
+
+  const homeMenuItems: CtxItem[] = homeMenu ? (() => {
+    const target = homeMenu.file;
+    const absPath = resolvePreviewAbsPath(target.path, root);
+    const base = basenameOf(target.name);
+    return [
+      {
+        label: revealItemLabel(),
+        icon: <ExternalLink size={14} />,
+        disabled: !absPath,
+        hint: absPath || '无本地路径',
+        onClick: () => { if (absPath) revealPath(absPath); },
+      },
+      {
+        label: '添加到 Paw 对话',
+        icon: <Plus size={14} />,
+        disabled: !onAddRef,
+        hint: base,
+        onClick: () => void addFileToChat(target),
+      },
     ];
   })() : [];
 
@@ -451,6 +495,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
               onContextMenu={(e) => {
                 e.preventDefault();
                 setActiveKey(k);
+                setHomeMenu(null);
                 setTabMenu({ x: e.clientX, y: e.clientY, key: k });
               }} title={f.path || f.name}>
               {isDir ? <Folder size={13} /> : <FileBadge name={f.name} />}
@@ -475,7 +520,12 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
               {allFiles.map((f) => {
                 const isDir = f.isDir || f.inline?.mime === 'inode/directory';
                 return (
-                <button key={f.key} className="afp-home-row" onClick={() => openFile(f)} title={f.path || f.name}>
+                <button key={f.key} className="afp-home-row" onClick={() => openFile(f)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setTabMenu(null);
+                    setHomeMenu({ x: e.clientX, y: e.clientY, file: f });
+                  }} title={f.path || f.name}>
                   {isDir ? <Folder size={13} /> : <FileBadge name={f.name} />}
                   <span className="afp-home-text">
                     <span className="afp-home-name">{f.name.split(/[\\/]/).pop() || f.name}</span>
@@ -500,6 +550,7 @@ export default function AgentFilePanel({ files, root, editorTheme, onAddToChat, 
         </div>
       )}
       {tabMenu && <ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenuItems} onClose={() => setTabMenu(null)} />}
+      {homeMenu && <ContextMenu x={homeMenu.x} y={homeMenu.y} items={homeMenuItems} onClose={() => setHomeMenu(null)} />}
     </aside>
   );
 }
@@ -527,10 +578,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   // 磁盘文件：root 用「文件所在目录」——工具能读绝对路径，但 fs 接口强制 root 隔离；
   // 会话工作区可能是别的项目（工具跨工作区改文件），直接用 active.workspace 会「路径越界」→ 空白。
   // 文件所在目录当 root + 文件名当 path，一定在根内，语义就是读这个绝对路径文件。
-  const isAbs = !!file.path && (file.path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(file.path));
-  const lastSep = file.path ? Math.max(file.path.lastIndexOf('/'), file.path.lastIndexOf('\\')) : -1;
-  const fsRoot = isAbs && lastSep >= 0 ? file.path!.slice(0, lastSep || 1) : root;
-  const fsPath = isAbs ? (file.path!.split(/[\\/]/).pop() || file.path!) : file.path!;
+  const { fsRoot, fsPath } = file.path ? splitFsRootAndPath(file.path, root) : { fsRoot: root, fsPath: '' };
 
   // 工作区文件：从磁盘读全文（第一次 / 手动刷新）
   useEffect(() => {
