@@ -344,6 +344,11 @@ ipcMain.handle('paw:reveal', async (_e, target) => {
 ipcMain.handle('paw:openExternal', async (_e, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });
+// 内置浏览器 HAR 录制：复用 browser-bridge 已挂载的 CDP Network 通道
+ipcMain.handle('paw:harStart', async (_e, tabId) => browserBridge?.startHar(tabId) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:harStatus', async (_e, tabId) => browserBridge?.getHarStatus(tabId) ?? { recording: false, count: 0, tabId: null });
+ipcMain.handle('paw:harStop', async (_e, tabId) => browserBridge?.stopHar(tabId) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:harCancel', async (_e, tabId) => browserBridge?.cancelHar(tabId) ?? { ok: true });
 // 系统通知：由 App 自己发，通知栏才是 Paw 的图标和应用名（osascript 发的身份不可控）。
 // 点一下把窗口叫回前台——这是 osascript 做不到的。
 // 同时供渲染进程 IPC（paw:notify）和服务端回环桥（POST /notify）复用。

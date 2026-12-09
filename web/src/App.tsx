@@ -2606,13 +2606,15 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         {browserOpen && browserModal ? (
           <div className="widget-page-modal">
             <BrowserPanel request={browserRequest} width={900} onClose={() => { setBrowserOpen(false); setBrowserModal(false); }}
-              onClosePanel={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserRequest(null); }} />
+              onClosePanel={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserRequest(null); }}
+              onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
           </div>
         ) : browserOpen ? (
           <>
             <div className="col-resizer browser-resizer" title="拖动调整浏览器宽度（双击还原）" {...browserResize} />
             <BrowserPanel request={browserRequest} width={browserWidth} onClose={() => setBrowserOpen(false)}
-              onClosePanel={() => { setBrowserOpen(false); setBrowserRequest(null); }} />
+              onClosePanel={() => { setBrowserOpen(false); setBrowserRequest(null); }}
+              onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
           </>
         ) : null}
         {mode !== 'ide' && filePanelOpen && !browserOpen && !widgetPanel && (

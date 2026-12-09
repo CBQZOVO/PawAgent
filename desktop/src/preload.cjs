@@ -13,6 +13,11 @@ contextBridge.exposeInMainWorld('pawDesktop', {
   reveal: (target) => ipcRenderer.invoke('paw:reveal', target),
   /** 内置浏览器打不开时显式用系统浏览器打开（http/https） */
   openExternal: (url) => ipcRenderer.invoke('paw:openExternal', url),
+  /** 内置浏览器 HAR 录制：开始 / 查询计数 / 停止并导出 / 取消 */
+  harStart: (tabId) => ipcRenderer.invoke('paw:harStart', tabId),
+  harStatus: (tabId) => ipcRenderer.invoke('paw:harStatus', tabId),
+  harStop: (tabId) => ipcRenderer.invoke('paw:harStop', tabId),
+  harCancel: (tabId) => ipcRenderer.invoke('paw:harCancel', tabId),
   /** 把当前临时纸面导出为 PDF，返回保存路径（取消返回 null） */
   exportPdf: (payload) => ipcRenderer.invoke('paw:exportPdf', payload),
   /** 系统通知：桌面版由 App 自己发，带 Paw 图标，点一下回到窗口 */

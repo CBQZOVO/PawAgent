@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Plus, RotateCw, Square, X } from 'lucide-react';
+import type { Attachment } from '@paw/shared';
 
 /** React 内置的 HTMLWebViewElement 只有 HTMLElement 成员，Electron 的导航方法要自己补 */
 type WebviewElement = HTMLWebViewElement & {
   goBack: () => void;
   goForward: () => void;
   reload: () => void;
+  getWebContentsId?: () => number;
 };
 
 interface BrowserTab {
@@ -26,12 +28,28 @@ export interface BrowserRequest {
   partition?: string;
 }
 
+interface HarStopResult {
+  ok?: boolean;
+  empty?: boolean;
+  error?: string;
+  path?: string;
+  name?: string;
+  content?: string;
+  truncated?: boolean;
+  size?: number;
+  entryCount?: number;
+}
+
 const uid = () => Math.random().toString(36).slice(2, 10);
 const desktop = () => (window as unknown as {
   pawDesktop?: {
     isDesktop?: boolean;
     openExternal?: (url: string) => void;
     onOpenUrl?: (cb: (url: string) => void) => () => void;
+    harStart?: (tabId?: number) => Promise<{ ok?: boolean; tabId?: number; error?: string }>;
+    harStatus?: (tabId?: number) => Promise<{ recording: boolean; count: number; tabId: number | null }>;
+    harStop?: (tabId?: number) => Promise<HarStopResult>;
+    harCancel?: (tabId?: number) => Promise<{ ok?: boolean }>;
   };
 }).pawDesktop;
 
@@ -80,19 +98,27 @@ function WebviewPane({ id, bind, partition }: {
 }
 
 /** 内置浏览器面板：桌面端用 webview（不受目标站点 X-Frame-Options 限制），浏览器模式用 iframe */
-export default function BrowserPanel({ request, width, onClose, onClosePanel }: {
+export default function BrowserPanel({ request, width, onClose, onClosePanel, onAddRef }: {
   request: BrowserRequest | null;
   width: number;
   onClose: () => void;
   /** 最后一个标签关闭时收起整个面板（与 AgentFilePanel.onClosePanel 一致） */
   onClosePanel?: () => void;
+  /** HAR 录制完成后一键添加到 Paw 对话输入框 */
+  onAddRef?: (a: Attachment) => void;
 }) {
   const isDesktop = !!desktop()?.isDesktop;
+  const canRecordHar = isDesktop && typeof desktop()?.harStart === 'function' && !!onAddRef;
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
   const [activeId, setActiveId] = useState('');
   const [address, setAddress] = useState('');
   // iframe 没有 webview.reload()；显式刷新时只重建当前 iframe，不往地址栏塞缓存参数
   const [reloadSeq, setReloadSeq] = useState<Record<string, number>>({});
+  const [harRec, setHarRec] = useState<{ tabId: string; wcId?: number; count: number; busy?: boolean } | null>(null);
+  const [harNotice, setHarNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const harNoticeTimer = useRef<number | null>(null);
+  const harRecRef = useRef(harRec);
+  harRecRef.current = harRec;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const webRefs = useRef(new Map<string, WebviewElement>());
@@ -162,7 +188,83 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel }: 
 
   useEffect(() => () => {
     for (const id of [...listeners.current.keys()]) releaseWebview(id);
+    if (harRecRef.current) void desktop()?.harCancel?.(harRecRef.current.wcId);
+    if (harNoticeTimer.current !== null) window.clearTimeout(harNoticeTimer.current);
   }, [releaseWebview]);
+
+  const flashHarNotice = useCallback((kind: 'ok' | 'err', text: string) => {
+    setHarNotice({ kind, text });
+    if (harNoticeTimer.current !== null) window.clearTimeout(harNoticeTimer.current);
+    harNoticeTimer.current = window.setTimeout(() => setHarNotice(null), 3200);
+  }, []);
+
+  // 录制期间每秒刷新一次已捕获的请求计数，方便用户在页面操作时即时确认是否抓到了接口
+  const recWcId = harRec?.wcId;
+  const isRecording = !!harRec;
+  useEffect(() => {
+    if (!isRecording) return;
+    let cancelled = false;
+    const poll = () => {
+      void desktop()?.harStatus?.(recWcId).then((s) => {
+        if (cancelled || !s) return;
+        if (!s.recording) { setHarRec(null); return; }
+        setHarRec((prev) => (prev ? { ...prev, count: s.count } : null));
+      }).catch(() => {});
+    };
+    const timer = window.setInterval(poll, 800);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [isRecording, recWcId]);
+
+  const startHarRecording = async () => {
+    const bridge = desktop();
+    if (!active?.url || !bridge?.harStart) return;
+    let wcId: number | undefined;
+    try { wcId = webRefs.current.get(active.id)?.getWebContentsId?.(); } catch { wcId = undefined; }
+    const res = await bridge.harStart(wcId);
+    if (res?.error) {
+      flashHarNotice('err', res.error);
+      return;
+    }
+    setHarNotice(null);
+    setHarRec({ tabId: active.id, wcId: res?.tabId ?? wcId, count: 0 });
+  };
+
+  const stopAndAddHar = async () => {
+    const bridge = desktop();
+    if (!harRec || harRec.busy || !bridge?.harStop) return;
+    const targetWcId = harRec.wcId;
+    setHarRec((prev) => (prev ? { ...prev, busy: true } : null));
+    try {
+      const res = await bridge.harStop(targetWcId);
+      setHarRec(null);
+      if (res?.error) {
+        flashHarNotice('err', res.error);
+        return;
+      }
+      if (res?.empty || !res?.name || res.content === undefined) {
+        flashHarNotice('err', '录制期间未捕获到网络请求（XHR/Fetch/Document）');
+        return;
+      }
+      onAddRef?.({
+        name: res.name,
+        content: res.content,
+        size: res.size ?? res.content.length,
+        mime: 'application/json',
+        kind: 'file',
+        ...(res.path ? { localPath: res.path } : {}),
+      });
+      flashHarNotice('ok', `已将 ${res.entryCount ?? 0} 条请求的 HAR 添加到 Paw 对话`);
+    } catch (e) {
+      setHarRec(null);
+      flashHarNotice('err', e instanceof Error ? e.message : '导出 HAR 失败');
+    }
+  };
+
+  const cancelHarRecording = () => {
+    if (!harRec) return;
+    void desktop()?.harCancel?.(harRec.wcId);
+    setHarRec(null);
+  };
 
   // 外部打开链接请求：普通链接按 URL 去重，SSO 页面按 connectionCode+target 去重
   // （换票 URL 每次都不同，不能按最终 URL 判断是不是同一个页面）
@@ -207,6 +309,10 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel }: 
   };
 
   const closeTab = (id: string) => {
+    if (harRecRef.current?.tabId === id) {
+      void desktop()?.harCancel?.(harRecRef.current.wcId);
+      setHarRec(null);
+    }
     releaseWebview(id);
     const { next, nextActiveId, shouldClosePanel } = browserTabAfterClose(tabsRef.current, id, activeId);
     setActiveId(nextActiveId);
@@ -279,9 +385,33 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel }: 
           }}><RotateCw size={13} /></button>
         <input className="bp-address" value={address} onChange={(e) => setAddress(e.target.value)}
           placeholder="输入网址，或点击回答里的链接" aria-label="地址栏" spellCheck={false} />
+        {canRecordHar && (
+          harRec ? (
+            <div className="bp-har-group">
+              <button type="button" className="bp-har-btn recording" disabled={harRec.busy}
+                title="停止录制并将 HAR 添加到 Paw 对话"
+                onClick={() => void stopAndAddHar()}>
+                <Square size={10} fill="currentColor" />
+                <span>{harRec.busy ? '导出中…' : `停止并添加 (${harRec.count})`}</span>
+              </button>
+              <button type="button" className="bp-nav" title="取消录制" aria-label="取消录制"
+                disabled={harRec.busy} onClick={cancelHarRecording}><X size={13} /></button>
+            </div>
+          ) : (
+            <button type="button" className="bp-har-btn" disabled={!active?.url}
+              title="录制当前页面网络请求（HAR），完成后一键添加到 Paw 对话"
+              onClick={() => void startHarRecording()}>
+              <Circle size={10} className="bp-har-dot" fill="currentColor" />
+              <span>录制 HAR</span>
+            </button>
+          )
+        )}
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
           disabled={!active?.url} onClick={openExternal}><ExternalLink size={13} /></button>
       </form>
+      {harNotice && (
+        <div className={'bp-har-notice ' + harNotice.kind} role="status">{harNotice.text}</div>
+      )}
       <div className="bp-body">
         {tabs.length === 0 && (
           <div className="bp-home">

@@ -359,7 +359,8 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
   }
 
   const tmpBridgeFile = path.join(dataDir, 'test-bridge.json');
-  const handle = bridgeMod.startBrowserBridge(mockApp, { bridgeFile: tmpBridgeFile });
+  const tmpHarDir = path.join(dataDir, 'har');
+  const handle = bridgeMod.startBrowserBridge(mockApp, { bridgeFile: tmpBridgeFile, harDir: tmpHarDir });
   const info = await handle.ready;
 
   const { wc: wc1, dbg: dbg1 } = makeMockWebContents(10, 'https://app.test/#/list', '列表页');
@@ -482,6 +483,93 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
     // 5. 多标签页 snapshot 自动附带 tabs 列表
     const snapOut = JSON.parse(await executeBrowserControl('browser_snapshot', { tab_id: 10 }, undefined, info));
     assert.equal(snapOut.tabs?.length, 2);
+
+    // 6. HAR 录制主路径：开始录制 → 捕获 SSO 302 跳转与带敏感头的业务 POST → 停止并落盘标准 HAR 1.2
+    const harStart = handle.startHar(10);
+    assert.equal(harStart.ok, true);
+    assert.equal(harStart.tabId, 10);
+
+    // 模拟 SSO 302 重定向链（同一 requestId 复用）
+    dbg1.emit('message', {}, 'Network.requestWillBeSent', {
+      requestId: 'sso-1',
+      type: 'Document',
+      timestamp: 200.0,
+      request: { method: 'GET', url: 'https://sso.test/login?ticket=abc', headers: { Cookie: 'sso=secret' } },
+    });
+    dbg1.emit('message', {}, 'Network.requestWillBeSent', {
+      requestId: 'sso-1',
+      type: 'Document',
+      timestamp: 200.1,
+      redirectResponse: {
+        status: 302,
+        statusText: 'Found',
+        protocol: 'h2',
+        mimeType: 'text/html',
+        headers: { Location: 'https://app.test/home', 'Set-Cookie': 'sid=xyz' },
+      },
+      request: { method: 'GET', url: 'https://app.test/home', headers: { Cookie: 'sid=xyz' } },
+    });
+    dbg1.emit('message', {}, 'Network.responseReceived', {
+      requestId: 'sso-1',
+      timestamp: 200.2,
+      response: { status: 200, statusText: 'OK', protocol: 'h2', mimeType: 'text/html', headers: { 'Content-Type': 'text/html' } },
+    });
+    dbg1.emit('message', {}, 'Network.loadingFinished', { requestId: 'sso-1', timestamp: 200.25, encodedDataLength: 1024 });
+
+    // 模拟业务 XHR POST
+    dbg1.emit('message', {}, 'Network.requestWillBeSent', {
+      requestId: 'api-1',
+      type: 'XHR',
+      timestamp: 201.0,
+      request: {
+        method: 'POST',
+        url: 'https://app.test/api/calc?year=2026',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer topsecret' },
+        postData: '{"tax":100}',
+      },
+    });
+    dbg1.emit('message', {}, 'Network.responseReceived', {
+      requestId: 'api-1',
+      timestamp: 201.08,
+      response: { status: 200, statusText: 'OK', mimeType: 'application/json', headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'tok=1' } },
+    });
+    dbg1.emit('message', {}, 'Network.loadingFinished', { requestId: 'api-1', timestamp: 201.1, encodedDataLength: 256 });
+
+    const harStatus = handle.getHarStatus(10);
+    assert.equal(harStatus.recording, true);
+    assert.equal(harStatus.count, 3); // 302 跳转前 + 跳转后 + 业务 POST
+
+    const harRes = await handle.stopHar(10);
+    assert.equal(harRes.ok, true);
+    assert.equal(harRes.entryCount, 3);
+    assert.ok(harRes.name.endsWith('.har'));
+    assert.ok(existsSync(harRes.path));
+
+    const harJson = JSON.parse(harRes.content);
+    assert.equal(harJson.log.version, '1.2');
+    assert.equal(harJson.log.entries.length, 3);
+    // 第 1 条为 302 重定向且 Cookie/Set-Cookie 已脱敏
+    assert.equal(harJson.log.entries[0].response.status, 302);
+    assert.equal(harJson.log.entries[0].response.redirectURL, 'https://app.test/home');
+    assert.equal(
+      harJson.log.entries[0].request.headers.find((h: { name: string }) => h.name === 'Cookie')?.value,
+      '[redacted]',
+    );
+    // 第 3 条为业务 POST：queryString、postData、Authorization 脱敏与响应体均齐全
+    const apiEntry = harJson.log.entries[2];
+    assert.equal(apiEntry.request.method, 'POST');
+    assert.deepEqual(apiEntry.request.queryString, [{ name: 'year', value: '2026' }]);
+    assert.equal(apiEntry.request.postData.text, '{"tax":100}');
+    assert.equal(
+      apiEntry.request.headers.find((h: { name: string }) => h.name === 'Authorization')?.value,
+      '[redacted]',
+    );
+    assert.ok(apiEntry.response.content.text.includes('"code":0'));
+
+    // cancelHar 可干净取消录制
+    assert.equal(handle.startHar(10).ok, true);
+    assert.equal(handle.cancelHar(10).ok, true);
+    assert.equal(handle.getHarStatus(10).recording, false);
   } finally {
     handle.stop();
   }

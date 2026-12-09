@@ -8,11 +8,17 @@ const os = require('node:os');
 const path = require('node:path');
 
 const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
+const HAR_DIR = path.join(os.homedir(), '.paw', 'har');
 const MAX_NET_RECORDS = 200;
 const MAX_CONSOLE_RECORDS = 200;
 const MAX_BODY_CHARS = 16_000;
 const MAX_EVAL_RESULT_CHARS = 32_000;
 const MAX_SHOT_FILES = 50;
+const MAX_HAR_FILES = 50;
+const MAX_HAR_ENTRIES = 500;
+const MAX_HAR_POST_CHARS = 64_000;
+const MAX_HAR_BODY_CHARS = 64_000;
+const MAX_HAR_CONTENT_CHARS = 200_000;
 const MAX_FULL_PAGE_HEIGHT = 12_000;
 
 const SENSITIVE_HEADER_RE = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
@@ -382,9 +388,133 @@ function parseKeyCombo(rawKey) {
   return { key, code, keyCode, text, mods, cdpModifiers };
 }
 
+function sanitizeHarHeaders(headers) {
+  if (!headers || typeof headers !== 'object') return [];
+  const out = [];
+  for (const [k, v] of Object.entries(headers)) {
+    const val = SENSITIVE_HEADER_RE.test(k) ? '[redacted]' : String(v ?? '').slice(0, 1000);
+    out.push({ name: k, value: val });
+  }
+  return out;
+}
+
+function findHeaderValue(headers, name) {
+  if (!headers || typeof headers !== 'object') return '';
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return String(v ?? '');
+  }
+  return '';
+}
+
+function parseQueryString(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const out = [];
+    for (const [name, value] of u.searchParams.entries()) {
+      out.push({ name, value });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function makeHarFilename(pageUrl, ts = Date.now()) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  let host = 'browser';
+  try {
+    const h = new URL(pageUrl).hostname.replace(/[^a-zA-Z0-9.-]+/g, '_');
+    if (h) host = h.slice(0, 48);
+  } catch { /* ignore */ }
+  return `${stamp}-${host}.har`;
+}
+
+function buildHarDocument(session) {
+  const startedIso = new Date(session.startedAt || Date.now()).toISOString();
+  const entries = (session.entries || []).map((r) => {
+    const reqBodySize = r.postData ? Buffer.byteLength(r.postData, 'utf-8') : 0;
+    const resTextSize = r.responseBody !== undefined ? Buffer.byteLength(r.responseBody, 'utf-8') : 0;
+    const contentSize = r.sizeBytes !== undefined ? r.sizeBytes : resTextSize;
+    return {
+      pageref: 'page_1',
+      startedDateTime: new Date(r.ts || session.startedAt || Date.now()).toISOString(),
+      time: r.durationMs ?? 0,
+      request: {
+        method: r.method || 'GET',
+        url: r.url || '',
+        httpVersion: r.httpVersion || 'HTTP/1.1',
+        cookies: [],
+        headers: r.requestHeaders || [],
+        queryString: parseQueryString(r.url || ''),
+        ...(r.postData !== undefined ? {
+          postData: {
+            mimeType: r.requestMimeType || 'application/octet-stream',
+            text: r.postData,
+          },
+        } : {}),
+        headersSize: -1,
+        bodySize: reqBodySize,
+      },
+      response: {
+        status: r.status ?? 0,
+        statusText: r.statusText || (r.failed ? (r.errorText || 'Failed') : ''),
+        httpVersion: r.httpVersion || 'HTTP/1.1',
+        cookies: [],
+        headers: r.responseHeaders || [],
+        content: {
+          size: contentSize,
+          mimeType: r.mimeType || 'application/octet-stream',
+          ...(r.responseBody !== undefined ? { text: r.responseBody } : {}),
+        },
+        redirectURL: r.redirectURL || '',
+        headersSize: -1,
+        bodySize: r.sizeBytes !== undefined ? r.sizeBytes : -1,
+        ...(r.failed ? { _error: r.errorText || 'failed' } : {}),
+      },
+      cache: {},
+      timings: { send: 0, wait: r.durationMs ?? 0, receive: 0 },
+      _resourceType: r.type || 'Other',
+    };
+  });
+  return {
+    log: {
+      version: '1.2',
+      creator: { name: 'Paw Browser', version: '1.0' },
+      pages: [{
+        startedDateTime: startedIso,
+        id: 'page_1',
+        title: session.pageTitle || session.pageUrl || 'Paw Browser',
+        pageTimings: { onContentLoad: -1, onLoad: -1 },
+      }],
+      entries,
+    },
+  };
+}
+
+function pruneHarFiles(dir) {
+  try {
+    const files = fs.readdirSync(dir)
+      .filter((f) => f.endsWith('.har'))
+      .map((f) => {
+        const full = path.join(dir, f);
+        let mtime = 0;
+        try { mtime = fs.statSync(full).mtimeMs; } catch { /* ignore */ }
+        return { full, mtime };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const old of files.slice(MAX_HAR_FILES)) {
+      try { fs.unlinkSync(old.full); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
 function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
   const bridgeFile = typeof options?.bridgeFile === 'string' ? options.bridgeFile : BRIDGE_FILE;
+  const harDir = typeof options?.harDir === 'string' ? options.harDir : HAR_DIR;
   const token = crypto.randomBytes(24).toString('hex');
   /** @type {Map<number, { wc: Electron.WebContents, network: any[], netMap: Map<string, any>, console: any[], attached: boolean, listenersBound: boolean }>} */
   const views = new Map();
@@ -417,6 +547,7 @@ function startBrowserBridge(app, options = {}) {
       network: [],
       netMap: new Map(),
       console: [],
+      harSession: null,
       attached: false,
       listenersBound: false,
     };
@@ -433,6 +564,49 @@ function startBrowserBridge(app, options = {}) {
       wc.debugger.on('message', (_event, method, params) => {
         if (method === 'Network.requestWillBeSent') {
           const type = params.type || 'Other';
+          const har = state.harSession;
+          if (har) {
+            // SSO / 302 重定向会复用同一个 requestId 并携带 redirectResponse：先封口上一跳，再开启新的一跳
+            const prevHar = har.map.get(params.requestId);
+            if (prevHar && params.redirectResponse) {
+              const rr = params.redirectResponse;
+              prevHar.status = rr.status;
+              prevHar.statusText = rr.statusText || '';
+              prevHar.httpVersion = rr.protocol || prevHar.httpVersion || 'HTTP/1.1';
+              prevHar.mimeType = rr.mimeType || prevHar.mimeType;
+              prevHar.responseHeaders = sanitizeHarHeaders(rr.headers);
+              prevHar.redirectURL = params.request?.url || findHeaderValue(rr.headers, 'location');
+              if (params.timestamp && prevHar.startMono) {
+                prevHar.durationMs = Math.max(0, Math.round((params.timestamp - prevHar.startMono) * 1000));
+              }
+            }
+            if (['XHR', 'Fetch', 'Document'].includes(type) && har.entries.length < MAX_HAR_ENTRIES) {
+              const harRec = {
+                requestId: params.requestId,
+                method: params.request?.method || 'GET',
+                url: params.request?.url || '',
+                type,
+                httpVersion: 'HTTP/1.1',
+                requestHeaders: sanitizeHarHeaders(params.request?.headers),
+                requestMimeType: findHeaderValue(params.request?.headers, 'content-type') || undefined,
+                postData: typeof params.request?.postData === 'string' ? params.request.postData.slice(0, MAX_HAR_POST_CHARS) : undefined,
+                ts: Date.now(),
+                startMono: params.timestamp || 0,
+                status: undefined,
+                statusText: '',
+                mimeType: undefined,
+                responseHeaders: [],
+                responseBody: undefined,
+                redirectURL: '',
+                durationMs: undefined,
+                sizeBytes: undefined,
+                failed: false,
+                errorText: undefined,
+              };
+              har.entries.push(harRec);
+              har.map.set(params.requestId, harRec);
+            }
+          }
           if (!['XHR', 'Fetch', 'Document'].includes(type)) return;
           const rec = {
             requestId: params.requestId,
@@ -467,6 +641,17 @@ function startBrowserBridge(app, options = {}) {
               rec.durationMs = Math.max(0, Math.round((params.timestamp - rec.startMono) * 1000));
             }
           }
+          const harRec = state.harSession?.map.get(params.requestId);
+          if (harRec) {
+            harRec.status = params.response?.status;
+            harRec.statusText = params.response?.statusText || '';
+            harRec.httpVersion = params.response?.protocol || harRec.httpVersion || 'HTTP/1.1';
+            harRec.mimeType = params.response?.mimeType;
+            harRec.responseHeaders = sanitizeHarHeaders(params.response?.headers);
+            if (params.timestamp && harRec.startMono) {
+              harRec.durationMs = Math.max(0, Math.round((params.timestamp - harRec.startMono) * 1000));
+            }
+          }
         } else if (method === 'Network.loadingFinished') {
           const rec = state.netMap.get(params.requestId);
           if (rec) {
@@ -477,6 +662,34 @@ function startBrowserBridge(app, options = {}) {
               rec.sizeBytes = Math.round(params.encodedDataLength);
             }
           }
+          const har = state.harSession;
+          const harRec = har?.map.get(params.requestId);
+          if (har && harRec) {
+            if (params.timestamp && harRec.startMono) {
+              harRec.durationMs = Math.max(0, Math.round((params.timestamp - harRec.startMono) * 1000));
+            }
+            if (typeof params.encodedDataLength === 'number' && params.encodedDataLength >= 0) {
+              harRec.sizeBytes = Math.round(params.encodedDataLength);
+            }
+            // 在 loadingFinished 立刻拉取响应体，防止后续页面跳转（如 SSO 跳业务页）把 CDP 内存缓冲区淘汰
+            if (harRec.mimeType && BINARY_MIME_RE.test(harRec.mimeType)) {
+              harRec.responseBody = `[binary response: ${harRec.mimeType}${harRec.sizeBytes !== undefined ? `, ${harRec.sizeBytes} bytes` : ''}]`;
+            } else if (state.attached && wc.debugger) {
+              const p = Promise.resolve()
+                .then(() => wc.debugger.sendCommand('Network.getResponseBody', { requestId: params.requestId }))
+                .then((resBody) => {
+                  const raw = resBody.base64Encoded
+                    ? Buffer.from(resBody.body || '', 'base64').toString('utf-8')
+                    : String(resBody.body || '');
+                  harRec.responseBody = raw.length > MAX_HAR_BODY_CHARS
+                    ? raw.slice(0, MAX_HAR_BODY_CHARS) + `\n…[已截断，共 ${raw.length} 字符]`
+                    : raw;
+                })
+                .catch(() => { /* 响应体为空或已被回收 */ })
+                .finally(() => { har.pendingBodies.delete(p); });
+              har.pendingBodies.add(p);
+            }
+          }
         } else if (method === 'Network.loadingFailed') {
           const rec = state.netMap.get(params.requestId);
           if (rec) {
@@ -484,6 +697,14 @@ function startBrowserBridge(app, options = {}) {
             rec.errorText = params.errorText || 'failed';
             if (params.timestamp && rec.startMono) {
               rec.durationMs = Math.max(0, Math.round((params.timestamp - rec.startMono) * 1000));
+            }
+          }
+          const harRec = state.harSession?.map.get(params.requestId);
+          if (harRec) {
+            harRec.failed = true;
+            harRec.errorText = params.errorText || 'failed';
+            if (params.timestamp && harRec.startMono) {
+              harRec.durationMs = Math.max(0, Math.round((params.timestamp - harRec.startMono) * 1000));
             }
           }
         } else if (method === 'Runtime.consoleAPICalled') {
@@ -1136,6 +1357,65 @@ function startBrowserBridge(app, options = {}) {
     listenReady?.(info);
   });
 
+  function startHar(tabId) {
+    const view = resolveView(tabId);
+    if (!view) return { error: '当前没有可录制的浏览器页面' };
+    if (!ensureDebuggerAttached(view)) return { error: '浏览器调试器挂载失败，请刷新页面后重试' };
+    view.harSession = {
+      startedAt: Date.now(),
+      pageUrl: view.wc.getURL() || '',
+      pageTitle: view.wc.getTitle() || '',
+      entries: [],
+      map: new Map(),
+      pendingBodies: new Set(),
+    };
+    return { ok: true, tabId: view.wc.id };
+  }
+
+  function getHarStatus(tabId) {
+    const view = resolveView(tabId);
+    if (!view || !view.harSession) return { recording: false, count: 0, tabId: view?.wc.id ?? null };
+    return { recording: true, count: view.harSession.entries.length, tabId: view.wc.id };
+  }
+
+  function cancelHar(tabId) {
+    const view = resolveView(tabId);
+    if (view) view.harSession = null;
+    return { ok: true };
+  }
+
+  async function stopHar(tabId) {
+    const view = resolveView(tabId);
+    if (!view || !view.harSession) return { error: '当前未在录制 HAR' };
+    const session = view.harSession;
+    view.harSession = null;
+    if (session.pendingBodies.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...session.pendingBodies]),
+        new Promise((r) => setTimeout(r, 600)),
+      ]);
+    }
+    if (!session.entries.length) {
+      return { ok: true, empty: true, entryCount: 0 };
+    }
+    const harDoc = buildHarDocument(session);
+    const jsonStr = JSON.stringify(harDoc, null, 2);
+    const fileName = makeHarFilename(session.pageUrl || session.entries[0]?.url || '', session.startedAt);
+    fs.mkdirSync(harDir, { recursive: true });
+    const filePath = path.join(harDir, fileName);
+    fs.writeFileSync(filePath, jsonStr, 'utf-8');
+    pruneHarFiles(harDir);
+    return {
+      ok: true,
+      path: filePath,
+      name: fileName,
+      content: jsonStr.slice(0, MAX_HAR_CONTENT_CHARS),
+      truncated: jsonStr.length > MAX_HAR_CONTENT_CHARS,
+      size: Buffer.byteLength(jsonStr, 'utf-8'),
+      entryCount: session.entries.length,
+    };
+  }
+
   function stop() {
     try { server.close(); } catch { /* ignore */ }
     try {
@@ -1146,7 +1426,7 @@ function startBrowserBridge(app, options = {}) {
     } catch { /* ignore */ }
   }
 
-  return { stop, ready: readyPromise };
+  return { stop, ready: readyPromise, startHar, getHarStatus, stopHar, cancelHar };
 }
 
 module.exports = {
@@ -1156,4 +1436,7 @@ module.exports = {
   parseKeyCombo,
   compilePattern,
   matchesStatusFilter,
+  buildHarDocument,
+  sanitizeHarHeaders,
+  makeHarFilename,
 };
