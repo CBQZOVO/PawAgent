@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDrag
 import { createPortal } from 'react-dom';
 import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
-  Download, Eye, FileText, Folder, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
+  Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
   Search, Shield, Sparkles, Trash2, X,
 } from 'lucide-react';
@@ -16,6 +16,7 @@ import type { ToolsTab } from './ToolsPage';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
 import { groupTasksByWorkspace, summarizeTaskCounts, type SessionTaskStatus } from '../lib/task-board';
 import { buildInboxItems, type InboxItemKind } from '../lib/inbox';
+import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 
 /** 侧栏宽度：Agent 默认 260px；IDE 模式固定 360px 起步，可拖到 440px */
 const SIDE_DEFAULT_WIDTH = 260;
@@ -854,6 +855,7 @@ function Sidebar({
                               <MoreHorizontal size={15} strokeWidth={2.2} />
                             </button>
                             {renderMenu(wsMenuKey, <>
+                              {canReveal() && menuItem(revealItemLabel(), <FolderOpen size={15} />, () => revealPath(group.workspaceRoot!))}
                               {menuItem('移除工作区', <Trash2 size={15} />, () => onRemoveWorkspace(group.workspaceRoot!), true)}
                             </>)}
                           </div>
