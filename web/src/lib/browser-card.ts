@@ -70,3 +70,9 @@ export function parseBrowserVisualResult(output?: string): ParsedBrowserVisual {
     return { previewUrl: '' };
   }
 }
+
+/** 判断浏览器工具结果是否包含可展示的截图：用于避免截图卡片在回答结束后被折进「已处理 N 步」 */
+export function hasBrowserScreenshotOutput(toolName: string, output?: string): boolean {
+  if (toolName !== 'browser_screenshot' && toolName !== 'browser_snapshot') return false;
+  return Boolean(parseBrowserVisualResult(output).previewUrl);
+}

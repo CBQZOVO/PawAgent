@@ -10,7 +10,7 @@ import {
   parseUserSteer,
 } from '../src/lib/extra-cards.js';
 import { buildLocalImageUrl, parseReadImageResult, stripAttachmentHash } from '../src/lib/read-image.js';
-import { parseBrowserVisualResult } from '../src/lib/browser-card.js';
+import { hasBrowserScreenshotOutput, parseBrowserVisualResult } from '../src/lib/browser-card.js';
 
 let pass = 0;
 let total = 0;
@@ -197,6 +197,25 @@ test('主路径：parseBrowserVisualResult 解析 browser_screenshot 与 browser
   assert.equal(fullJpeg.format, 'JPEG');
   assert.equal(fullJpeg.fullPage, true);
   assert.equal(fullJpeg.dimensions, '1280×3600');
+});
+
+test('回归：browser_screenshot 与带截图的 browser_snapshot 被识别为视觉成果块，纯 DOM browser_snapshot 不误判为截图', () => {
+  assert.equal(
+    hasBrowserScreenshotOutput('browser_screenshot', JSON.stringify({ screenshotPath: '/tmp/paw-browser-shots/shot-1.png' })),
+    true,
+  );
+  assert.equal(
+    hasBrowserScreenshotOutput('browser_snapshot', JSON.stringify({ elements: [], screenshotPath: '/tmp/paw-browser-shots/shot-2.png' })),
+    true,
+  );
+  assert.equal(
+    hasBrowserScreenshotOutput('browser_snapshot', JSON.stringify({ elements: [{ ref: 1, tag: 'button' }] })),
+    false,
+  );
+  assert.equal(
+    hasBrowserScreenshotOutput('browser_act', JSON.stringify({ screenshotPath: '/tmp/paw-browser-shots/shot-3.png' })),
+    false,
+  );
 });
 
 test('回归：中途提醒剥离 @"image.png" 占位符与全角括号系统送达提示', () => {

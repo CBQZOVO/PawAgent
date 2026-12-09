@@ -6,6 +6,7 @@ import { extractSources } from '../lib/search-results';
 import { extractSkillRefs } from '../lib/skill-refs';
 import { interleavePermissionAsks } from '../lib/session-sync';
 import { attachmentKey, chipLabel, isPastedTextAttachment } from '../lib/attachments';
+import { hasBrowserScreenshotOutput } from '../lib/browser-card';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
 import MessageEditor from './composer/MessageEditor';
@@ -270,12 +271,13 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
     if (b.type === 'text' && b.text.trim()) { lastTextIdx = i; break; }
   }
   const headRaw = lastTextIdx > 0 ? blocks.slice(0, lastTextIdx) : [];
-  // 视觉成果块（widget / 成功的 render_mermaid / generate_image）：即使在最后一段正文前发出，
-  // 回复结束后也必须留在折叠区外完整可见，不藏进「已处理 N 步」。
+  // 视觉成果块（widget / 成功的 render_mermaid / generate_image / 带截图的 browser_screenshot）：
+  // 即使在最后一段正文前发出，回复结束后也必须留在折叠区外完整可见，不藏进「已处理 N 步」。
   const isDeliverableBlock = (b: ContentBlock): boolean =>
     b.type === 'widget'
     || (b.type === 'tool-call' && b.name === 'render_mermaid' && b.ok !== false && !!b.output)
-    || (b.type === 'tool-call' && b.name === 'generate_image' && b.ok !== false && !!b.output);
+    || (b.type === 'tool-call' && b.name === 'generate_image' && b.ok !== false && !!b.output)
+    || (b.type === 'tool-call' && b.ok !== false && hasBrowserScreenshotOutput(b.name, b.output));
   const head = headRaw.filter((b) => !isDeliverableBlock(b) && b.type !== 'reasoning');
   // 有交错思考块的新消息不折过程：折叠会把中间的正文藏起来，用户就看不到「正文→思考→正文」的顺序。
   const turnFold = m.role === 'assistant' && !streaming && head.length > 0

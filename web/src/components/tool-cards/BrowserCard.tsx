@@ -18,13 +18,13 @@ export const cardMeta: ToolCardMeta = {
  */
 export default function BrowserCard({ tool, busy, stopped, onPreviewFile }: CardProps) {
   const isScreenshot = tool.name === 'browser_screenshot';
-  const [open, setOpen] = useState(isScreenshot);
+  const parsed = useMemo(() => parseBrowserVisualResult(tool.output), [tool.output]);
+  const [open, setOpen] = useState(() => isScreenshot || Boolean(parsed.previewUrl));
   const [imgBroken, setImgBroken] = useState(false);
   const done = tool.ok !== undefined;
   const running = !done && !stopped && busy !== false;
   const interrupted = !done && !running;
 
-  const parsed = useMemo(() => parseBrowserVisualResult(tool.output), [tool.output]);
   const showImage = Boolean(parsed.previewUrl && !imgBroken && tool.ok !== false);
   const canOpenPreview = Boolean(parsed.screenshotPath && onPreviewFile);
 

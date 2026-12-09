@@ -16,7 +16,7 @@ const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
 export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   {
     name: 'browser_snapshot',
-    description: 'Inspect the DOM structure and interactive elements of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session, supports same-origin iframes and open Shadow DOM). Returns page URL, title, viewport/scroll metrics, visible text excerpt, numbered interactive elements (ref=1,2,...) with state/options for browser_act, and open tabs summary when multiple tabs exist. Note: returns DOM JSON by default, NOT an image—use browser_screenshot when you need to visually inspect page rendering/layout (or set screenshot=true here).',
+    description: 'Inspect the DOM structure and interactive elements of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session, supports same-origin iframes and open Shadow DOM). Returns page URL, title, viewport/scroll metrics, visible text excerpt, numbered interactive elements (ref=1,2,...) with state/options for browser_act, and open tabs summary when multiple tabs exist. CRITICAL: returns DOM JSON ONLY and displays NO screenshot image to the user unless screenshot=true. NEVER claim "see the screenshot" after calling browser_snapshot alone—call browser_screenshot whenever you want to inspect or show a visual screenshot.',
     parameters: {
       type: 'object',
       properties: {
