@@ -115,11 +115,26 @@ export function toolStepSummary(
     }
     case 'web_fetch': return one(a.url) ? `读取网页 ${one(a.url)}` : '读取网页';
     case 'open_browser': return one(a.url) ? `打开网页 ${one(a.url)}` : '打开内置浏览器';
-    case 'browser_snapshot': return '查看内置浏览器页面元素';
-    case 'browser_screenshot': return '截取内置浏览器页面';
+    case 'browser_snapshot': return one(a.selector) ? `查看页面元素 ${one(a.selector)}` : '查看内置浏览器页面元素';
+    case 'browser_screenshot': {
+      if (a.full_page === true) return '截取内置浏览器整页';
+      if (one(a.selector)) return `截取页面元素 ${one(a.selector)}`;
+      if (a.ref !== undefined) return `截取页面元素 ref=${a.ref}`;
+      return '截取内置浏览器页面';
+    }
     case 'browser_act': return one(a.action) ? `操作浏览器：${one(a.action)}` : '操作内置浏览器';
-    case 'browser_network': return one(a.url_pattern) ? `抓包筛选 ${one(a.url_pattern)}` : '查看浏览器网络请求';
-    case 'browser_console': return '查看浏览器控制台日志';
+    case 'browser_network': {
+      if (a.clear === true) return '清空浏览器抓包记录';
+      const parts = [one(a.method), one(a.status), one(a.url_pattern)].filter(Boolean);
+      return parts.length ? `抓包筛选 ${parts.join(' ')}` : '查看浏览器网络请求';
+    }
+    case 'browser_console': {
+      if (a.clear === true) return '清空浏览器控制台日志';
+      const lvl = one(a.level);
+      const pat = one(a.pattern);
+      if (pat) return `搜索控制台 ${pat}`;
+      return lvl && lvl !== 'all' ? `查看控制台 ${lvl} 日志` : '查看浏览器控制台日志';
+    }
     case 'run_command': return one(a.cmd) || '执行命令';
     case 'run_python': {
       const firstLine = typeof a.code === 'string'

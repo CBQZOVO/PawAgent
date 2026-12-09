@@ -384,7 +384,14 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
   if (name === 'browser_act') {
     const action = String(args.action || '');
     const target = args.ref !== undefined ? `ref=${args.ref}` : (args.selector || args.url || '');
-    const extra = args.text ? ` 输入：${String(args.text).slice(0, 80)}` : (args.script ? `\nJS：${String(args.script).slice(0, 200)}` : '');
+    const extraParts: string[] = [];
+    if (args.text) {
+      const label = action === 'select' ? '选项' : (action === 'wait' ? '等待文本' : '输入');
+      extraParts.push(`${label}：${String(args.text).slice(0, 80)}`);
+    }
+    if (args.key && action === 'press') extraParts.push(`按键：${String(args.key)}`);
+    if (args.script) extraParts.push(`\nJS：${String(args.script).slice(0, 200)}`);
+    const extra = extraParts.length ? ` ${extraParts.join(' ')}` : '';
     return {
       title: `操作内置浏览器（${action}）`,
       detail: `${target ? `目标：${target}` : '当前页面'}${extra}`,

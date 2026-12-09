@@ -179,10 +179,24 @@ test('主路径：parseBrowserVisualResult 解析 browser_screenshot 与 browser
     tabId: 2,
     url: 'http://localhost:5200/#/main',
     title: '企业数字化云平台',
+    totalElements: 120,
     elements: [{ ref: 1, tag: 'input' }, { ref: 2, tag: 'a' }],
   }));
   assert.equal(snap.elementCount, 2);
+  assert.equal(snap.totalElements, 120);
   assert.equal(snap.previewUrl, '');
+
+  const fullJpeg = parseBrowserVisualResult(JSON.stringify({
+    screenshotPath: '/tmp/paw-browser-shots/shot-1701.jpg',
+    format: 'jpeg',
+    fullPage: true,
+    width: 1280,
+    height: 3600,
+    sizeBytes: 204800,
+  }));
+  assert.equal(fullJpeg.format, 'JPEG');
+  assert.equal(fullJpeg.fullPage, true);
+  assert.equal(fullJpeg.dimensions, '1280×3600');
 });
 
 test('回归：中途提醒剥离 @"image.png" 占位符与全角括号系统送达提示', () => {

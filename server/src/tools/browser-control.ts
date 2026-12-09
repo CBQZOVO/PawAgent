@@ -9,28 +9,37 @@ import type { GatewayConfig } from '../gateway/client.js';
 import { modelCanSeeImages } from '../vision.js';
 
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const BRIDGE_TIMEOUT_MS = 30_000;
 
 const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
 
 export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   {
     name: 'browser_snapshot',
-    description: 'Inspect the DOM structure and interactive elements of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Returns page URL, title, visible text excerpt, and numbered interactive elements (ref=1,2,...) for browser_act. Note: this returns DOM JSON by default, NOT an image—use browser_screenshot when you need to visually inspect page rendering/layout (or set screenshot=true here to also capture a PNG).',
+    description: 'Inspect the DOM structure and interactive elements of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session, supports same-origin iframes and open Shadow DOM). Returns page URL, title, viewport/scroll metrics, visible text excerpt, numbered interactive elements (ref=1,2,...) with state/options for browser_act, and open tabs summary when multiple tabs exist. Note: returns DOM JSON by default, NOT an image—use browser_screenshot when you need to visually inspect page rendering/layout (or set screenshot=true here).',
     parameters: {
       type: 'object',
       properties: {
+        selector: { type: 'string', description: 'Optional CSS selector to scope snapshot to a specific container (e.g. modal, form, table)' },
+        max_elements: { type: 'number', description: 'Max interactive elements to return (default 80, max 200)' },
+        max_text_chars: { type: 'number', description: 'Max visible text characters to return (default 4000, max 12000)' },
         tab_id: { type: 'number', description: 'Optional tab webContents ID (defaults to active tab)' },
-        screenshot: { type: 'boolean', description: 'Also capture a PNG screenshot (default false)' },
+        screenshot: { type: 'boolean', description: 'Also capture a screenshot (default false)' },
         summary: { type: 'string', description: '用简体中文简述查看页面什么元素或内容，20字以内' },
       },
     },
   },
   {
     name: 'browser_screenshot',
-    description: 'Capture a PNG screenshot of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Use this whenever you need to visually verify page rendering, layout, charts, tables, or UI state. Vision models receive the screenshot image directly alongside page URL, title, and screenshotPath (no need to call read_image).',
+    description: 'Capture a screenshot (viewport, full page, or specific element) of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Use this whenever you need to visually verify page rendering, layout, charts, tables, or UI state. Vision models receive the screenshot image directly alongside page URL, title, and screenshotPath (no need to call read_image).',
     parameters: {
       type: 'object',
       properties: {
+        full_page: { type: 'boolean', description: 'Capture full scrollable page beyond viewport via CDP (default false, max height 12000px)' },
+        ref: { type: 'number', description: 'Optional element ref from browser_snapshot to capture only that element' },
+        selector: { type: 'string', description: 'Optional CSS selector to capture only that element' },
+        format: { type: 'string', enum: ['png', 'jpeg'], description: 'Image format (default png; jpeg is much smaller for full_page screenshots)' },
+        quality: { type: 'number', description: 'JPEG quality 10-100 (default 82, only applies when format=jpeg)' },
         tab_id: { type: 'number', description: 'Optional tab webContents ID (defaults to active tab)' },
         summary: { type: 'string', description: '用简体中文简述截图查看什么内容，20字以内' },
       },
@@ -38,19 +47,26 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'browser_act',
-    description: 'Interact with the currently open page in Paw\'s built-in desktop browser: click, type, press key, scroll, navigate, wait, or run JavaScript (eval). Use ref from browser_snapshot or a CSS selector.',
+    description: 'Interact with the currently open page in Paw\'s built-in desktop browser (supports same-origin iframes and Shadow DOM): click, double_click, hover, type, select (<select> option), press (key or combo like Control+a / Escape / Tab), scroll (window or specific container), navigate, back, forward, reload, wait (fixed ms or smart wait for selector/text), or eval (async JS). Use ref from browser_snapshot or a CSS selector.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['click', 'type', 'press', 'scroll', 'navigate', 'wait', 'eval'], description: 'Action to perform' },
-        ref: { type: 'number', description: 'Element ref number from browser_snapshot (for click/type/press)' },
-        selector: { type: 'string', description: 'CSS selector fallback if ref is not used' },
-        text: { type: 'string', description: 'Text to type (for action=type)' },
-        key: { type: 'string', description: 'Keyboard key (for action=press, default Enter)' },
+        action: {
+          type: 'string',
+          enum: ['click', 'double_click', 'hover', 'type', 'select', 'press', 'scroll', 'navigate', 'back', 'forward', 'reload', 'wait', 'eval'],
+          description: 'Action to perform',
+        },
+        ref: { type: 'number', description: 'Element ref number from browser_snapshot (for click/double_click/hover/type/select/press/scroll)' },
+        selector: { type: 'string', description: 'CSS selector fallback (for element actions, container scroll, or wait condition)' },
+        text: { type: 'string', description: 'Text to type (action=type), option value/label (action=select), or target text to wait for (action=wait)' },
+        clear: { type: 'boolean', description: 'Clear existing value before typing (for action=type, default true; set false to append)' },
+        press_enter: { type: 'boolean', description: 'Press Enter / submit form right after typing (for action=type, default false)' },
+        key: { type: 'string', description: 'Keyboard key or combo (for action=press, e.g. Enter, Escape, Tab, ArrowDown, Control+a, Meta+a; default Enter)' },
         delta_y: { type: 'number', description: 'Vertical scroll pixels (for action=scroll, default 400)' },
+        delta_x: { type: 'number', description: 'Horizontal scroll pixels (for action=scroll, default 0)' },
         url: { type: 'string', description: 'Target http(s) URL (for action=navigate)' },
-        ms: { type: 'number', description: 'Milliseconds to wait (for action=wait, max 10000)' },
-        script: { type: 'string', description: 'JavaScript body to evaluate in page context (for action=eval, use return ...)' },
+        ms: { type: 'number', description: 'Milliseconds to wait or condition wait timeout (for action=wait, default 1000 for sleep / 5000 for selector/text, max 15000)' },
+        script: { type: 'string', description: 'Async JavaScript body to evaluate in page context (for action=eval, supports await and return ...)' },
         tab_id: { type: 'number', description: 'Optional tab ID (defaults to active tab)' },
         summary: { type: 'string', description: '用简体中文简述页面操作目的，20字以内' },
       },
@@ -59,13 +75,16 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'browser_network',
-    description: 'Inspect XHR/Fetch/Document network requests captured via CDP from Paw\'s built-in desktop browser (including status, timing, request postData, and response body). Ideal for debugging authenticated frontend API calls like Card/getCardData without curl auth issues.',
+    description: 'Inspect XHR/Fetch/Document network requests captured via CDP from Paw\'s built-in desktop browser (including status, timing, size, sanitized headers, request postData, and response body). Supports filtering by URL regex/substring, HTTP method, status class (error/4xx/5xx/2xx/500), and clearing the buffer before reproducing a bug.',
     parameters: {
       type: 'object',
       properties: {
-        url_pattern: { type: 'string', description: 'Optional regex to filter request URLs (case-insensitive)' },
+        url_pattern: { type: 'string', description: 'Optional regex or substring to filter request URLs (case-insensitive)' },
+        method: { type: 'string', description: 'Optional HTTP method filter (e.g. GET, POST, PUT, DELETE)' },
+        status: { type: 'string', description: 'Optional status filter: error (failed or >=400), 2xx, 3xx, 4xx, 5xx, or exact code like 500' },
         request_id: { type: 'string', description: 'Fetch full response body for a specific requestId' },
         include_body: { type: 'boolean', description: 'Include response bodies for up to 5 matched requests (default false, auto true if request_id is set)' },
+        clear: { type: 'boolean', description: 'Clear captured network records before a new test step (default false)' },
         limit: { type: 'number', description: 'Max recent requests to return (default 20, max 50)' },
         tab_id: { type: 'number', description: 'Optional tab ID (defaults to active tab)' },
         summary: { type: 'string', description: '用简体中文简述排查哪个接口，20字以内' },
@@ -74,11 +93,13 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'browser_console',
-    description: 'Read recent console logs, warnings, and uncaught JavaScript exceptions from Paw\'s built-in desktop browser.',
+    description: 'Read recent console logs, warnings, and uncaught JavaScript exceptions (with object previews, source locations, and stack frames) from Paw\'s built-in desktop browser. Also returns per-level counts.',
     parameters: {
       type: 'object',
       properties: {
-        level: { type: 'string', enum: ['all', 'error', 'warning', 'log', 'info'], description: 'Filter by log level (default all)' },
+        level: { type: 'string', enum: ['all', 'error', 'warning', 'log', 'info', 'debug'], description: 'Filter by log level (default all)' },
+        pattern: { type: 'string', description: 'Optional regex or substring to filter log text (case-insensitive)' },
+        clear: { type: 'boolean', description: 'Clear captured console logs before reproducing an issue (default false)' },
         limit: { type: 'number', description: 'Max recent console entries (default 40, max 100)' },
         tab_id: { type: 'number', description: 'Optional tab ID (defaults to active tab)' },
         summary: { type: 'string', description: '用简体中文简述查看控制台日志的目的，20字以内' },
@@ -109,6 +130,8 @@ export async function callBrowserBridge(
   bridgeOverride?: BridgeInfo,
 ): Promise<Record<string, unknown>> {
   const bridge = bridgeOverride ?? await readBridgeInfo();
+  const timeoutSignal = AbortSignal.timeout(BRIDGE_TIMEOUT_MS);
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const res = await fetch(`${bridge.url}${endpoint}`, {
     method: 'POST',
     headers: {
@@ -116,9 +139,13 @@ export async function callBrowserBridge(
       Authorization: `Bearer ${bridge.token}`,
     },
     body: JSON.stringify(payload),
-    signal,
+    signal: combinedSignal,
   }).catch((e: unknown) => {
-    throw new Error(`无法连接 Paw 内置浏览器控制桥：${(e as Error).message}`);
+    const err = e as Error;
+    if (timeoutSignal.aborted && !signal?.aborted) {
+      throw new Error(`内置浏览器控制桥请求超时（>${BRIDGE_TIMEOUT_MS / 1000}s），页面可能已无响应`);
+    }
+    throw new Error(`无法连接 Paw 内置浏览器控制桥：${err.message}`);
   });
 
   const data = await res.json().catch(() => ({})) as Record<string, unknown>;
@@ -186,7 +213,11 @@ export async function maybeAttachBrowserScreenshot(
     const st = await stat(screenshotPath);
     if (!st.isFile() || st.size === 0 || st.size > MAX_SCREENSHOT_BYTES) return output;
     const buf = await readFile(screenshotPath);
-    const dataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+    const ext = path.extname(screenshotPath).toLowerCase();
+    const mime = ext === '.jpg' || ext === '.jpeg'
+      ? 'image/jpeg'
+      : (ext === '.webp' ? 'image/webp' : 'image/png');
+    const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
     const label = `${toolName}: ${path.basename(screenshotPath)}`;
     return {
       tool_call_id: toolCallId,

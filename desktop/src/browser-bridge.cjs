@@ -1,6 +1,6 @@
 // Electron 内置浏览器（<webview>）CDP 控制桥：
 // 自动挂载到 BrowserPanel 创建的每个 <webview>，通过本机回环 HTTP + Bearer Token
-// 向 Paw Server 暴露 snapshot / act / network / console 能力，直接复用用户已登录态（含 SSO partition）。
+// 向 Paw Server 暴露 snapshot / screenshot / act / network / console 能力，直接复用用户已登录态（含 SSO partition）。
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -8,71 +8,407 @@ const os = require('node:os');
 const path = require('node:path');
 
 const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
-const MAX_NET_RECORDS = 150;
-const MAX_CONSOLE_RECORDS = 150;
+const MAX_NET_RECORDS = 200;
+const MAX_CONSOLE_RECORDS = 200;
 const MAX_BODY_CHARS = 16_000;
+const MAX_EVAL_RESULT_CHARS = 32_000;
+const MAX_SHOT_FILES = 50;
+const MAX_FULL_PAGE_HEIGHT = 12_000;
 
-/** 生成在 <webview> 页面上下文执行的 DOM 快照脚本 */
-const SNAPSHOT_SCRIPT = `(() => {
-  const MAX_EL = 80;
-  const isVisible = (el) => {
+const SENSITIVE_HEADER_RE = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
+const KEEP_REQ_HEADER_RE = /^(content-type|accept|x-requested-with|x-trace-id|x-request-id|origin|referer|authorization|cookie|x-auth-token)$/i;
+const KEEP_RES_HEADER_RE = /^(content-type|content-length|location|cache-control|x-trace-id|x-request-id|x-ratelimit-remaining|set-cookie)$/i;
+const BINARY_MIME_RE = /^(image|audio|video|font)\/|^application\/(octet-stream|pdf|zip|gzip|x-tar|vnd\.ms-excel|vnd\.openxmlformats|wasm|protobuf)/i;
+
+/**
+ * 在页面上下文内递归遍历主文档、open Shadow DOM 与同源 iframe 的公共脚本片段。
+ * 为什么必须跨 iframe / shadowRoot：企业门户（IDP/Farris/ERP）常把业务页面嵌在同源 iframe 或 Web Component 中，
+ * 只扫顶层 document 会导致 snapshot 找不到任何按钮、act 按 ref/selector 失败。
+ */
+const DOM_TRAVERSAL_HELPER = `
+  const collectRoots = (rootDoc) => {
+    const roots = [{ root: rootDoc, doc: rootDoc, frame: '' }];
+    const seen = new Set([rootDoc]);
+    const walkShadow = (container, doc, frame) => {
+      let all;
+      try { all = container.querySelectorAll('*'); } catch { return; }
+      for (const el of all) {
+        if (el.shadowRoot && !seen.has(el.shadowRoot)) {
+          seen.add(el.shadowRoot);
+          roots.push({ root: el.shadowRoot, doc, frame });
+          walkShadow(el.shadowRoot, doc, frame);
+        }
+      }
+    };
+    const walkDoc = (doc, framePrefix) => {
+      walkShadow(doc, doc, framePrefix);
+      let frames;
+      try { frames = doc.querySelectorAll('iframe, frame'); } catch { return; }
+      let idx = 0;
+      for (const fr of frames) {
+        idx++;
+        let childDoc = null;
+        try { childDoc = fr.contentDocument; } catch { childDoc = null; }
+        if (!childDoc || seen.has(childDoc)) continue;
+        seen.add(childDoc);
+        const label = (fr.getAttribute('title') || fr.getAttribute('name') || fr.id || ('iframe#' + idx)).slice(0, 40);
+        const nextFrame = framePrefix ? (framePrefix + ' > ' + label) : label;
+        roots.push({ root: childDoc, doc: childDoc, frame: nextFrame, iframeEl: fr });
+        walkDoc(childDoc, nextFrame);
+      }
+    };
+    walkDoc(rootDoc, '');
+    return roots;
+  };
+  const findTarget = (ref, selector) => {
+    const roots = collectRoots(document);
+    if (ref !== null) {
+      const sel = '[data-paw-ref="' + ref + '"]';
+      for (const r of roots) {
+        try {
+          const hit = r.root.querySelector(sel);
+          if (hit) return { el: hit, doc: r.doc, frame: r.frame, iframeEl: r.iframeEl };
+        } catch {}
+      }
+      return null;
+    }
+    if (selector) {
+      for (const r of roots) {
+        try {
+          const hit = r.root.querySelector(selector);
+          if (hit) return { el: hit, doc: r.doc, frame: r.frame, iframeEl: r.iframeEl };
+        } catch {}
+      }
+      return null;
+    }
+    const active = document.activeElement;
+    return active ? { el: active, doc: document, frame: '' } : null;
+  };
+  const isElVisible = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return false;
-    const cs = window.getComputedStyle(el);
+    const win = el.ownerDocument?.defaultView || window;
+    const cs = win.getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
   };
-  const selector = 'a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="link"], [onclick], .lee-btn, .f-rt-btn, .btn';
-  // 先清掉上一次快照留下的 ref，否则页面重渲染后 browser_act(ref=N) 会点到已失效的旧元素
-  for (const stale of document.querySelectorAll('[data-paw-ref]')) stale.removeAttribute('data-paw-ref');
-  const nodes = Array.from(document.querySelectorAll(selector));
-  const elements = [];
-  let ref = 1;
-  for (const el of nodes) {
-    if (elements.length >= MAX_EL) break;
-    if (!isVisible(el)) continue;
-    const tag = el.tagName.toLowerCase();
-    const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
-    if (!text && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
-    el.setAttribute('data-paw-ref', String(ref));
-    const item = { ref, tag };
-    const type = el.getAttribute('type');
-    if (type) item.type = type;
-    const name = el.getAttribute('name') || el.id;
-    if (name) item.name = name;
-    if (text) item.text = text;
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      const val = String(el.value || '').slice(0, 80);
-      if (val && type !== 'password') item.value = val;
+`;
+
+/** 生成在 <webview> 页面上下文执行的 DOM 快照脚本 */
+function buildSnapshotScript({ selector, maxElements, maxTextChars }) {
+  return `(() => {
+    ${DOM_TRAVERSAL_HELPER}
+    const MAX_EL = ${JSON.stringify(maxElements)};
+    const MAX_TEXT = ${JSON.stringify(maxTextChars)};
+    const scopeSelector = ${JSON.stringify(selector || null)};
+    const interactiveSelector = [
+      'a[href]', 'button', 'input', 'select', 'textarea', 'summary',
+      '[contenteditable="true"]', '[contenteditable=""]',
+      '[role="button"]', '[role="tab"]', '[role="menuitem"]', '[role="link"]',
+      '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="combobox"]',
+      '[role="option"]', '[role="textbox"]',
+      '[onclick]', '[tabindex]:not([tabindex="-1"])',
+      '.lee-btn', '.f-rt-btn', '.btn'
+    ].join(', ');
+
+    const allRoots = collectRoots(document);
+    // 先清掉上一次快照留下的 ref（含 shadowRoot 和同源 iframe），避免页面重渲染后误点旧元素
+    for (const r of allRoots) {
+      try {
+        for (const stale of r.root.querySelectorAll('[data-paw-ref]')) stale.removeAttribute('data-paw-ref');
+      } catch {}
     }
-    if (el.disabled) item.disabled = true;
-    elements.push(item);
-    ref++;
+
+    let searchRoots = allRoots;
+    if (scopeSelector) {
+      const scoped = [];
+      for (const r of allRoots) {
+        try {
+          const hit = r.root.querySelector(scopeSelector);
+          if (hit) scoped.push({ root: hit, doc: r.doc, frame: r.frame, iframeEl: r.iframeEl });
+        } catch {}
+      }
+      if (scoped.length === 0) {
+        throw new Error('snapshot selector 未匹配到任何元素：' + scopeSelector);
+      }
+      searchRoots = scoped;
+    }
+
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const seenEl = new Set();
+    const elements = [];
+    let totalInteractive = 0;
+    let ref = 1;
+
+    for (const r of searchRoots) {
+      let nodes;
+      try { nodes = Array.from(r.root.querySelectorAll(interactiveSelector)); } catch { continue; }
+      for (const el of nodes) {
+        if (seenEl.has(el)) continue;
+        seenEl.add(el);
+        if (!isElVisible(el)) continue;
+        const tag = el.tagName.toLowerCase();
+        const isEditable = el.isContentEditable === true;
+        const isFormField = tag === 'input' || tag === 'textarea' || tag === 'select' || isEditable;
+        const rawText = (
+          el.innerText || el.value || el.getAttribute('aria-label') ||
+          el.getAttribute('title') || el.getAttribute('placeholder') || ''
+        ).replace(/\\s+/g, ' ').trim().slice(0, 80);
+        if (!rawText && !isFormField) continue;
+
+        totalInteractive++;
+        if (elements.length >= MAX_EL) continue;
+
+        el.setAttribute('data-paw-ref', String(ref));
+        const rect = el.getBoundingClientRect();
+        const inViewport = rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
+        const item = { ref, tag };
+        if (r.frame) item.frame = r.frame;
+        const type = el.getAttribute('type');
+        if (type) item.type = type;
+        const role = el.getAttribute('role');
+        if (role) item.role = role;
+        const name = el.getAttribute('name') || el.id;
+        if (name) item.name = name;
+        if (rawText) item.text = rawText;
+        const placeholder = el.getAttribute('placeholder');
+        if (placeholder && placeholder !== rawText) item.placeholder = placeholder.slice(0, 60);
+        if (tag === 'a') {
+          const href = el.getAttribute('href');
+          if (href && !href.startsWith('javascript:')) item.href = href.slice(0, 120);
+        }
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+          const val = String(el.value || '').slice(0, 80);
+          if (val && type !== 'password') item.value = val;
+        }
+        if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+          item.checked = Boolean(el.checked);
+        } else if (el.hasAttribute('aria-checked')) {
+          item.checked = el.getAttribute('aria-checked') === 'true';
+        }
+        if (tag === 'select' && el.options) {
+          const opts = Array.from(el.options).slice(0, 20).map((o) => ({
+            value: String(o.value || '').slice(0, 40),
+            label: String(o.text || '').trim().slice(0, 40),
+            ...(o.selected ? { selected: true } : {}),
+          }));
+          if (opts.length) item.options = opts;
+        }
+        if (isEditable) item.contentEditable = true;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
+        if (el.readOnly) item.readOnly = true;
+        const ariaExp = el.getAttribute('aria-expanded');
+        if (ariaExp === 'true' || ariaExp === 'false') item.expanded = ariaExp === 'true';
+        const ariaSel = el.getAttribute('aria-selected');
+        if (ariaSel === 'true') item.selected = true;
+        if (!inViewport) item.inViewport = false;
+
+        elements.push(item);
+        ref++;
+      }
+    }
+
+    const textParts = [];
+    if (scopeSelector) {
+      for (const r of searchRoots) {
+        const t = (r.root.innerText || '').replace(/\\n{3,}/g, '\\n\\n').trim();
+        if (t) textParts.push(r.frame ? ('[' + r.frame + ']\\n' + t) : t);
+      }
+    } else {
+      const mainText = (document.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n').trim();
+      if (mainText) textParts.push(mainText);
+      // 补采同源 iframe 正文（顶层文档正文通常不包含 iframe 内容）
+      for (const r of allRoots) {
+        if (!r.frame || r.root !== r.doc) continue;
+        const ft = (r.doc.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n').trim();
+        if (ft) textParts.push('[' + r.frame + ']\\n' + ft);
+      }
+    }
+    const combinedText = textParts.join('\\n\\n');
+    const textExcerpt = combinedText.slice(0, MAX_TEXT);
+    const scrollEl = document.scrollingElement || document.documentElement || document.body;
+
+    return {
+      url: location.href,
+      title: document.title || '',
+      readyState: document.readyState,
+      viewport: {
+        width: vw,
+        height: vh,
+        scrollX: Math.round(window.scrollX || 0),
+        scrollY: Math.round(window.scrollY || 0),
+        scrollHeight: Math.round(scrollEl?.scrollHeight || 0),
+      },
+      totalElements: totalInteractive,
+      ...(totalInteractive > elements.length ? { truncated: true } : {}),
+      elements,
+      textExcerpt,
+      ...(combinedText.length > MAX_TEXT ? { textTruncated: true, textTotalChars: combinedText.length } : {}),
+    };
+  })()`;
+}
+
+/** 格式化 CDP RemoteObject（支持 ObjectPreview，避免 console.log 对象只显示 "Object"） */
+function formatRemoteObject(arg) {
+  if (!arg || typeof arg !== 'object') return String(arg ?? '');
+  if (arg.value !== undefined) {
+    return typeof arg.value === 'string' ? arg.value : JSON.stringify(arg.value);
   }
-  const bodyText = (document.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 4000);
-  return {
-    url: location.href,
-    title: document.title || '',
-    readyState: document.readyState,
-    elements,
-    textExcerpt: bodyText,
-  };
-})()`;
+  if (arg.preview && Array.isArray(arg.preview.properties)) {
+    const isArr = arg.subtype === 'array' || arg.preview.subtype === 'array';
+    const props = arg.preview.properties.slice(0, 12).map((p) => {
+      const val = p.value !== undefined ? p.value : `[${p.type || 'unknown'}]`;
+      return isArr ? val : `${p.name}: ${val}`;
+    });
+    const tail = arg.preview.overflow ? ', …' : '';
+    return isArr ? `[${props.join(', ')}${tail}]` : `{ ${props.join(', ')}${tail} }`;
+  }
+  if (arg.description) return arg.description;
+  return `[${arg.type || 'object'}]`;
+}
 
 function formatRemoteArgs(args) {
   if (!Array.isArray(args)) return '';
-  return args.map((a) => {
-    if (a.value !== undefined) return typeof a.value === 'string' ? a.value : JSON.stringify(a.value);
-    if (a.description) return a.description;
-    return `[${a.type || 'object'}]`;
-  }).join(' ');
+  return args.map(formatRemoteObject).join(' ');
+}
+
+function normalizeConsoleLevel(raw) {
+  const s = String(raw || 'log').toLowerCase();
+  if (s === 'warn' || s === 'warning') return 'warning';
+  if (s === 'error' || s === 'assert') return 'error';
+  if (s === 'verbose' || s === 'debug' || s === 'trace') return 'debug';
+  if (s === 'info') return 'info';
+  return 'log';
+}
+
+function sanitizeHeaders(rawHeaders, keepRe) {
+  if (!rawHeaders || typeof rawHeaders !== 'object') return undefined;
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (!keepRe.test(k)) continue;
+    out[k.toLowerCase()] = SENSITIVE_HEADER_RE.test(k) ? '[redacted]' : String(v ?? '').slice(0, 300);
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function compilePattern(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return null;
+  try {
+    const re = new RegExp(s, 'i');
+    return (text) => re.test(text);
+  } catch {
+    // 非法正则（如 URL 中未转义的 ? / [）降级为不区分大小写子串匹配，避免工具 500 重试
+    const needle = s.toLowerCase();
+    return (text) => String(text || '').toLowerCase().includes(needle);
+  }
+}
+
+function matchesStatusFilter(rec, statusFilter) {
+  const f = String(statusFilter || '').trim().toLowerCase();
+  if (!f || f === 'all') return true;
+  if (f === 'error' || f === 'failed') {
+    return Boolean(rec.failed) || (typeof rec.status === 'number' && rec.status >= 400);
+  }
+  if (/^[1-5]xx$/.test(f)) {
+    const bucket = Number(f[0]);
+    return typeof rec.status === 'number' && Math.floor(rec.status / 100) === bucket;
+  }
+  const exact = Number(f);
+  if (Number.isInteger(exact)) return rec.status === exact;
+  return true;
+}
+
+function pruneOldScreenshots(dir) {
+  try {
+    const files = fs.readdirSync(dir)
+      .filter((f) => /^shot-\d+/.test(f))
+      .map((f) => {
+        const full = path.join(dir, f);
+        let mtime = 0;
+        try { mtime = fs.statSync(full).mtimeMs; } catch { /* ignore */ }
+        return { full, mtime };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const stale of files.slice(MAX_SHOT_FILES)) {
+      try { fs.unlinkSync(stale.full); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+/** 解析组合键（如 Control+a / Meta+Enter / Shift+Tab）供 CDP Input.dispatchKeyEvent 或 DOM KeyboardEvent 使用 */
+function parseKeyCombo(rawKey) {
+  const parts = String(rawKey || 'Enter').split('+').map((p) => p.trim()).filter(Boolean);
+  const mods = { alt: false, ctrl: false, meta: false, shift: false };
+  let mainKey = 'Enter';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const low = p.toLowerCase();
+    if (i < parts.length - 1) {
+      if (low === 'ctrl' || low === 'control') { mods.ctrl = true; continue; }
+      if (low === 'meta' || low === 'cmd' || low === 'command') { mods.meta = true; continue; }
+      if (low === 'alt' || low === 'option') { mods.alt = true; continue; }
+      if (low === 'shift') { mods.shift = true; continue; }
+    }
+    mainKey = p;
+  }
+  const specialMap = {
+    enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
+    tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
+    escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
+    esc: { key: 'Escape', code: 'Escape', keyCode: 27 },
+    backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
+    delete: { key: 'Delete', code: 'Delete', keyCode: 46 },
+    space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
+    arrowup: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+    arrowdown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
+    arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+    arrowright: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+    home: { key: 'Home', code: 'Home', keyCode: 36 },
+    end: { key: 'End', code: 'End', keyCode: 35 },
+    pageup: { key: 'PageUp', code: 'PageUp', keyCode: 33 },
+    pagedown: { key: 'PageDown', code: 'PageDown', keyCode: 34 },
+  };
+  const sp = specialMap[mainKey.toLowerCase()];
+  const key = sp ? sp.key : mainKey;
+  const code = sp ? sp.code : (key.length === 1 && /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : key);
+  const keyCode = sp ? sp.keyCode : (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+  const text = sp ? sp.text : (key.length === 1 && !mods.ctrl && !mods.meta && !mods.alt ? key : undefined);
+  const cdpModifiers = (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.meta ? 4 : 0) | (mods.shift ? 8 : 0);
+  return { key, code, keyCode, text, mods, cdpModifiers };
 }
 
 function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
+  const bridgeFile = typeof options?.bridgeFile === 'string' ? options.bridgeFile : BRIDGE_FILE;
   const token = crypto.randomBytes(24).toString('hex');
-  /** @type {Map<number, { wc: Electron.WebContents, network: any[], netMap: Map<string, any>, console: any[], attached: boolean }>} */
+  /** @type {Map<number, { wc: Electron.WebContents, network: any[], netMap: Map<string, any>, console: any[], attached: boolean, listenersBound: boolean }>} */
   const views = new Map();
   let lastActiveId = null;
+
+  function ensureDebuggerAttached(state) {
+    const wc = state.wc;
+    if (!wc || wc.isDestroyed() || !wc.debugger) return false;
+    try {
+      if (!wc.debugger.isAttached()) {
+        wc.debugger.attach('1.3');
+      }
+      if (!state.attached) {
+        state.attached = true;
+        void wc.debugger.sendCommand('Network.enable', { maxResourceBufferSize: 2 * 1024 * 1024 }).catch(() => {});
+        void wc.debugger.sendCommand('Runtime.enable').catch(() => {});
+        void wc.debugger.sendCommand('Log.enable').catch(() => {});
+      }
+      return true;
+    } catch {
+      state.attached = false;
+      return false;
+    }
+  }
 
   function attachWebview(wc) {
     const id = wc.id;
@@ -82,6 +418,7 @@ function startBrowserBridge(app, options = {}) {
       netMap: new Map(),
       console: [],
       attached: false,
+      listenersBound: false,
     };
     views.set(id, state);
     lastActiveId = id;
@@ -91,15 +428,8 @@ function startBrowserBridge(app, options = {}) {
     wc.on('did-navigate-in-page', markActive);
     wc.on('focus', markActive);
 
-    try {
-      if (!wc.debugger.isAttached()) {
-        wc.debugger.attach('1.3');
-      }
-      state.attached = true;
-      void wc.debugger.sendCommand('Network.enable', { maxResourceBufferSize: 2 * 1024 * 1024 }).catch(() => {});
-      void wc.debugger.sendCommand('Runtime.enable').catch(() => {});
-      void wc.debugger.sendCommand('Log.enable').catch(() => {});
-
+    if (wc.debugger && !state.listenersBound) {
+      state.listenersBound = true;
       wc.debugger.on('message', (_event, method, params) => {
         if (method === 'Network.requestWillBeSent') {
           const type = params.type || 'Other';
@@ -109,12 +439,15 @@ function startBrowserBridge(app, options = {}) {
             method: params.request?.method || 'GET',
             url: params.request?.url || '',
             type,
+            requestHeaders: sanitizeHeaders(params.request?.headers, KEEP_REQ_HEADER_RE),
             postData: typeof params.request?.postData === 'string' ? params.request.postData.slice(0, 4000) : undefined,
             ts: Date.now(),
             startMono: params.timestamp || 0,
             status: undefined,
             mimeType: undefined,
+            responseHeaders: undefined,
             durationMs: undefined,
+            sizeBytes: undefined,
             failed: false,
             errorText: undefined,
           };
@@ -129,8 +462,19 @@ function startBrowserBridge(app, options = {}) {
           if (rec) {
             rec.status = params.response?.status;
             rec.mimeType = params.response?.mimeType;
+            rec.responseHeaders = sanitizeHeaders(params.response?.headers, KEEP_RES_HEADER_RE);
             if (params.timestamp && rec.startMono) {
               rec.durationMs = Math.max(0, Math.round((params.timestamp - rec.startMono) * 1000));
+            }
+          }
+        } else if (method === 'Network.loadingFinished') {
+          const rec = state.netMap.get(params.requestId);
+          if (rec) {
+            if (params.timestamp && rec.startMono) {
+              rec.durationMs = Math.max(0, Math.round((params.timestamp - rec.startMono) * 1000));
+            }
+            if (typeof params.encodedDataLength === 'number' && params.encodedDataLength >= 0) {
+              rec.sizeBytes = Math.round(params.encodedDataLength);
             }
           }
         } else if (method === 'Network.loadingFailed') {
@@ -138,32 +482,41 @@ function startBrowserBridge(app, options = {}) {
           if (rec) {
             rec.failed = true;
             rec.errorText = params.errorText || 'failed';
+            if (params.timestamp && rec.startMono) {
+              rec.durationMs = Math.max(0, Math.round((params.timestamp - rec.startMono) * 1000));
+            }
           }
         } else if (method === 'Runtime.consoleAPICalled') {
+          const topFrame = params.stackTrace?.callFrames?.[0];
           state.console.push({
-            level: params.type || 'log',
+            level: normalizeConsoleLevel(params.type),
             text: formatRemoteArgs(params.args).slice(0, 2000),
+            ...(topFrame?.url ? { url: topFrame.url, line: (topFrame.lineNumber || 0) + 1 } : {}),
             ts: Date.now(),
           });
           if (state.console.length > MAX_CONSOLE_RECORDS) state.console.shift();
         } else if (method === 'Runtime.exceptionThrown') {
           const d = params.exceptionDetails || {};
           const msg = d.exception?.description || d.text || 'Uncaught exception';
+          const frames = Array.isArray(d.stackTrace?.callFrames)
+            ? d.stackTrace.callFrames.slice(0, 5).map((f) => `${f.functionName || '(anonymous)'}@${f.url || ''}:${(f.lineNumber || 0) + 1}`)
+            : [];
           state.console.push({
             level: 'error',
             text: String(msg).slice(0, 2000),
-            url: d.url,
-            line: d.lineNumber,
+            ...(d.url ? { url: d.url } : {}),
+            ...(typeof d.lineNumber === 'number' ? { line: d.lineNumber + 1 } : {}),
+            ...(frames.length ? { stack: frames } : {}),
             ts: Date.now(),
           });
           if (state.console.length > MAX_CONSOLE_RECORDS) state.console.shift();
         } else if (method === 'Log.entryAdded') {
           const e = params.entry || {};
           state.console.push({
-            level: e.level || 'info',
+            level: normalizeConsoleLevel(e.level || 'info'),
             text: String(e.text || '').slice(0, 2000),
-            url: e.url,
-            line: e.lineNumber,
+            ...(e.url ? { url: e.url } : {}),
+            ...(typeof e.lineNumber === 'number' ? { line: e.lineNumber + 1 } : {}),
             ts: Date.now(),
           });
           if (state.console.length > MAX_CONSOLE_RECORDS) state.console.shift();
@@ -171,8 +524,10 @@ function startBrowserBridge(app, options = {}) {
       });
 
       wc.debugger.on('detach', () => { state.attached = false; });
-    } catch (e) {
-      console.warn('[paw] webview debugger 挂载失败：', e && e.message ? e.message : e);
+    }
+
+    if (!ensureDebuggerAttached(state)) {
+      console.warn('[paw] webview debugger 挂载失败：webview id =', id);
     }
 
     wc.on('destroyed', () => {
@@ -205,6 +560,22 @@ function startBrowserBridge(app, options = {}) {
     return null;
   }
 
+  function listTabsSummary() {
+    const tabs = [];
+    for (const [id, v] of views.entries()) {
+      if (v.wc.isDestroyed()) continue;
+      tabs.push({
+        id,
+        url: v.wc.getURL(),
+        title: v.wc.getTitle(),
+        active: id === lastActiveId,
+        networkCount: v.network.length,
+        consoleCount: v.console.length,
+      });
+    }
+    return tabs;
+  }
+
   function readJson(req) {
     return new Promise((resolve, reject) => {
       // 必须按 Buffer 收集再整体解码：直接 body += chunk 会在多字节 UTF-8（中文 text/script）跨 chunk 时截断成乱码
@@ -234,18 +605,95 @@ function startBrowserBridge(app, options = {}) {
     res.end(payload);
   }
 
-  async function captureViewScreenshot(view) {
-    const img = await view.wc.capturePage();
-    const png = img.toPNG();
-    const size = typeof img.getSize === 'function' ? img.getSize() : undefined;
+  async function captureViewScreenshot(view, opts = {}) {
+    const format = String(opts.format || 'png').toLowerCase() === 'jpeg' ? 'jpeg' : 'png';
+    const quality = format === 'jpeg' ? Math.min(100, Math.max(10, Number(opts.quality) || 82)) : undefined;
+    const fullPage = opts.full_page === true;
+    const ref = opts.ref !== undefined && opts.ref !== null ? Number(opts.ref) : null;
+    const selector = typeof opts.selector === 'string' && opts.selector.trim() ? opts.selector.trim() : null;
+
     const dir = path.join(os.tmpdir(), 'paw-browser-shots');
     fs.mkdirSync(dir, { recursive: true });
-    const screenshotPath = path.join(dir, `shot-${Date.now()}.png`);
-    fs.writeFileSync(screenshotPath, png);
+    const ext = format === 'jpeg' ? 'jpg' : 'png';
+    const screenshotPath = path.join(dir, `shot-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`);
+
+    // 元素截图或整页截图优先走 CDP Page.captureScreenshot（支持 clip 与 captureBeyondViewport）
+    if ((ref !== null || selector || fullPage) && ensureDebuggerAttached(view)) {
+      let clip;
+      let width;
+      let height;
+      if (ref !== null || selector) {
+        const rect = await view.wc.executeJavaScript(`(() => {
+          ${DOM_TRAVERSAL_HELPER}
+          const hit = findTarget(${JSON.stringify(ref)}, ${JSON.stringify(selector)});
+          if (!hit) throw new Error('找不到截图目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
+          hit.el.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = hit.el.getBoundingClientRect();
+          let offsetX = 0;
+          let offsetY = 0;
+          if (hit.iframeEl) {
+            const fr = hit.iframeEl.getBoundingClientRect();
+            offsetX = fr.left;
+            offsetY = fr.top;
+          }
+          return {
+            x: Math.max(0, Math.floor(r.left + offsetX + window.scrollX)),
+            y: Math.max(0, Math.floor(r.top + offsetY + window.scrollY)),
+            width: Math.max(1, Math.ceil(r.width)),
+            height: Math.max(1, Math.ceil(r.height)),
+            dpr: window.devicePixelRatio || 1,
+          };
+        })()`, true);
+        clip = { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: 1 };
+        width = rect.width;
+        height = rect.height;
+      } else if (fullPage) {
+        const metrics = await view.wc.executeJavaScript(`(() => {
+          const se = document.scrollingElement || document.documentElement || document.body;
+          return {
+            width: Math.max(window.innerWidth || 0, se?.scrollWidth || 0, 1),
+            height: Math.min(${MAX_FULL_PAGE_HEIGHT}, Math.max(window.innerHeight || 0, se?.scrollHeight || 0, 1)),
+          };
+        })()`, true);
+        clip = { x: 0, y: 0, width: Math.ceil(metrics.width), height: Math.ceil(metrics.height), scale: 1 };
+        width = clip.width;
+        height = clip.height;
+      }
+
+      const cdpParams = {
+        format,
+        ...(quality !== undefined ? { quality } : {}),
+        ...(clip ? { clip } : {}),
+        captureBeyondViewport: true,
+        fromSurface: true,
+      };
+      const res = await view.wc.debugger.sendCommand('Page.captureScreenshot', cdpParams);
+      const buf = Buffer.from(res.data || '', 'base64');
+      fs.writeFileSync(screenshotPath, buf);
+      pruneOldScreenshots(dir);
+      return {
+        screenshotPath,
+        format,
+        ...(fullPage ? { fullPage: true } : {}),
+        ...(ref !== null || selector ? { elementShot: true } : {}),
+        ...(width && height ? { width, height } : {}),
+        sizeBytes: buf.length,
+      };
+    }
+
+    // 默认视口截图走 Electron 原生 capturePage（无需额外 CDP 往返）
+    const img = await view.wc.capturePage();
+    const buf = format === 'jpeg' && typeof img.toJPEG === 'function'
+      ? img.toJPEG(quality || 82)
+      : img.toPNG();
+    const size = typeof img.getSize === 'function' ? img.getSize() : undefined;
+    fs.writeFileSync(screenshotPath, buf);
+    pruneOldScreenshots(dir);
     return {
       screenshotPath,
+      format,
       ...(size && size.width > 0 && size.height > 0 ? { width: size.width, height: size.height } : {}),
-      sizeBytes: png.length,
+      sizeBytes: buf.length,
     };
   }
 
@@ -257,19 +705,7 @@ function startBrowserBridge(app, options = {}) {
 
     try {
       if (req.method === 'GET' && urlPath === '/tabs') {
-        const tabs = [];
-        for (const [id, v] of views.entries()) {
-          if (v.wc.isDestroyed()) continue;
-          tabs.push({
-            id,
-            url: v.wc.getURL(),
-            title: v.wc.getTitle(),
-            active: id === lastActiveId,
-            networkCount: v.network.length,
-            consoleCount: v.console.length,
-          });
-        }
-        return sendJson(res, 200, { tabs });
+        return sendJson(res, 200, { tabs: listTabsSummary() });
       }
 
       const body = await readJson(req);
@@ -293,16 +729,28 @@ function startBrowserBridge(app, options = {}) {
       }
 
       if (urlPath === '/snapshot') {
-        const snap = await view.wc.executeJavaScript(SNAPSHOT_SCRIPT, true);
+        const selector = typeof body.selector === 'string' && body.selector.trim() ? body.selector.trim() : undefined;
+        const maxElements = Math.min(200, Math.max(1, Number(body.max_elements) || 80));
+        const maxTextChars = Math.min(12_000, Math.max(200, Number(body.max_text_chars) || 4000));
+        const snap = await view.wc.executeJavaScript(
+          buildSnapshotScript({ selector, maxElements, maxTextChars }),
+          true,
+        );
         let shot;
         if (body.screenshot === true) {
-          shot = await captureViewScreenshot(view);
+          shot = await captureViewScreenshot(view, body);
         }
-        return sendJson(res, 200, { tabId: view.wc.id, ...snap, ...(shot || {}) });
+        const tabs = listTabsSummary();
+        return sendJson(res, 200, {
+          tabId: view.wc.id,
+          ...(tabs.length > 1 ? { tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, active: t.active })) } : {}),
+          ...snap,
+          ...(shot || {}),
+        });
       }
 
       if (urlPath === '/screenshot') {
-        const shot = await captureViewScreenshot(view);
+        const shot = await captureViewScreenshot(view, body);
         return sendJson(res, 200, {
           tabId: view.wc.id,
           url: view.wc.getURL(),
@@ -321,60 +769,255 @@ function startBrowserBridge(app, options = {}) {
           await view.wc.loadURL(targetUrl);
           return sendJson(res, 200, { ok: true, url: view.wc.getURL(), title: view.wc.getTitle() });
         }
+        if (action === 'back') {
+          if (typeof view.wc.goBack === 'function') view.wc.goBack();
+          return sendJson(res, 200, { ok: true, url: view.wc.getURL(), title: view.wc.getTitle() });
+        }
+        if (action === 'forward') {
+          if (typeof view.wc.goForward === 'function') view.wc.goForward();
+          return sendJson(res, 200, { ok: true, url: view.wc.getURL(), title: view.wc.getTitle() });
+        }
+        if (action === 'reload') {
+          if (typeof view.wc.reload === 'function') view.wc.reload();
+          return sendJson(res, 200, { ok: true, url: view.wc.getURL(), title: view.wc.getTitle() });
+        }
         if (action === 'wait') {
-          const ms = Math.min(10_000, Math.max(100, Number(body.ms) || 1000));
-          await new Promise((r) => setTimeout(r, ms));
-          return sendJson(res, 200, { ok: true, waitedMs: ms, url: view.wc.getURL() });
+          const waitSelector = typeof body.selector === 'string' && body.selector.trim() ? body.selector.trim() : '';
+          const waitText = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : '';
+          if (!waitSelector && !waitText) {
+            const ms = Math.min(15_000, Math.max(100, Number(body.ms) || 1000));
+            await new Promise((r) => setTimeout(r, ms));
+            return sendJson(res, 200, { ok: true, waitedMs: ms, url: view.wc.getURL() });
+          }
+          // 条件等待：轮询直到 selector 可见或页面包含目标文本，避免固定 sleep 过慢或偶发失败
+          const timeoutMs = Math.min(15_000, Math.max(200, Number(body.ms) || 5000));
+          const startedAt = Date.now();
+          let matched = false;
+          while (Date.now() - startedAt < timeoutMs) {
+            const hit = await view.wc.executeJavaScript(`(() => {
+              ${DOM_TRAVERSAL_HELPER}
+              const sel = ${JSON.stringify(waitSelector)};
+              const txt = ${JSON.stringify(waitText)};
+              if (sel) {
+                const target = findTarget(null, sel);
+                if (!target || !isElVisible(target.el)) return false;
+              }
+              if (txt) {
+                const roots = collectRoots(document);
+                let found = false;
+                for (const r of roots) {
+                  if (r.root !== r.doc) continue;
+                  const t = r.doc.body?.innerText || '';
+                  if (t.includes(txt)) { found = true; break; }
+                }
+                if (!found) return false;
+              }
+              return true;
+            })()`, true);
+            if (hit) {
+              matched = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          const waitedMs = Date.now() - startedAt;
+          if (!matched) {
+            return sendJson(res, 408, {
+              error: `等待超时（${waitedMs}ms）：未出现${waitSelector ? `元素 ${waitSelector}` : ''}${waitText ? `文本「${waitText}」` : ''}`,
+            });
+          }
+          return sendJson(res, 200, { ok: true, matched: true, waitedMs, url: view.wc.getURL() });
         }
         if (action === 'eval') {
           const script = String(body.script || '');
           if (!script.trim()) return sendJson(res, 400, { error: 'eval 缺少 script 参数' });
-          const result = await view.wc.executeJavaScript(`(() => { ${script} })()`, true);
-          return sendJson(res, 200, { ok: true, result });
+          const result = await view.wc.executeJavaScript(`(async () => { ${script} })()`, true);
+          let safeResult = result;
+          try {
+            const serialized = JSON.stringify(result);
+            if (serialized && serialized.length > MAX_EVAL_RESULT_CHARS) {
+              safeResult = serialized.slice(0, MAX_EVAL_RESULT_CHARS) + `\n…[eval 返回值已截断，共 ${serialized.length} 字符]`;
+            }
+          } catch {
+            safeResult = String(result);
+          }
+          return sendJson(res, 200, { ok: true, result: safeResult });
         }
 
         const ref = body.ref !== undefined && body.ref !== null ? Number(body.ref) : null;
         const selector = typeof body.selector === 'string' && body.selector.trim() ? body.selector.trim() : null;
         const text = typeof body.text === 'string' ? body.text : '';
-        const key = typeof body.key === 'string' ? body.key : 'Enter';
-        const deltaY = Number(body.delta_y) || 400;
+        const key = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : 'Enter';
+        const deltaY = body.delta_y !== undefined ? Number(body.delta_y) : 400;
+        const deltaX = body.delta_x !== undefined ? Number(body.delta_x) : 0;
+        const clear = body.clear !== false;
+        const pressEnter = body.press_enter === true;
+
+        if (action === 'press') {
+          const combo = parseKeyCombo(key);
+          // 先聚焦目标元素（若传了 ref/selector）
+          if (ref !== null || selector) {
+            await view.wc.executeJavaScript(`(() => {
+              ${DOM_TRAVERSAL_HELPER}
+              const hit = findTarget(${JSON.stringify(ref)}, ${JSON.stringify(selector)});
+              if (!hit) throw new Error('找不到目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
+              hit.el.scrollIntoView({ block: 'center', inline: 'center' });
+              hit.el.focus?.();
+              return true;
+            })()`, true);
+          }
+          // 优先通过 CDP Input.dispatchKeyEvent 触发真实浏览器键盘行为（如 Enter 提交、Escape 关闭弹窗、组合键）
+          if (ensureDebuggerAttached(view)) {
+            await view.wc.debugger.sendCommand('Input.dispatchKeyEvent', {
+              type: combo.text ? 'keyDown' : 'rawKeyDown',
+              key: combo.key,
+              code: combo.code,
+              windowsVirtualKeyCode: combo.keyCode,
+              nativeVirtualKeyCode: combo.keyCode,
+              modifiers: combo.cdpModifiers,
+              ...(combo.text ? { text: combo.text, unmodifiedText: combo.text } : {}),
+            });
+            await view.wc.debugger.sendCommand('Input.dispatchKeyEvent', {
+              type: 'keyUp',
+              key: combo.key,
+              code: combo.code,
+              windowsVirtualKeyCode: combo.keyCode,
+              nativeVirtualKeyCode: combo.keyCode,
+              modifiers: combo.cdpModifiers,
+            });
+            return sendJson(res, 200, { ok: true, key, via: 'cdp', url: view.wc.getURL() });
+          }
+          // 未挂载 debugger 时降级为带修饰键的 DOM KeyboardEvent
+          const outcome = await view.wc.executeJavaScript(`(() => {
+            const el = document.activeElement || document.body;
+            const init = {
+              key: ${JSON.stringify(combo.key)},
+              code: ${JSON.stringify(combo.code)},
+              keyCode: ${JSON.stringify(combo.keyCode)},
+              ctrlKey: ${JSON.stringify(combo.mods.ctrl)},
+              metaKey: ${JSON.stringify(combo.mods.meta)},
+              altKey: ${JSON.stringify(combo.mods.alt)},
+              shiftKey: ${JSON.stringify(combo.mods.shift)},
+              bubbles: true,
+              cancelable: true,
+            };
+            el.dispatchEvent(new KeyboardEvent('keydown', init));
+            el.dispatchEvent(new KeyboardEvent('keyup', init));
+            return { ok: true, key: ${JSON.stringify(key)}, via: 'dom' };
+          })()`, true);
+          return sendJson(res, 200, { ...outcome, url: view.wc.getURL() });
+        }
 
         const js = `(() => {
+          ${DOM_TRAVERSAL_HELPER}
           const ref = ${JSON.stringify(ref)};
           const selector = ${JSON.stringify(selector)};
           const action = ${JSON.stringify(action)};
           const text = ${JSON.stringify(text)};
-          const key = ${JSON.stringify(key)};
           const deltaY = ${JSON.stringify(deltaY)};
+          const deltaX = ${JSON.stringify(deltaX)};
+          const clear = ${JSON.stringify(clear)};
+          const pressEnter = ${JSON.stringify(pressEnter)};
+
           if (action === 'scroll') {
-            window.scrollBy({ top: deltaY, behavior: 'instant' });
-            return { ok: true, scrollY: window.scrollY };
+            if (ref !== null || selector) {
+              const hit = findTarget(ref, selector);
+              if (!hit) throw new Error('找不到滚动容器（请检查 ref 或 selector）');
+              const el = hit.el;
+              el.scrollBy({ top: deltaY, left: deltaX, behavior: 'instant' });
+              return {
+                ok: true,
+                target: el.tagName.toLowerCase(),
+                scrollX: Math.round(el.scrollLeft),
+                scrollY: Math.round(el.scrollTop),
+                scrollHeight: Math.round(el.scrollHeight),
+                clientHeight: Math.round(el.clientHeight),
+                atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2,
+              };
+            }
+            window.scrollBy({ top: deltaY, left: deltaX, behavior: 'instant' });
+            const se = document.scrollingElement || document.documentElement || document.body;
+            const sy = Math.round(window.scrollY || 0);
+            const ch = Math.round(window.innerHeight || se?.clientHeight || 0);
+            const sh = Math.round(se?.scrollHeight || 0);
+            return {
+              ok: true,
+              scrollX: Math.round(window.scrollX || 0),
+              scrollY: sy,
+              scrollHeight: sh,
+              clientHeight: ch,
+              atBottom: sy + ch >= sh - 2,
+            };
           }
-          const el = ref !== null
-            ? document.querySelector('[data-paw-ref="' + ref + '"]')
-            : (selector ? document.querySelector(selector) : document.activeElement);
-          if (!el) throw new Error('找不到目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
+
+          const hit = findTarget(ref, selector);
+          if (!hit) throw new Error('找不到目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
+          const el = hit.el;
           el.scrollIntoView({ block: 'center', inline: 'center' });
-          if (action === 'click') {
-            el.focus?.();
-            el.click();
+          const rect = el.getBoundingClientRect();
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const mouseInit = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: el.ownerDocument?.defaultView || window };
+
+          if (action === 'hover') {
+            el.dispatchEvent(new MouseEvent('pointerover', mouseInit));
+            el.dispatchEvent(new MouseEvent('mouseover', mouseInit));
+            el.dispatchEvent(new MouseEvent('mouseenter', { ...mouseInit, bubbles: false }));
+            el.dispatchEvent(new MouseEvent('mousemove', mouseInit));
             return { ok: true, tag: el.tagName.toLowerCase(), text: (el.innerText || el.value || '').slice(0, 60) };
+          }
+          if (action === 'click' || action === 'double_click') {
+            el.focus?.();
+            el.dispatchEvent(new MouseEvent('pointerdown', mouseInit));
+            el.dispatchEvent(new MouseEvent('mousedown', mouseInit));
+            el.dispatchEvent(new MouseEvent('pointerup', mouseInit));
+            el.dispatchEvent(new MouseEvent('mouseup', mouseInit));
+            el.click();
+            if (action === 'double_click') {
+              el.dispatchEvent(new MouseEvent('dblclick', { ...mouseInit, detail: 2 }));
+            }
+            return { ok: true, tag: el.tagName.toLowerCase(), text: (el.innerText || el.value || '').slice(0, 60) };
+          }
+          if (action === 'select') {
+            if (el.tagName.toLowerCase() !== 'select') {
+              throw new Error('select 仅适用于 <select> 下拉框（当前元素为 <' + el.tagName.toLowerCase() + '>）');
+            }
+            const opts = Array.from(el.options || []);
+            const matched = opts.find((o) => o.value === text) || opts.find((o) => String(o.text || '').trim() === text) || opts.find((o) => String(o.text || '').includes(text));
+            if (!matched) {
+              throw new Error('下拉框中未找到匹配选项：' + text);
+            }
+            el.focus?.();
+            el.value = matched.value;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true, tag: 'select', value: matched.value, label: String(matched.text || '').trim() };
           }
           if (action === 'type') {
             el.focus?.();
-            const proto = Object.getPrototypeOf(el);
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-            if (setter) setter.call(el, text);
-            else el.value = text;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            return { ok: true, tag: el.tagName.toLowerCase(), length: text.length };
-          }
-          if (action === 'press') {
-            el.focus?.();
-            el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
-            el.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
-            return { ok: true, key };
+            if (el.isContentEditable) {
+              const next = clear ? text : ((el.innerText || '') + text);
+              el.innerText = next;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            } else {
+              const prev = String(el.value || '');
+              const next = clear ? text : (prev + text);
+              const proto = Object.getPrototypeOf(el);
+              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+              if (setter) setter.call(el, next);
+              else el.value = next;
+              el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            if (pressEnter) {
+              const init = { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true };
+              el.dispatchEvent(new KeyboardEvent('keydown', init));
+              el.dispatchEvent(new KeyboardEvent('keyup', init));
+              if (el.form && typeof el.form.requestSubmit === 'function') {
+                try { el.form.requestSubmit(); } catch {}
+              }
+            }
+            return { ok: true, tag: el.tagName.toLowerCase(), length: text.length, ...(pressEnter ? { submitted: true } : {}) };
           }
           throw new Error('不支持的 action：' + action);
         })()`;
@@ -383,19 +1026,32 @@ function startBrowserBridge(app, options = {}) {
       }
 
       if (urlPath === '/network') {
+        if (body.clear === true) {
+          const cleared = view.network.length;
+          view.network.length = 0;
+          view.netMap.clear();
+          return sendJson(res, 200, { tabId: view.wc.id, cleared, total: 0, items: [] });
+        }
         const limit = Math.min(50, Math.max(1, Number(body.limit) || 20));
-        const pattern = typeof body.url_pattern === 'string' && body.url_pattern.trim()
-          ? new RegExp(body.url_pattern.trim(), 'i')
-          : null;
+        const urlMatcher = compilePattern(body.url_pattern);
+        const methodFilter = typeof body.method === 'string' && body.method.trim() ? body.method.trim().toUpperCase() : '';
+        const statusFilter = typeof body.status === 'string' && body.status.trim() ? body.status.trim() : '';
         const reqId = typeof body.request_id === 'string' && body.request_id.trim() ? body.request_id.trim() : '';
         const includeBody = body.include_body === true || Boolean(reqId);
 
         let list = view.network;
-        if (reqId) list = list.filter((r) => r.requestId === reqId);
-        else if (pattern) list = list.filter((r) => pattern.test(r.url));
+        if (reqId) {
+          list = list.filter((r) => r.requestId === reqId);
+        } else {
+          if (urlMatcher) list = list.filter((r) => urlMatcher(r.url));
+          if (methodFilter) list = list.filter((r) => String(r.method).toUpperCase() === methodFilter);
+          if (statusFilter) list = list.filter((r) => matchesStatusFilter(r, statusFilter));
+        }
         const slice = list.slice(-limit);
 
         const items = [];
+        let bodyFetched = 0;
+        const canFetchBody = includeBody && ensureDebuggerAttached(view);
         for (const r of slice) {
           const item = {
             requestId: r.requestId,
@@ -405,19 +1061,27 @@ function startBrowserBridge(app, options = {}) {
             status: r.status,
             mimeType: r.mimeType,
             durationMs: r.durationMs,
+            ...(r.sizeBytes !== undefined ? { sizeBytes: r.sizeBytes } : {}),
+            ...(r.requestHeaders ? { requestHeaders: r.requestHeaders } : {}),
+            ...(r.responseHeaders ? { responseHeaders: r.responseHeaders } : {}),
             ...(r.failed ? { failed: true, errorText: r.errorText } : {}),
             ...(r.postData ? { postData: r.postData } : {}),
           };
-          if (includeBody && view.attached && !r.failed && items.length < 5) {
-            try {
-              const resBody = await view.wc.debugger.sendCommand('Network.getResponseBody', { requestId: r.requestId });
-              const raw = resBody.base64Encoded
-                ? Buffer.from(resBody.body || '', 'base64').toString('utf-8')
-                : String(resBody.body || '');
-              item.responseBody = raw.length > MAX_BODY_CHARS
-                ? raw.slice(0, MAX_BODY_CHARS) + `\n…[已截断，共 ${raw.length} 字符]`
-                : raw;
-            } catch { /* 响应体可能已被回收 */ }
+          if (canFetchBody && !r.failed && bodyFetched < 5) {
+            if (r.mimeType && BINARY_MIME_RE.test(r.mimeType)) {
+              item.responseBody = `[binary response: ${r.mimeType}${r.sizeBytes !== undefined ? `, ${r.sizeBytes} bytes` : ''}]`;
+            } else {
+              try {
+                const resBody = await view.wc.debugger.sendCommand('Network.getResponseBody', { requestId: r.requestId });
+                bodyFetched++;
+                const raw = resBody.base64Encoded
+                  ? Buffer.from(resBody.body || '', 'base64').toString('utf-8')
+                  : String(resBody.body || '');
+                item.responseBody = raw.length > MAX_BODY_CHARS
+                  ? raw.slice(0, MAX_BODY_CHARS) + `\n…[已截断，共 ${raw.length} 字符]`
+                  : raw;
+              } catch { /* 响应体可能已被回收 */ }
+            }
           }
           items.push(item);
         }
@@ -425,11 +1089,27 @@ function startBrowserBridge(app, options = {}) {
       }
 
       if (urlPath === '/console') {
+        if (body.clear === true) {
+          const cleared = view.console.length;
+          view.console.length = 0;
+          return sendJson(res, 200, { tabId: view.wc.id, cleared, total: 0, counts: {}, items: [] });
+        }
         const limit = Math.min(100, Math.max(1, Number(body.limit) || 40));
-        const lvl = typeof body.level === 'string' && body.level !== 'all' ? body.level.toLowerCase() : '';
+        const rawLvl = typeof body.level === 'string' && body.level.trim() && body.level.toLowerCase() !== 'all'
+          ? normalizeConsoleLevel(body.level)
+          : '';
+        const textMatcher = compilePattern(body.pattern);
+
+        const counts = {};
+        for (const c of view.console) {
+          const k = normalizeConsoleLevel(c.level);
+          counts[k] = (counts[k] || 0) + 1;
+        }
+
         let list = view.console;
-        if (lvl) list = list.filter((c) => String(c.level).toLowerCase() === lvl);
-        return sendJson(res, 200, { tabId: view.wc.id, total: list.length, items: list.slice(-limit) });
+        if (rawLvl) list = list.filter((c) => normalizeConsoleLevel(c.level) === rawLvl);
+        if (textMatcher) list = list.filter((c) => textMatcher(c.text));
+        return sendJson(res, 200, { tabId: view.wc.id, total: list.length, counts, items: list.slice(-limit) });
       }
 
       return sendJson(res, 404, { error: `Unknown endpoint: ${urlPath}` });
@@ -438,31 +1118,42 @@ function startBrowserBridge(app, options = {}) {
     }
   });
 
+  let listenReady = null;
+  const readyPromise = new Promise((resolve) => { listenReady = resolve; });
+
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address();
     if (!addr || typeof addr === 'string') return;
     const info = { url: `http://127.0.0.1:${addr.port}`, token, pid: process.pid };
     try {
-      fs.mkdirSync(path.dirname(BRIDGE_FILE), { recursive: true });
-      fs.writeFileSync(BRIDGE_FILE, JSON.stringify(info, null, 2), { encoding: 'utf-8', mode: 0o600 });
+      fs.mkdirSync(path.dirname(bridgeFile), { recursive: true });
+      fs.writeFileSync(bridgeFile, JSON.stringify(info, null, 2), { encoding: 'utf-8', mode: 0o600 });
       // mode 只在新建文件时生效；文件已存在（上次异常退出残留）时必须显式 chmod，否则 token 可能对同机其他用户可读
-      fs.chmodSync(BRIDGE_FILE, 0o600);
+      fs.chmodSync(bridgeFile, 0o600);
     } catch (e) {
       console.warn('[paw] 写入 browser-bridge.json 失败：', e && e.message ? e.message : e);
     }
+    listenReady?.(info);
   });
 
   function stop() {
     try { server.close(); } catch { /* ignore */ }
     try {
-      if (fs.existsSync(BRIDGE_FILE)) {
-        const cur = JSON.parse(fs.readFileSync(BRIDGE_FILE, 'utf-8'));
-        if (cur && cur.pid === process.pid) fs.unlinkSync(BRIDGE_FILE);
+      if (fs.existsSync(bridgeFile)) {
+        const cur = JSON.parse(fs.readFileSync(bridgeFile, 'utf-8'));
+        if (cur && cur.pid === process.pid) fs.unlinkSync(bridgeFile);
       }
     } catch { /* ignore */ }
   }
 
-  return { stop };
+  return { stop, ready: readyPromise };
 }
 
-module.exports = { startBrowserBridge };
+module.exports = {
+  startBrowserBridge,
+  formatRemoteArgs,
+  normalizeConsoleLevel,
+  parseKeyCombo,
+  compilePattern,
+  matchesStatusFilter,
+};

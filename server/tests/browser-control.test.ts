@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // 必须在任何会引入 connections 的模块之前设置 PAW_DATA_DIR，否则 saveConnections 会改写用户真实的 ~/.paw/connections.json。
 // permission.ts 静态引入了 plugins/index.js（→ web.ts → connections.ts），所以这里连 permission 也要动态 import。
@@ -255,6 +258,233 @@ await test('主路径：browser_screenshot 在视觉模型下直接附带截图�
 
   const plain = await maybeAttachBrowserScreenshot('call-shot-2', 'browser_screenshot', jsonOutput, gw, async () => false);
   assert.equal(plain, jsonOutput);
+
+  // JPEG 截图应按扩展名识别 image/jpeg MIME
+  const fakeJpgPath = path.join(dataDir, 'shot-456.jpg');
+  writeFileSync(fakeJpgPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+  const jpgOutput = JSON.stringify({ screenshotPath: fakeJpgPath, format: 'jpeg' });
+  const jpgAttached = await maybeAttachBrowserScreenshot('call-shot-3', 'browser_screenshot', jpgOutput, gw, async () => true);
+  assert.equal(typeof jpgAttached, 'object');
+  if (typeof jpgAttached === 'object') {
+    assert.ok(jpgAttached.images?.[0].url.startsWith('data:image/jpeg;base64,'), 'JPEG 截图必须带 image/jpeg MIME');
+  }
+});
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const bridgeMod = require(path.resolve(__dirname, '../../desktop/src/browser-bridge.cjs'));
+
+await test('主路径：browser-bridge 辅助函数正确处理对象预览、级别归一、组合键、正则降级与状态筛选', () => {
+  // CDP ObjectPreview 不再只打印 "Object"
+  const formatted = bridgeMod.formatRemoteArgs([
+    { value: 'payload:' },
+    {
+      type: 'object',
+      description: 'Object',
+      preview: { properties: [{ name: 'id', value: '42' }, { name: 'ok', value: 'true' }], overflow: false },
+    },
+    {
+      type: 'object',
+      subtype: 'array',
+      description: 'Array(2)',
+      preview: { subtype: 'array', properties: [{ name: '0', value: 'a' }, { name: '1', value: 'b' }], overflow: true },
+    },
+  ]);
+  assert.equal(formatted, 'payload: { id: 42, ok: true } [a, b, …]');
+
+  // 控制台级别归一化（回归：warn / assert 之前匹配不到 warning / error）
+  assert.equal(bridgeMod.normalizeConsoleLevel('warn'), 'warning');
+  assert.equal(bridgeMod.normalizeConsoleLevel('assert'), 'error');
+  assert.equal(bridgeMod.normalizeConsoleLevel('verbose'), 'debug');
+
+  // 组合键解析
+  const combo = bridgeMod.parseKeyCombo('Control+Shift+a');
+  assert.equal(combo.key, 'a');
+  assert.equal(combo.code, 'KeyA');
+  assert.equal(combo.mods.ctrl, true);
+  assert.equal(combo.mods.shift, true);
+  assert.equal(combo.cdpModifiers, 2 | 8);
+
+  // 回归：非法正则（如 URL 中未转义的 [ 或 ?）自动降级子串匹配而不是 500
+  const matcher = bridgeMod.compilePattern('api/items?[id=1');
+  assert.ok(matcher('https://example.com/api/items?[id=1&ok=1'));
+  assert.equal(matcher('https://example.com/other'), false);
+
+  // 状态码筛选
+  assert.equal(bridgeMod.matchesStatusFilter({ status: 502, failed: false }, 'error'), true);
+  assert.equal(bridgeMod.matchesStatusFilter({ status: 200, failed: true }, 'error'), true);
+  assert.equal(bridgeMod.matchesStatusFilter({ status: 404, failed: false }, '4xx'), true);
+  assert.equal(bridgeMod.matchesStatusFilter({ status: 200, failed: false }, '4xx'), false);
+  assert.equal(bridgeMod.matchesStatusFilter({ status: 500, failed: false }, '500'), true);
+});
+
+await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、console 统计、CDP 整页截图与组合键 press', async () => {
+  const mockApp = new EventEmitter();
+  const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  function makeMockWebContents(id: number, url: string, title: string) {
+    const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    let attached = false;
+    dbg.isAttached = () => attached;
+    dbg.attach = () => { attached = true; };
+    dbg.sendCommand = async (method: string, params: Record<string, unknown> = {}) => {
+      cdpCalls.push({ method, params });
+      if (method === 'Network.getResponseBody') {
+        return { body: JSON.stringify({ code: 0, items: [1, 2] }), base64Encoded: false };
+      }
+      if (method === 'Page.captureScreenshot') {
+        return { data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') };
+      }
+      return {};
+    };
+    wc.id = id;
+    wc.debugger = dbg;
+    wc.getType = () => 'webview';
+    wc.isDestroyed = () => false;
+    wc.getURL = () => url;
+    wc.getTitle = () => title;
+    wc.goBack = () => {};
+    wc.goForward = () => {};
+    wc.reload = () => {};
+    wc.executeJavaScript = async (code: string) => {
+      if (code.includes('scrollWidth')) return { width: 1280, height: 2400 };
+      if (code.includes('findTarget') && code.includes('isElVisible') && code.includes('includes(txt)')) return true;
+      if (code.includes('textExcerpt')) {
+        return { url, title, readyState: 'complete', elements: [{ ref: 1, tag: 'button', text: '保存' }], textExcerpt: 'hello' };
+      }
+      return { ok: true };
+    };
+    return { wc, dbg };
+  }
+
+  const tmpBridgeFile = path.join(dataDir, 'test-bridge.json');
+  const handle = bridgeMod.startBrowserBridge(mockApp, { bridgeFile: tmpBridgeFile });
+  const info = await handle.ready;
+
+  const { wc: wc1, dbg: dbg1 } = makeMockWebContents(10, 'https://app.test/#/list', '列表页');
+  const { wc: wc2 } = makeMockWebContents(11, 'https://app.test/#/detail', '详情页');
+  mockApp.emit('web-contents-created', {}, wc1);
+  mockApp.emit('web-contents-created', {}, wc2);
+
+  try {
+    // 1. 模拟两条网络请求：一条 JSON 500（带敏感请求头），一条图片 200
+    dbg1.emit('message', {}, 'Network.requestWillBeSent', {
+      requestId: 'r1',
+      type: 'XHR',
+      timestamp: 100,
+      request: {
+        method: 'POST',
+        url: 'https://app.test/api/order?[v=1',
+        headers: { Authorization: 'Bearer secret-jwt', 'Content-Type': 'application/json' },
+        postData: '{"id":1}',
+      },
+    });
+    dbg1.emit('message', {}, 'Network.responseReceived', {
+      requestId: 'r1',
+      timestamp: 100.12,
+      response: { status: 500, mimeType: 'application/json', headers: { 'X-Trace-Id': 'tr-9', 'Set-Cookie': 'sid=abc' } },
+    });
+    dbg1.emit('message', {}, 'Network.loadingFinished', { requestId: 'r1', timestamp: 100.15, encodedDataLength: 512 });
+
+    dbg1.emit('message', {}, 'Network.requestWillBeSent', {
+      requestId: 'r2',
+      type: 'Fetch',
+      timestamp: 101,
+      request: { method: 'GET', url: 'https://app.test/api/avatar.png', headers: {} },
+    });
+    dbg1.emit('message', {}, 'Network.responseReceived', {
+      requestId: 'r2',
+      timestamp: 101.05,
+      response: { status: 200, mimeType: 'image/png', headers: {} },
+    });
+    dbg1.emit('message', {}, 'Network.loadingFinished', { requestId: 'r2', timestamp: 101.08, encodedDataLength: 2048 });
+
+    // 按 status=error + 非法正则 url_pattern 过滤，校验敏感头脱敏
+    const errNet = JSON.parse(await executeBrowserControl('browser_network', {
+      tab_id: 10,
+      method: 'post',
+      status: 'error',
+      url_pattern: 'order?[v=1',
+      include_body: true,
+    }, undefined, info));
+    assert.equal(errNet.total, 1);
+    assert.equal(errNet.items[0].requestId, 'r1');
+    assert.equal(errNet.items[0].sizeBytes, 512);
+    assert.equal(errNet.items[0].requestHeaders.authorization, '[redacted]');
+    assert.equal(errNet.items[0].responseHeaders['set-cookie'], '[redacted]');
+    assert.equal(errNet.items[0].responseHeaders['x-trace-id'], 'tr-9');
+    assert.ok(errNet.items[0].responseBody.includes('"code":0'));
+
+    // 二进制响应体返回摘要而非乱码
+    const binNet = JSON.parse(await executeBrowserControl('browser_network', {
+      tab_id: 10,
+      request_id: 'r2',
+    }, undefined, info));
+    assert.ok(binNet.items[0].responseBody.startsWith('[binary response: image/png'));
+
+    // 清空网络缓存
+    const clearedNet = JSON.parse(await executeBrowserControl('browser_network', { tab_id: 10, clear: true }, undefined, info));
+    assert.equal(clearedNet.cleared, 2);
+
+    // 2. 控制台日志：object preview + warn 归一化 + counts + pattern + clear
+    dbg1.emit('message', {}, 'Runtime.consoleAPICalled', {
+      type: 'warning',
+      args: [{ value: 'slow query' }, { type: 'object', preview: { properties: [{ name: 'ms', value: '820' }] } }],
+      stackTrace: { callFrames: [{ url: 'https://app.test/app.js', lineNumber: 41 }] },
+    });
+    dbg1.emit('message', {}, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        text: 'TypeError: boom',
+        url: 'https://app.test/app.js',
+        lineNumber: 99,
+        stackTrace: { callFrames: [{ functionName: 'render', url: 'https://app.test/app.js', lineNumber: 99 }] },
+      },
+    });
+
+    const conOut = JSON.parse(await executeBrowserControl('browser_console', {
+      tab_id: 10,
+      level: 'warn',
+      pattern: '820',
+    }, undefined, info));
+    assert.equal(conOut.total, 1);
+    assert.equal(conOut.counts.warning, 1);
+    assert.equal(conOut.counts.error, 1);
+    assert.equal(conOut.items[0].line, 42);
+    assert.ok(conOut.items[0].text.includes('{ ms: 820 }'));
+
+    const errCon = JSON.parse(await executeBrowserControl('browser_console', { tab_id: 10, level: 'error' }, undefined, info));
+    assert.equal(errCon.items[0].stack?.[0], 'render@https://app.test/app.js:100');
+
+    // 3. 整页 JPEG 截图走 CDP Page.captureScreenshot
+    const fullShot = JSON.parse(await executeBrowserControl('browser_screenshot', {
+      tab_id: 10,
+      full_page: true,
+      format: 'jpeg',
+      quality: 80,
+    }, undefined, info));
+    assert.equal(fullShot.fullPage, true);
+    assert.equal(fullShot.format, 'jpeg');
+    assert.equal(fullShot.height, 2400);
+    assert.ok(existsSync(fullShot.screenshotPath));
+    rmSync(fullShot.screenshotPath, { force: true });
+
+    // 4. press 走 CDP Input.dispatchKeyEvent
+    const pressOut = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 10,
+      action: 'press',
+      key: 'Control+a',
+    }, undefined, info));
+    assert.equal(pressOut.ok, true);
+    assert.equal(pressOut.via, 'cdp');
+    assert.ok(cdpCalls.some((c) => c.method === 'Input.dispatchKeyEvent' && c.params.modifiers === 2));
+
+    // 5. 多标签页 snapshot 自动附带 tabs 列表
+    const snapOut = JSON.parse(await executeBrowserControl('browser_snapshot', { tab_id: 10 }, undefined, info));
+    assert.equal(snapOut.tabs?.length, 2);
+  } finally {
+    handle.stop();
+  }
 });
 
 rmSync(dataDir, { recursive: true, force: true });

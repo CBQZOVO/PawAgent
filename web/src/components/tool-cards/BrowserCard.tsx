@@ -29,9 +29,9 @@ export default function BrowserCard({ tool, busy, stopped, onPreviewFile }: Card
   const canOpenPreview = Boolean(parsed.screenshotPath && onPreviewFile);
 
   const badgeText = isScreenshot
-    ? (parsed.dimensions || parsed.sizeText || null)
+    ? [parsed.fullPage ? '整页' : (parsed.elementShot ? '元素' : null), parsed.dimensions || parsed.sizeText].filter(Boolean).join(' · ') || null
     : (parsed.elementCount !== undefined
-      ? `${parsed.elementCount} 个元素${parsed.screenshotPath ? ' · 含截图' : ''}`
+      ? `${parsed.elementCount}${parsed.totalElements && parsed.totalElements > parsed.elementCount ? `/${parsed.totalElements}` : ''} 个元素${parsed.screenshotPath ? ' · 含截图' : ''}`
       : (parsed.screenshotPath ? '含截图' : null));
 
   const HeadIcon = isScreenshot ? Camera : Globe2;
@@ -60,8 +60,10 @@ export default function BrowserCard({ tool, busy, stopped, onPreviewFile }: Card
                     {parsed.url && <span className="ri-file-dir">{parsed.url}</span>}
                   </div>
                   <div className="ri-meta-tags">
+                    {parsed.fullPage && <span className="ri-tag">整页</span>}
+                    {parsed.elementShot && <span className="ri-tag">元素</span>}
                     {parsed.dimensions && <span className="ri-tag">{parsed.dimensions}</span>}
-                    <span className="ri-tag">PNG</span>
+                    <span className="ri-tag">{parsed.format || 'PNG'}</span>
                     {parsed.sizeText && <span className="ri-tag">{parsed.sizeText}</span>}
                     {canOpenPreview && (
                       <button
