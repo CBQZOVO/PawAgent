@@ -1,23 +1,38 @@
-// 内置浏览器 CDP 控制工具：browser_snapshot / browser_act / browser_network / browser_console。
+// 内置浏览器 CDP 控制工具：browser_snapshot / browser_screenshot / browser_act / browser_network / browser_console。
 // 通过桌面端 Electron 主进程写入的 ~/.paw/browser-bridge.json 与本机回环桥通信，
-// 直接操控右侧内置浏览器（自动复用 SSO 登录态），支持 DOM 快照、交互操作、抓包与控制台排错。
-import { readFile } from 'node:fs/promises';
+// 直接操控右侧内置浏览器（自动复用 SSO 登录态），支持 DOM 快照、页面截图、交互操作、抓包与控制台排错。
+import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ToolSchema } from '@paw/kernel';
+import type { ToolResult, ToolSchema } from '@paw/kernel';
+import type { GatewayConfig } from '../gateway/client.js';
+import { modelCanSeeImages } from '../vision.js';
+
+const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 
 const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
 
 export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   {
     name: 'browser_snapshot',
-    description: 'Inspect the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Returns page URL, title, visible text excerpt, and numbered interactive elements (ref=1,2,...) that can be clicked/typed via browser_act. Set screenshot=true to also capture a PNG screenshot path for read_image.',
+    description: 'Inspect the DOM structure and interactive elements of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Returns page URL, title, visible text excerpt, and numbered interactive elements (ref=1,2,...) for browser_act. Note: this returns DOM JSON by default, NOT an image—use browser_screenshot when you need to visually inspect page rendering/layout (or set screenshot=true here to also capture a PNG).',
     parameters: {
       type: 'object',
       properties: {
         tab_id: { type: 'number', description: 'Optional tab webContents ID (defaults to active tab)' },
-        screenshot: { type: 'boolean', description: 'Also capture a PNG screenshot file path (default false)' },
-        summary: { type: 'string', description: '用简体中文简述查看页面什么内容，20字以内' },
+        screenshot: { type: 'boolean', description: 'Also capture a PNG screenshot (default false)' },
+        summary: { type: 'string', description: '用简体中文简述查看页面什么元素或内容，20字以内' },
+      },
+    },
+  },
+  {
+    name: 'browser_screenshot',
+    description: 'Capture a PNG screenshot of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Use this whenever you need to visually verify page rendering, layout, charts, tables, or UI state. Vision models receive the screenshot image directly alongside page URL, title, and screenshotPath (no need to call read_image).',
+    parameters: {
+      type: 'object',
+      properties: {
+        tab_id: { type: 'number', description: 'Optional tab webContents ID (defaults to active tab)' },
+        summary: { type: 'string', description: '用简体中文简述截图查看什么内容，20字以内' },
       },
     },
   },
@@ -123,6 +138,10 @@ export async function executeBrowserControl(
     const data = await callBrowserBridge('/snapshot', args, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
+  if (name === 'browser_screenshot') {
+    const data = await callBrowserBridge('/screenshot', args, signal, bridgeOverride);
+    return JSON.stringify(data, null, 2);
+  }
   if (name === 'browser_act') {
     const data = await callBrowserBridge('/act', args, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
@@ -136,4 +155,45 @@ export async function executeBrowserControl(
     return JSON.stringify(data, null, 2);
   }
   throw new Error(`Unknown browser control tool: ${name}`);
+}
+
+/**
+ * 若 browser_screenshot 或 browser_snapshot(screenshot=true) 返回了本机 PNG 截图，
+ * 且当前主模型支持视觉输入，则直接把图片附在 ToolResult.images 上送达模型，省去额外一次 read_image 往返。
+ * 文本 content 仍保留完整 JSON，供前端卡片渲染缩略图与非视觉模型按需调 read_image。
+ */
+export async function maybeAttachBrowserScreenshot(
+  toolCallId: string,
+  toolName: string,
+  output: string,
+  gateway?: GatewayConfig,
+  canSeeImagesFn: (model: string, gw: GatewayConfig) => Promise<boolean> = modelCanSeeImages,
+): Promise<string | ToolResult> {
+  if (toolName !== 'browser_screenshot' && toolName !== 'browser_snapshot') return output;
+  if (!gateway) return output;
+
+  let screenshotPath = '';
+  try {
+    const parsed = JSON.parse(output) as { screenshotPath?: unknown };
+    if (typeof parsed.screenshotPath === 'string') screenshotPath = parsed.screenshotPath.trim();
+  } catch {
+    return output;
+  }
+  if (!screenshotPath) return output;
+
+  try {
+    if (!(await canSeeImagesFn(gateway.model, gateway))) return output;
+    const st = await stat(screenshotPath);
+    if (!st.isFile() || st.size === 0 || st.size > MAX_SCREENSHOT_BYTES) return output;
+    const buf = await readFile(screenshotPath);
+    const dataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+    const label = `${toolName}: ${path.basename(screenshotPath)}`;
+    return {
+      tool_call_id: toolCallId,
+      content: output,
+      images: [{ url: dataUrl, label }],
+    };
+  } catch {
+    return output;
+  }
 }

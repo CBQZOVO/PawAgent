@@ -51,7 +51,11 @@ const ARCHIVE_HEAD_RE = /^归档[:：]\s*(.+)$/;
 const ARCHIVE_SUMMARY_RE = /^条目\s+(.+)$/;
 const ARCHIVE_ENTRY_RE = /^([-d])\s+(\S+)\s+(.+)$/;
 const ARCHIVE_READ_HEAD_RE = /^\[archive_read\]\s+(.+?)\s*!\s*(.+?)(?:\s*[（(]([^）)]+)[）)])?\s*$/;
-const STEER_IMG_RE = /\[附带图片[:：]\s*([^(\]]+?)(?:\s*\([^)]*\))?\]/g;
+const STEER_ATT_RE = /\[附带(?:图片|文件)[:：]\s*([^\]]+)\]/g;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function basenameOf(p: string): string {
   return p.replace(/\\/g, '/').split('/').filter(Boolean).pop() || p;
@@ -151,19 +155,33 @@ export function parseArchiveReadOutput(text: string): ArchiveReadParsed | null {
   };
 }
 
-/** 清理 user_steer 里系统注入的 `[附带图片: ...]` 路径提示，拆出纯用户文案与附件名 */
+/**
+ * 清理 user_steer 里系统注入的 `[附带图片/文件: ...]` 路径/送达提示，
+ * 并剥离正文里已被独立渲染成 chip 的 `@"filename"` / `@image#N:filename` 占位符。
+ */
 export function parseUserSteer(raw: string): UserSteerParsed {
   const attachments: string[] = [];
-  const text = raw
-    .replace(STEER_IMG_RE, (_all, name: string) => {
-      const clean = name.trim();
-      if (clean && !attachments.includes(clean)) attachments.push(clean);
+  let text = raw
+    .replace(STEER_ATT_RE, (_all, inner: string) => {
+      // 剥离系统追加的半角/全角括号说明（如 `（画面已随本提醒一并送达...）` 或 `(/path/..., 需要查看画面)`）
+      const clean = inner.replace(/\s*[(\（][^)\）]*[)\）]\s*$/, '').trim();
+      if (clean) attachments.push(clean);
       return '';
     })
     // 处理标题被截断时残余的 `[附带图片: image.png (/Users/...`
-    .replace(/\[附带图片[:：][^\]]*$/, '')
-    .trim();
-  return { text, attachments };
+    .replace(/\[附带(?:图片|文件)[:：][^\]]*$/, '');
+
+  if (attachments.length > 0) {
+    for (const name of new Set(attachments)) {
+      const esc = escapeRegExp(name);
+      text = text.replace(new RegExp(`(?:@"${esc}"|@image#\\d+:${esc})`, 'g'), '');
+    }
+    text = text
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/^[ \t]+|[ \t]+$/gm, '');
+  }
+
+  return { text: text.trim(), attachments };
 }
 
 /**

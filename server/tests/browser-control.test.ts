@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -9,7 +9,7 @@ import path from 'node:path';
 const dataDir = mkdtempSync(path.join(tmpdir(), 'paw-browser-control-data-'));
 process.env.PAW_DATA_DIR = dataDir;
 
-const { executeBrowserControl } = await import('../src/tools/browser-control.js');
+const { executeBrowserControl, maybeAttachBrowserScreenshot } = await import('../src/tools/browser-control.js');
 const {
   sanitizeGlobalAllow,
   formatApprovalPrompt,
@@ -35,14 +35,16 @@ const test = async (label: string, fn: () => Promise<void> | void) => {
 
 await test('webPlugin 注册 browser_* 工具且权限系统保护 browser_act', () => {
   const names = webPlugin.tools.map((t) => t.schema.name);
-  for (const n of ['open_browser', 'browser_snapshot', 'browser_act', 'browser_network', 'browser_console']) {
+  for (const n of ['open_browser', 'browser_snapshot', 'browser_screenshot', 'browser_act', 'browser_network', 'browser_console']) {
     assert.ok(names.includes(n), `missing tool ${n}`);
   }
   const snap = webPlugin.tools.find((t) => t.schema.name === 'browser_snapshot')!;
+  const shot = webPlugin.tools.find((t) => t.schema.name === 'browser_screenshot')!;
   const act = webPlugin.tools.find((t) => t.schema.name === 'browser_act')!;
   assert.equal(snap.meta?.readOnly, true);
+  assert.equal(shot.meta?.readOnly, true);
   assert.equal(act.meta?.mutating, true);
-  assert.deepEqual(sanitizeGlobalAllow(['browser_snapshot', 'browser_act']), ['browser_snapshot']);
+  assert.deepEqual(sanitizeGlobalAllow(['browser_snapshot', 'browser_screenshot', 'browser_act']), ['browser_snapshot', 'browser_screenshot']);
   const prompt = formatApprovalPrompt('browser_act', { action: 'click', ref: 3 });
   assert.ok(prompt.title.includes('click'));
   assert.ok(prompt.detail.includes('ref=3'));
@@ -74,6 +76,11 @@ await test('主路径：executeBrowserControl 通过 Bearer Token 与回环桥�
     const netJson = JSON.parse(netOut);
     assert.equal(netJson.endpoint, '/network');
     assert.equal(netJson.echo.url_pattern, 'getCardData');
+
+    const shotOut = await executeBrowserControl('browser_screenshot', { tab_id: 2 }, undefined, bridge);
+    const shotJson = JSON.parse(shotOut);
+    assert.equal(shotJson.endpoint, '/screenshot');
+    assert.equal(shotJson.echo.tab_id, 2);
 
     await assert.rejects(
       () => executeBrowserControl('browser_snapshot', {}, undefined, { url: bridge.url, token: 'wrong' }),
@@ -218,6 +225,36 @@ await test('回归：browser_act 可在已登录页面执行任意 JS，不能�
   const resolved = resolveApproval('s-guard', ask.id!, 'allow_session');
   assert.equal(resolved.effectiveDecision, 'allow_once', '服务端应把 allow_session 强制降级为 allow_once');
   await pending;
+});
+
+await test('主路径：browser_screenshot 在视觉模型下直接附带截图原图，非视觉模型保留纯 JSON', async () => {
+  const fakePngPath = path.join(dataDir, 'shot-123.png');
+  const fakePngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  writeFileSync(fakePngPath, fakePngBytes);
+
+  const jsonOutput = JSON.stringify({
+    tabId: 2,
+    url: 'http://localhost:5200/#/main',
+    title: '企业数字化云平台',
+    screenshotPath: fakePngPath,
+    width: 1280,
+    height: 800,
+    sizeBytes: fakePngBytes.length,
+  }, null, 2);
+
+  const gw = { baseUrl: 'http://127.0.0.1:1', apiKey: 'k', model: 'vision-model' };
+  const attached = await maybeAttachBrowserScreenshot('call-shot-1', 'browser_screenshot', jsonOutput, gw, async () => true);
+  assert.equal(typeof attached, 'object');
+  if (typeof attached === 'object') {
+    assert.equal(attached.tool_call_id, 'call-shot-1');
+    assert.equal(attached.content, jsonOutput);
+    assert.equal(attached.images?.length, 1);
+    assert.equal(attached.images?.[0].label, 'browser_screenshot: shot-123.png');
+    assert.ok(attached.images?.[0].url.startsWith('data:image/png;base64,'));
+  }
+
+  const plain = await maybeAttachBrowserScreenshot('call-shot-2', 'browser_screenshot', jsonOutput, gw, async () => false);
+  assert.equal(plain, jsonOutput);
 });
 
 rmSync(dataDir, { recursive: true, force: true });

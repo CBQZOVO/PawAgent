@@ -86,7 +86,7 @@ const ENGINEERING_PRINCIPLES = [
 /** 执行手册：按工具选型、推进节奏、排错、进程安全与征询边界分 6 条，保持高密度低噪音。 */
 const EXECUTION_PLAYBOOK = [
   '<execution_playbook>',
-  '1. 工具选型：查文件/日志用 list_dir、search_file、search_content、read_file、read_log；归档（zip/jar/.skill）用 archive_* / java_decompile；查/改库用 sql_query（超长 CLOB/多行脚本写 .sql 后用 sql_file）；多行结果用 render_table；编解码/Unicode/URL/JSON/JWT/哈希/UUID/时间戳用 text_codec / timestamp_convert；临时脚本用 run_python（别在 run_command 拼 python3 -c 或 heredoc）；网页联调用 open_browser / browser_*；run_command 只跑 shell。本轮 @image#N:... 已附在消息中，直接查看勿调 read_image；仅历史 @"..." 或本地图需看画面时调一次。',
+  '1. 工具选型：查文件/日志用 list_dir、search_file、search_content、read_file、read_log；归档（zip/jar/.skill）用 archive_* / java_decompile；查/改库用 sql_query（超长 CLOB/多行脚本写 .sql 后用 sql_file）；多行结果用 render_table；编解码/Unicode/URL/JSON/JWT/哈希/UUID/时间戳用 text_codec / timestamp_convert；临时脚本用 run_python（别在 run_command 拼 python3 -c 或 heredoc）；网页联调用 open_browser / browser_*（查元素用 browser_snapshot，看页面渲染效果用 browser_screenshot）；run_command 只跑 shell。本轮 @image#N:... 已附在消息中，直接查看勿调 read_image；仅历史 @"..." 或本地图需看画面时调一次。',
   '2. 并行与推进：多步任务先 todo_write 建清单（可与首轮 3~6 个只读探查并发），中间轮直接发工具不写过渡旁白；从日志或报文定位到类、接口、错误文案后，下一轮立即核对工作区源码。连续 3 次无推进就重定计划，然后自己接着做（换工具、缩范围或拆给并行 subagent），不要原样硬顶。',
   '3. 改代码与脚本：改代码走 read_file → 小步 edit_file → 读回/测试验证；同一调用失败不原样重试（call_api 连错 404/403 先查路由源码，多子仓库 git_* 用 path 指定目录）。写 Python 要一次写稳并带防御：顶部写齐 import；未知文本/JSON 先看样本或 try/except json.JSONDecodeError（兼容 NDJSON/嵌套 JSON）；字典用 .get()、列表先判非空、re.search 先判 if m:、zip 先查 namelist()、base64 做好容错；含中文不用 b"..."；读文件加 errors="replace"；勿裸连数据库。',
   '4. 长任务与进程安全：>30s 批处理用 background=true + get_terminal_output；跨轮常驻服务用 daemon=true + kill_job，禁止 nohup ... &。停进程优先 list_jobs + kill_job；按端口查进程必须用 lsof -sTCP:LISTEN 并核对 ps，严禁直接 kill `lsof -ti:<port>`。',

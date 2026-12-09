@@ -1538,6 +1538,21 @@ button { font-family: inherit; cursor: pointer; }
   white-space: pre-wrap; word-break: break-word;
 }
 
+/* BrowserCard（browser_screenshot / browser_snapshot）：页面截图预览 */
+.bv-output { padding: 0; font-family: inherit; }
+.bv-shot-body { padding: 10px 12px; display: flex; justify-content: flex-start; }
+.bv-shot-box {
+  max-width: 100%; padding: 4px; border: 1px solid var(--line);
+  border-radius: 8px; background: #f8fafc;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.bv-shot-box.is-clickable { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.bv-shot-box.is-clickable:hover { border-color: var(--brand); box-shadow: 0 2px 8px rgb(15 23 42 / 8%); }
+.bv-shot-img {
+  display: block; max-width: 100%; max-height: 360px; object-fit: contain; border-radius: 5px;
+}
+.bv-json-output { border-top: 1px solid var(--line-light); }
+
 /* TableCard（render_table / sql_query）：交互式结果集表格 */
 .tbl-icon-sql { color: #0284c7; flex: 0 0 auto; }
 .tbl-engine-pill {

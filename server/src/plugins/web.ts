@@ -7,7 +7,11 @@ import { WEB_FETCH_SCHEMA, webFetch } from '../tools/web-fetch.js';
 import { getStaticHtmlServer } from '../static-html-server.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import { matchConnectionByUrl, resolveBusinessPageUrl } from '../connections.js';
-import { BROWSER_CONTROL_SCHEMAS, executeBrowserControl } from '../tools/browser-control.js';
+import {
+  BROWSER_CONTROL_SCHEMAS,
+  executeBrowserControl,
+  maybeAttachBrowserScreenshot,
+} from '../tools/browser-control.js';
 import type { ServerToolExecCtx } from './types.js';
 
 export const WEB_SEARCH_SCHEMA: ToolSchema = {
@@ -197,8 +201,10 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
         mutating: schema.name === 'browser_act',
         prunable: true,
       },
-      execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
-        executeBrowserControl(schema.name, args, ctx.signal),
+      execute: async (args: Record<string, unknown>, id: string, ctx: ServerToolExecCtx) => {
+        const output = await executeBrowserControl(schema.name, args, ctx.signal);
+        return maybeAttachBrowserScreenshot(id, schema.name, output, ctx.gateway);
+      },
     })),
   ],
 };

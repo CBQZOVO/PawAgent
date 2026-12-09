@@ -234,6 +234,21 @@ function startBrowserBridge(app, options = {}) {
     res.end(payload);
   }
 
+  async function captureViewScreenshot(view) {
+    const img = await view.wc.capturePage();
+    const png = img.toPNG();
+    const size = typeof img.getSize === 'function' ? img.getSize() : undefined;
+    const dir = path.join(os.tmpdir(), 'paw-browser-shots');
+    fs.mkdirSync(dir, { recursive: true });
+    const screenshotPath = path.join(dir, `shot-${Date.now()}.png`);
+    fs.writeFileSync(screenshotPath, png);
+    return {
+      screenshotPath,
+      ...(size && size.width > 0 && size.height > 0 ? { width: size.width, height: size.height } : {}),
+      sizeBytes: png.length,
+    };
+  }
+
   const server = http.createServer(async (req, res) => {
     if (req.headers.authorization !== `Bearer ${token}`) {
       return sendJson(res, 401, { error: 'Unauthorized' });
@@ -279,15 +294,21 @@ function startBrowserBridge(app, options = {}) {
 
       if (urlPath === '/snapshot') {
         const snap = await view.wc.executeJavaScript(SNAPSHOT_SCRIPT, true);
-        let screenshotPath;
+        let shot;
         if (body.screenshot === true) {
-          const img = await view.wc.capturePage();
-          const dir = path.join(os.tmpdir(), 'paw-browser-shots');
-          fs.mkdirSync(dir, { recursive: true });
-          screenshotPath = path.join(dir, `shot-${Date.now()}.png`);
-          fs.writeFileSync(screenshotPath, img.toPNG());
+          shot = await captureViewScreenshot(view);
         }
-        return sendJson(res, 200, { tabId: view.wc.id, ...snap, ...(screenshotPath ? { screenshotPath } : {}) });
+        return sendJson(res, 200, { tabId: view.wc.id, ...snap, ...(shot || {}) });
+      }
+
+      if (urlPath === '/screenshot') {
+        const shot = await captureViewScreenshot(view);
+        return sendJson(res, 200, {
+          tabId: view.wc.id,
+          url: view.wc.getURL(),
+          title: view.wc.getTitle(),
+          ...shot,
+        });
       }
 
       if (urlPath === '/act') {

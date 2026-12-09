@@ -10,6 +10,7 @@ import {
   parseUserSteer,
 } from '../src/lib/extra-cards.js';
 import { buildLocalImageUrl, parseReadImageResult, stripAttachmentHash } from '../src/lib/read-image.js';
+import { parseBrowserVisualResult } from '../src/lib/browser-card.js';
 
 let pass = 0;
 let total = 0;
@@ -107,7 +108,7 @@ test('回归：memory_search / archive_list / archive_read / user_steer / docker
   assert.equal(arcRead.body, '{"ok":true}');
 
   const steer = parseUserSteer('@"image.png"好了好了\n\n[附带图片: image.png (/Users/bollo/.paw/attachments/1.png, 需要查看画面)]');
-  assert.equal(steer.text, '@"image.png"好了好了');
+  assert.equal(steer.text, '好了好了');
   assert.deepEqual(steer.attachments, ['image.png']);
 
   const cliTbl = parseCliFixedTable([
@@ -153,6 +154,55 @@ test('回归：read_image 解析器剥离内部回执文案与 12 位哈希前�
   assert.equal(described.mode, 'described');
   assert.equal(described.displayName, 'ui.png');
   assert.equal(described.description, '页面顶部是导航栏，中间是一个包含 6 列的数据表格。');
+});
+
+test('主路径：parseBrowserVisualResult 解析 browser_screenshot 与 browser_snapshot 截图预览信息', () => {
+  const shot = parseBrowserVisualResult(JSON.stringify({
+    tabId: 2,
+    url: 'http://localhost:5200/#/main',
+    title: '企业数字化云平台',
+    screenshotPath: '/tmp/paw-browser-shots/shot-1700.png',
+    width: 1280,
+    height: 800,
+    sizeBytes: 153600,
+  }));
+  assert.equal(shot.title, '企业数字化云平台');
+  assert.equal(shot.url, 'http://localhost:5200/#/main');
+  assert.equal(shot.dimensions, '1280×800');
+  assert.equal(shot.sizeText, '150.0 KB');
+  assert.equal(
+    shot.previewUrl,
+    '/api/fs/raw?root=%2Ftmp%2Fpaw-browser-shots&path=shot-1700.png',
+  );
+
+  const snap = parseBrowserVisualResult(JSON.stringify({
+    tabId: 2,
+    url: 'http://localhost:5200/#/main',
+    title: '企业数字化云平台',
+    elements: [{ ref: 1, tag: 'input' }, { ref: 2, tag: 'a' }],
+  }));
+  assert.equal(snap.elementCount, 2);
+  assert.equal(snap.previewUrl, '');
+});
+
+test('回归：中途提醒剥离 @"image.png" 占位符与全角括号系统送达提示', () => {
+  const s1 = parseUserSteer(
+    '@"image.png"可以了\n\n[附带图片：image.png（画面已随本提醒一并送达，请直接查看，无需调用 read_image）]',
+  );
+  assert.equal(s1.text, '可以了');
+  assert.deepEqual(s1.attachments, ['image.png']);
+
+  const s2 = parseUserSteer(
+    '@"image.png"@"image.png"再看一眼\n\n[附带图片：image.png（画面已随本提醒一并送达）]\n[附带图片：image.png（画面已随本提醒一并送达）]',
+  );
+  assert.equal(s2.text, '再看一眼');
+  assert.deepEqual(s2.attachments, ['image.png', 'image.png']);
+
+  const s3 = parseUserSteer(
+    '@"截图 (1).png"\n\n[附带图片：截图 (1).png（画面已随本提醒一并送达，请直接查看，无需调用 read_image）]',
+  );
+  assert.equal(s3.text, '');
+  assert.deepEqual(s3.attachments, ['截图 (1).png']);
 });
 
 console.log(`\n${pass}/${total} 通过`);

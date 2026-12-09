@@ -115,7 +115,8 @@ export function toolStepSummary(
     }
     case 'web_fetch': return one(a.url) ? `读取网页 ${one(a.url)}` : '读取网页';
     case 'open_browser': return one(a.url) ? `打开网页 ${one(a.url)}` : '打开内置浏览器';
-    case 'browser_snapshot': return '查看内置浏览器页面快照';
+    case 'browser_snapshot': return '查看内置浏览器页面元素';
+    case 'browser_screenshot': return '截取内置浏览器页面';
     case 'browser_act': return one(a.action) ? `操作浏览器：${one(a.action)}` : '操作内置浏览器';
     case 'browser_network': return one(a.url_pattern) ? `抓包筛选 ${one(a.url_pattern)}` : '查看浏览器网络请求';
     case 'browser_console': return '查看浏览器控制台日志';
