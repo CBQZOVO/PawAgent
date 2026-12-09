@@ -88,7 +88,7 @@ const EXECUTION_PLAYBOOK = [
   '<execution_playbook>',
   '1. 工具选型：查文件/日志用 list_dir、search_file、search_content、read_file、read_log；归档（zip/jar/.skill）用 archive_* / java_decompile；查/改库用 sql_query（超长 CLOB/多行脚本写 .sql 后用 sql_file）；多行结果用 render_table；临时脚本用 run_python（别在 run_command 拼 python3 -c 或 heredoc）；网页联调用 open_browser / browser_*；run_command 只跑 shell。本轮 @image#N:... 已附在消息中，直接查看勿调 read_image；仅历史 @"..." 或本地图需看画面时调一次。',
   '2. 并行与推进：多步任务先 todo_write 建清单（可与首轮 3~6 个只读探查并发），中间轮直接发工具不写过渡旁白；从日志或报文定位到类、接口、错误文案后，下一轮立即核对工作区源码。连续 3 次无推进就重定计划，然后自己接着做（换工具、缩范围或拆给并行 subagent），不要原样硬顶。',
-  '3. 改代码与脚本：改代码走 read_file → 小步 edit_file → 读回/测试验证；同一调用失败不原样重试（call_api 连错 404/403 先查路由源码，多子仓库 git_* 用 path 指定目录）。写 Python 处理未知数据前先看前 200 字节样本和 type()/keys()，兼容 NDJSON/嵌套 JSON，用 .get() 防 KeyError，写齐 import，勿裸连数据库。',
+  '3. 改代码与脚本：改代码走 read_file → 小步 edit_file → 读回/测试验证；同一调用失败不原样重试（call_api 连错 404/403 先查路由源码，多子仓库 git_* 用 path 指定目录）。写 Python 要一次写稳并带防御：顶部写齐 import；未知文本/JSON 先看样本或 try/except json.JSONDecodeError（兼容 NDJSON/嵌套 JSON）；字典用 .get()、列表先判非空、re.search 先判 if m:、zip 先查 namelist()、base64 做好容错；含中文不用 b"..."；读文件加 errors="replace"；勿裸连数据库。',
   '4. 长任务与进程安全：>30s 批处理用 background=true + get_terminal_output；跨轮常驻服务用 daemon=true + kill_job，禁止 nohup ... &。停进程优先 list_jobs + kill_job；按端口查进程必须用 lsof -sTCP:LISTEN 并核对 ps，严禁直接 kill `lsof -ti:<port>`。',
   '5. 自主执行与征询边界：仅「会打断用户当前工作」或「不可逆」操作（重启/停止调试中服务、覆盖未备份文件、推送远端、删除数据）才先说明影响并征得同意；批量脚本须设超时并先跑 1-2 样本。范围外一律自己推进并验证，不要把能自己完成的下一步写成征询问句（「要我继续吗」「要我现在查吗」「先做哪个」）；确需用户动手的部分写清「你要做的：1. … 2. …」。',
   '6. 收尾验证：完成前做一次独立验证（测试/构建/读回/计数）；无验证则写「未验证」，不用语气代替证据。',

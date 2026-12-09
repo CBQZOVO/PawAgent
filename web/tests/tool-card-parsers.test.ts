@@ -9,6 +9,7 @@ import {
   parseMemorySearchOutput,
   parseUserSteer,
 } from '../src/lib/extra-cards.js';
+import { buildLocalImageUrl, parseReadImageResult, stripAttachmentHash } from '../src/lib/read-image.js';
 
 let pass = 0;
 let total = 0;
@@ -118,6 +119,40 @@ test('回归：memory_search / archive_list / archive_read / user_steer / docker
   assert.deepEqual(cliTbl.headers, ['CONTAINER ID', 'IMAGE', 'STATUS', 'NAMES']);
   assert.equal(cliTbl.rows.length, 2);
   assert.equal(cliTbl.rows[0][3], 'paw-rag');
+});
+
+test('回归：read_image 解析器剥离内部回执文案与 12 位哈希前缀，提取分辨率/关注重点与缩略图地址', () => {
+  assert.equal(stripAttachmentHash('5901c2eb7218-image.png'), 'image.png');
+  assert.equal(stripAttachmentHash('normal.png'), 'normal.png');
+
+  const url = buildLocalImageUrl('/Users/bollo/.paw/attachments/sess1/5901c2eb7218-image.png');
+  assert.equal(
+    url,
+    '/api/fs/raw?root=%2FUsers%2Fbollo%2F.paw%2Fattachments%2Fsess1&path=5901c2eb7218-image.png',
+  );
+
+  const direct = parseReadImageResult(
+    {
+      path: '/Users/bollo/.paw/attachments/sess1/5901c2eb7218-image.png',
+      question: '看表格列结构',
+    },
+    '已读取图片 5901c2eb7218-image.png（1920×1080 · PNG · 248KB），画面紧随本条工具结果之后以 [read_image: 5901c2eb7218-image.png] 呈现，请直接查看画面并继续，无需重复调用 read_image。\n\n用户特别关注：看表格列结构',
+  );
+  assert.equal(direct.mode, 'direct');
+  assert.equal(direct.displayName, 'image.png');
+  assert.equal(direct.dimensions, '1920×1080');
+  assert.equal(direct.format, 'PNG');
+  assert.equal(direct.sizeText, '248KB');
+  assert.equal(direct.question, '看表格列结构');
+  assert.equal(direct.description, undefined, '视觉直读模式不把内部回执原文当作画面描述');
+
+  const described = parseReadImageResult(
+    { path: '/work/demo/ui.png' },
+    '页面顶部是导航栏，中间是一个包含 6 列的数据表格。',
+  );
+  assert.equal(described.mode, 'described');
+  assert.equal(described.displayName, 'ui.png');
+  assert.equal(described.description, '页面顶部是导航栏，中间是一个包含 6 列的数据表格。');
 });
 
 console.log(`\n${pass}/${total} 通过`);

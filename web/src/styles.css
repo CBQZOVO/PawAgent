@@ -849,6 +849,21 @@ button { font-family: inherit; cursor: pointer; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sc-meta-summary { margin-left: auto; color: var(--text-placeholder); font-size: 11.5px; }
+.sc-flag-pill {
+  flex: 0 0 auto; font-size: 10.5px; color: var(--text-secondary);
+  background: rgb(15 23 42 / 5%); border-radius: 999px; padding: 1px 7px;
+}
+.sc-fold-btn {
+  flex: 0 0 auto; border: 0; background: none; padding: 0; margin: 0;
+  color: var(--text-placeholder); cursor: pointer; display: inline-flex; align-items: center;
+}
+.sc-fold-btn:hover { color: var(--ink); }
+.sc-compact-list { padding: 4px 0; }
+.sc-compact-row {
+  display: flex; align-items: center; gap: 6px; padding: 5px 12px;
+}
+.sc-compact-row + .sc-compact-row { border-top: 1px solid var(--line-light); }
+.sc-compact-row:hover { background: #f8fafd; }
 .sc-file + .sc-file { border-top: 1px solid var(--line); }
 .sc-file-head {
   display: flex; align-items: center; gap: 6px; padding: 6px 12px;
@@ -1462,6 +1477,66 @@ button { font-family: inherit; cursor: pointer; }
 /* ImageCard 精致预览区 */
 .gen-image-wrap { padding: 12px; background: #f8fafd; display: flex; justify-content: center; }
 .image-dl-btn { margin-left: 4px; }
+
+/* ReadImageCard（read_image）：缩略图预览 + 元信息 + 关注重点 */
+.ri-head-icon { color: #d97706; flex: 0 0 auto; }
+.ri-output { padding: 0; font-family: inherit; }
+.ri-meta-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 7px 12px; background: var(--soft); border-bottom: 1px solid var(--line-light);
+}
+.ri-meta-file {
+  display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1;
+}
+.ri-file-name {
+  font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink);
+  flex: 0 0 auto;
+}
+.ri-file-dir {
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-placeholder);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+}
+.ri-meta-tags { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.ri-tag {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary);
+  background: rgb(15 23 42 / 5%); border-radius: 999px; padding: 1px 7px;
+}
+.ri-tag.is-mode { font-family: inherit; color: var(--brand); background: var(--brand-soft); }
+.ri-body {
+  display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px;
+}
+.ri-body.has-both { flex-wrap: wrap; }
+.ri-thumb-box {
+  flex: 0 0 auto; max-width: 240px; padding: 4px; border: 1px solid var(--line);
+  border-radius: 8px; background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50% / 12px 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.ri-thumb-box.is-clickable { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.ri-thumb-box.is-clickable:hover { border-color: var(--brand); box-shadow: 0 2px 8px rgb(15 23 42 / 8%); }
+.ri-thumb {
+  display: block; max-width: 230px; max-height: 150px; object-fit: contain; border-radius: 5px;
+}
+.ri-focus {
+  flex: 1 1 220px; min-width: 0; padding: 8px 10px;
+  background: #f8fafd; border: 1px solid var(--line-light); border-radius: 8px;
+}
+.ri-focus-label {
+  font-size: 11px; font-weight: 600; color: var(--text-placeholder); margin-bottom: 4px;
+}
+.ri-focus-text {
+  font-size: 12.5px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; word-break: break-word;
+}
+.ri-desc-wrap { border-top: 1px solid var(--line-light); }
+.ri-desc-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 12px; background: var(--soft); font-size: 11.5px; color: var(--text-secondary);
+}
+.ri-desc-text {
+  margin: 0; padding: 10px 12px; max-height: 280px; overflow: auto;
+  font-family: inherit; font-size: 12.5px; line-height: 1.6; color: var(--ink);
+  white-space: pre-wrap; word-break: break-word;
+}
 
 /* TableCard（render_table / sql_query）：交互式结果集表格 */
 .tbl-icon-sql { color: #0284c7; flex: 0 0 auto; }

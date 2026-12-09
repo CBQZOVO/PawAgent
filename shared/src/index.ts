@@ -97,6 +97,10 @@ export function toolStepSummary(
   const path = one(a.path) || one(a.root) || one(a.dir);
   switch (name) {
     case 'read_file': return path ? `读取 ${fileLabel(path) || path}` : '读取文件';
+    case 'read_image': {
+      const label = fileLabel(path).replace(/^[0-9a-f]{12}-/i, '');
+      return label ? `查看图片 ${label}` : '查看图片';
+    }
     case 'read_log': return path ? `查看日志 ${fileLabel(path) || path}` : '查看日志';
     case 'write_file': return path ? `写入 ${fileLabel(path) || path}` : '写入文件';
     case 'edit_file': return path ? `编辑 ${fileLabel(path) || path}` : '编辑文件';

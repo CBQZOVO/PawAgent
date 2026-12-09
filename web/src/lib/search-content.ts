@@ -4,6 +4,8 @@
  * 同时提供安全的命中词高亮切分。
  */
 
+export type SearchContentMode = 'content' | 'files_with_matches' | 'count';
+
 export interface SearchContentLine {
   lineNo: number;
   text: string;
@@ -19,6 +21,7 @@ export interface SearchContentFile {
 }
 
 export interface SearchContentResult {
+  mode: SearchContentMode;
   files: SearchContentFile[];
   totalMatches: number;
   truncatedNote?: string;
@@ -32,7 +35,11 @@ export interface HighlightSegment {
 /** 匹配 search_content 的单行输出：`file:14: text`（命中）或 `file-13- text`（上下文） */
 const HIT_LINE_RE = /^(.+?):(\d+):(?: ([\s\S]*))?$/;
 const CTX_LINE_RE = /^(.+?)-(\d+)-(?: ([\s\S]*))?$/;
-const TRUNCATED_RE = /^…\s*命中超过\s*\d+\s*条/;
+/** count 模式输出：`file: 12` */
+const COUNT_LINE_RE = /^((?:\/|[A-Za-z]:[\\/]).+?):\s*(\d+)$/;
+/** files_with_matches 模式输出：绝对路径单行 */
+const FILE_ONLY_RE = /^(?:\/|[A-Za-z]:[\\/])[^\r\n]+$/;
+const TRUNCATED_RE = /^…\s*(?:命中(?:文件)?超过|共\s*\d+\s*个文件命中)/;
 
 function splitPath(filePath: string): { dir: string; name: string } {
   const normalized = filePath.replace(/\\/g, '/');
@@ -83,15 +90,95 @@ function commonDirPrefix(dirs: string[]): string {
   return first.slice(0, len).join('/');
 }
 
+function finalizeFiles(
+  entries: Array<{ filePath: string; matchCount: number; hunks: SearchContentLine[][] }>,
+  searchRoot?: string,
+): { files: SearchContentFile[]; totalMatches: number } {
+  const withParts = entries.map((entry) => {
+    const { dir, name } = splitPath(entry.filePath);
+    return { ...entry, dir, fileName: name };
+  });
+
+  // 决定相对基准：优先使用有效的目录型 searchRoot，其次多文件公共前缀
+  let baseDir = '';
+  if (searchRoot) {
+    const normRoot = searchRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    const allUnderRoot = normRoot && withParts.every((e) => e.dir === normRoot || e.dir.startsWith(normRoot + '/'));
+    if (allUnderRoot) baseDir = normRoot;
+  }
+  if (!baseDir && withParts.length >= 2) {
+    const uniqueDirs = Array.from(new Set(withParts.map((e) => e.dir).filter(Boolean)));
+    baseDir = commonDirPrefix(uniqueDirs);
+  }
+
+  let totalMatches = 0;
+  const files: SearchContentFile[] = withParts.map((e) => {
+    totalMatches += e.matchCount;
+    return {
+      filePath: e.filePath,
+      fileName: e.fileName,
+      dirDisplay: shortenDirPath(e.dir, baseDir),
+      matchCount: e.matchCount,
+      hunks: e.hunks,
+    };
+  });
+  return { files, totalMatches };
+}
+
 /**
- * 解析 search_content 输出；若无法识别出任何命中行（如「没有命中」「路径不存在」等提示），返回 null。
+ * 解析 search_content 输出；支持 content / files_with_matches / count 三种输出模式。
+ * 若无法识别出任何命中（如「没有命中」「路径不存在」等提示），返回 null。
  */
-export function parseSearchContentOutput(text: string, searchRoot?: string): SearchContentResult | null {
+export function parseSearchContentOutput(
+  text: string,
+  searchRoot?: string,
+  outputMode?: SearchContentMode,
+): SearchContentResult | null {
   if (!text || !text.trim()) return null;
 
   const rawLines = text.replace(/\r\n/g, '\n').split('\n');
   let truncatedNote: string | undefined;
+  const bodyLines: string[] = [];
 
+  for (const raw of rawLines) {
+    if (!raw) continue;
+    if (TRUNCATED_RE.test(raw)) {
+      truncatedNote = raw.trim();
+      continue;
+    }
+    bodyLines.push(raw);
+  }
+  if (!bodyLines.length) return null;
+
+  // 1) count 模式：`path: N`
+  if (outputMode === 'count' || (!outputMode && bodyLines.every((l) => COUNT_LINE_RE.test(l) && !HIT_LINE_RE.test(l)))) {
+    const entries: Array<{ filePath: string; matchCount: number; hunks: SearchContentLine[][] }> = [];
+    for (const raw of bodyLines) {
+      const m = COUNT_LINE_RE.exec(raw);
+      if (!m) return null;
+      entries.push({ filePath: m[1], matchCount: Number(m[2]), hunks: [] });
+    }
+    if (!entries.length) return null;
+    const { files, totalMatches } = finalizeFiles(entries, searchRoot);
+    return { mode: 'count', files, totalMatches, truncatedNote };
+  }
+
+  // 2) files_with_matches 模式：每行一个绝对路径
+  if (
+    outputMode === 'files_with_matches'
+    || (!outputMode && bodyLines.every((l) => FILE_ONLY_RE.test(l) && !HIT_LINE_RE.test(l) && !CTX_LINE_RE.test(l)))
+  ) {
+    const entries: Array<{ filePath: string; matchCount: number; hunks: SearchContentLine[][] }> = [];
+    for (const raw of bodyLines) {
+      if (!FILE_ONLY_RE.test(raw)) return null;
+      entries.push({ filePath: raw, matchCount: 1, hunks: [] });
+    }
+    if (!entries.length) return null;
+    const { files, totalMatches } = finalizeFiles(entries, searchRoot);
+    return { mode: 'files_with_matches', files, totalMatches, truncatedNote };
+  }
+
+  // 3) 默认 content 模式
   const fileMap = new Map<string, { filePath: string; matchCount: number; hunks: SearchContentLine[][] }>();
   const fileOrder: string[] = [];
   let lastFilePath = '';
@@ -124,14 +211,9 @@ export function parseSearchContentOutput(text: string, searchRoot?: string): Sea
     pendingBreak = false;
   };
 
-  for (const raw of rawLines) {
+  for (const raw of bodyLines) {
     if (raw === '--') {
       pendingBreak = true;
-      continue;
-    }
-    if (!raw) continue;
-    if (TRUNCATED_RE.test(raw)) {
-      truncatedNote = raw.trim();
       continue;
     }
 
@@ -149,49 +231,23 @@ export function parseSearchContentOutput(text: string, searchRoot?: string): Sea
 
   if (!parsedAny || fileOrder.length === 0) return null;
 
-  const entries = fileOrder.map((p) => {
-    const entry = fileMap.get(p)!;
-    const { dir, name } = splitPath(entry.filePath);
-    return { ...entry, dir, fileName: name };
-  });
-
-  // 决定相对基准：优先使用有效的目录型 searchRoot，其次多文件公共前缀
-  let baseDir = '';
-  if (searchRoot) {
-    const normRoot = searchRoot.replace(/\\/g, '/').replace(/\/+$/, '');
-    const allUnderRoot = normRoot && entries.every((e) => e.dir === normRoot || e.dir.startsWith(normRoot + '/'));
-    if (allUnderRoot) baseDir = normRoot;
-  }
-  if (!baseDir && entries.length >= 2) {
-    const uniqueDirs = Array.from(new Set(entries.map((e) => e.dir).filter(Boolean)));
-    baseDir = commonDirPrefix(uniqueDirs);
-  }
-
-  let totalMatches = 0;
-  const files: SearchContentFile[] = entries.map((e) => {
-    totalMatches += e.matchCount;
-    return {
-      filePath: e.filePath,
-      fileName: e.fileName,
-      dirDisplay: shortenDirPath(e.dir, baseDir),
-      matchCount: e.matchCount,
-      hunks: e.hunks,
-    };
-  });
-
-  return { files, totalMatches, truncatedNote };
+  const entries = fileOrder.map((p) => fileMap.get(p)!);
+  const { files, totalMatches } = finalizeFiles(entries, searchRoot);
+  return { mode: 'content', files, totalMatches, truncatedNote };
 }
 
-/** 按搜索正则把单行文本切成普通段与高亮段；正则无效或空串时原样返回 */
+/** 按搜索正则或字面量把单行文本切成普通段与高亮段；正则无效或空串时原样返回 */
 export function splitMatchHighlights(
   text: string,
   pattern?: string,
   caseSensitive = false,
+  fixedStrings = false,
 ): HighlightSegment[] {
   if (!text || !pattern) return [{ text, hit: false }];
+  const source = fixedStrings ? pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : pattern;
   let re: RegExp;
   try {
-    re = new RegExp(pattern, caseSensitive ? 'g' : 'gi');
+    re = new RegExp(source, caseSensitive ? 'g' : 'gi');
   } catch {
     return [{ text, hit: false }];
   }

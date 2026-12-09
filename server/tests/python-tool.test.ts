@@ -82,10 +82,20 @@ await test('回归：code 含历史压缩占位符时前置拦截，不报无意
   );
 });
 
-await test('回归：高频 Python 报错（JSONDecodeError / string indices / KeyError / 裸连库）附带精准修复提示', () => {
+await test('回归：高频 Python 报错（JSONDecodeError / zipfile / NameError / SyntaxError / NoneType / binascii / 裸连库）附带精准修复提示', () => {
   assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Extra data: line 2', 'json.loads(s)'), /NDJSON|raw_decode/);
   assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Expecting value: line 1', 'json.loads(s)'), /为空|非 JSON/);
+  assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1', 'json.loads(line)'), /非严格标准 JSON|try\/except/);
+  assert.match(pythonErrorHint('KeyError: "There is no item named \'igix/a.data\' in the archive"', 'zf.read(p)'), /namelist\(\)/);
+  assert.match(pythonErrorHint("NameError: name 're' is not defined", 're.search(a, b)'), /import/);
+  assert.match(pythonErrorHint('SyntaxError: bytes can only contain ASCII literal characters', "b'中文'"), /encode\("utf-8"\)/);
+  assert.match(pythonErrorHint("SyntaxError: no binding for nonlocal 'count' found", 'nonlocal count'), /global|可变容器/);
+  assert.match(pythonErrorHint("AttributeError: 'NoneType' object has no attribute 'group'", 're.search(p, s).group(1)'), /if m:/);
+  assert.match(pythonErrorHint('binascii.Error: Incorrect padding', 'base64.b64decode(s)'), /Base64|padding/);
   assert.match(pythonErrorHint("TypeError: string indices must be integers, not 'str'", 'x["a"]'), /双重 JSON/);
+  assert.match(pythonErrorHint("TypeError: a bytes-like object is required, not 'str'", 're.search(b"x", s)'), /bytes 与 str 混用/);
+  assert.match(pythonErrorHint("UnicodeDecodeError: 'utf-8' codec can't decode byte 0x88", 'p.read_text()'), /errors="replace"/);
+  assert.match(pythonErrorHint("FileNotFoundError: [Errno 2] No such file or directory: '/x'", 'open("/x")'), /exists\(\)/);
   assert.match(pythonErrorHint("KeyError: 'ID'", 'd["ID"]'), /\.get\(\)/);
   assert.match(pythonErrorHint('psycopg2.OperationalError: password authentication failed', 'psycopg2.connect()'), /sql_query/);
 });

@@ -74,4 +74,40 @@ test('splitMatchHighlights 高亮匹配片段且对非法正则安全兜底', ()
   assert.deepEqual(bad, [{ text: 'abc', hit: false }]);
 });
 
+test('回归：splitMatchHighlights 在 fixedStrings=true 时正确高亮含正则元字符的字面量', () => {
+  const segs = splitMatchHighlights('call arr[0].fn(a+b) ok', 'arr[0].fn(a+b)', false, true);
+  assert.deepEqual(segs, [
+    { text: 'call ', hit: false },
+    { text: 'arr[0].fn(a+b)', hit: true },
+    { text: ' ok', hit: false },
+  ]);
+});
+
+test('parseSearchContentOutput 支持 files_with_matches 与 count 输出模式', () => {
+  const filesOut = [
+    '/Users/bollo/proj/src/a.ts',
+    '/Users/bollo/proj/src/sub/b.ts',
+    '… 命中文件超过 200 个，已截断（缩小 path 或加 glob 过滤）',
+  ].join('\n');
+  const resFiles = parseSearchContentOutput(filesOut, '/Users/bollo/proj', 'files_with_matches');
+  assert.ok(resFiles);
+  assert.equal(resFiles.mode, 'files_with_matches');
+  assert.equal(resFiles.files.length, 2);
+  assert.equal(resFiles.files[0].fileName, 'a.ts');
+  assert.equal(resFiles.files[0].dirDisplay, 'src');
+  assert.equal(resFiles.files[1].dirDisplay, 'src/sub');
+  assert.ok(resFiles.truncatedNote?.includes('200'));
+
+  const countOut = [
+    '/Users/bollo/proj/src/a.ts: 12',
+    '/Users/bollo/proj/src/b.ts: 3',
+  ].join('\n');
+  const resCount = parseSearchContentOutput(countOut, '/Users/bollo/proj', 'count');
+  assert.ok(resCount);
+  assert.equal(resCount.mode, 'count');
+  assert.equal(resCount.totalMatches, 15);
+  assert.equal(resCount.files[0].matchCount, 12);
+  assert.equal(resCount.files[1].matchCount, 3);
+});
+
 console.log(`\n${pass}/${total} 通过`);

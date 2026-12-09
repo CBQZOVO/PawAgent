@@ -1174,6 +1174,145 @@ await atest('search_content：并发搜索命中并跳过二进制文件，支�
   assert.equal(rAbort.isError, true);
 });
 
+await atest('回归：search_content glob 支持 {ts,tsx} 花括号展开、逗号多模式与 ! 排除', async () => {
+  const { mkdir: mkdirFs } = await import('node:fs/promises');
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-sc-glob-'));
+  try {
+    await mkdirFs(path.join(box, 'src'), { recursive: true });
+    await fsWrite(path.join(box, 'src', 'a.ts'), 'export const braceMarker = 1;\n', 'utf-8');
+    await fsWrite(path.join(box, 'src', 'b.tsx'), 'export const braceMarker = 2;\n', 'utf-8');
+    await fsWrite(path.join(box, 'src', 'b.test.tsx'), 'export const braceMarker = 3;\n', 'utf-8');
+    await fsWrite(path.join(box, 'src', 'c.md'), 'braceMarker in markdown\n', 'utf-8');
+
+    const rBrace = await executeTool('search_content', {
+      path: box,
+      pattern: 'braceMarker',
+      glob: '*.{ts,tsx},!*.test.tsx',
+    }, 'sc-glob1', { workspace: box });
+    assert.equal(rBrace.isError, false);
+    assert.match(rBrace.content, /a\.ts:1:/);
+    assert.match(rBrace.content, /b\.tsx:1:/);
+    assert.doesNotMatch(rBrace.content, /b\.test\.tsx/);
+    assert.doesNotMatch(rBrace.content, /c\.md/);
+
+    const rExclude = await executeTool('search_content', {
+      path: box,
+      pattern: 'braceMarker',
+      glob: 'src/*.{ts,tsx}',
+      exclude_glob: '*.test.*',
+    }, 'sc-glob2', { workspace: box });
+    assert.equal(rExclude.isError, false);
+    assert.match(rExclude.content, /a\.ts:1:/);
+    assert.doesNotMatch(rExclude.content, /b\.test\.tsx/);
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
+});
+
+await atest('search_content：fixed_strings 字面量搜索与长行命中居中窗口裁剪', async () => {
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-sc-lit-'));
+  try {
+    const longLine = 'x'.repeat(600) + ' arr[0].call(a+b) ' + 'y'.repeat(300);
+    await fsWrite(path.join(box, 'min.js'), longLine + '\n', 'utf-8');
+
+    const r = await executeTool('search_content', {
+      path: box,
+      pattern: 'arr[0].call(a+b)',
+      fixed_strings: true,
+    }, 'sc-lit1', { workspace: box });
+    assert.equal(r.isError, false);
+    assert.match(r.content, /arr\[0\]\.call\(a\+b\)/, '长行后半段的命中片段应保留在输出窗口内');
+    assert.match(r.content, /…/, '长行裁剪应带省略标记');
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
+});
+
+await atest('search_content：output_mode（files_with_matches/count）、max_results、multiline 与 include_hidden', async () => {
+  const { mkdir: mkdirFs } = await import('node:fs/promises');
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-sc-modes-'));
+  try {
+    await mkdirFs(path.join(box, '.github'), { recursive: true });
+    await fsWrite(path.join(box, 'f1.ts'), 'alpha\nalpha\nalpha\n', 'utf-8');
+    await fsWrite(path.join(box, 'f2.ts'), 'alpha\ntry {\n  work();\n} catch (e) {\n}\n', 'utf-8');
+    await fsWrite(path.join(box, '.github', 'ci.yml'), 'name: alpha\n', 'utf-8');
+
+    // files_with_matches（默认不含隐藏目录）
+    const rFiles = await executeTool('search_content', {
+      path: box,
+      pattern: 'alpha',
+      output_mode: 'files_with_matches',
+    }, 'sc-mode1', { workspace: box });
+    assert.equal(rFiles.isError, false);
+    const fileLines = rFiles.content.trim().split('\n');
+    assert.equal(fileLines.length, 2);
+    assert.ok(fileLines.every((l) => !l.includes('ci.yml')));
+
+    // include_hidden=true 可命中 .github/ci.yml
+    const rHidden = await executeTool('search_content', {
+      path: box,
+      pattern: 'alpha',
+      output_mode: 'files_with_matches',
+      include_hidden: true,
+    }, 'sc-mode2', { workspace: box });
+    assert.match(rHidden.content, /ci\.yml/);
+
+    // count 模式按命中数降序，f1.ts(3) 在 f2.ts(1) 之前
+    const rCount = await executeTool('search_content', {
+      path: box,
+      pattern: 'alpha',
+      output_mode: 'count',
+    }, 'sc-mode3', { workspace: box });
+    const countLines = rCount.content.trim().split('\n');
+    assert.match(countLines[0], /f1\.ts: 3$/);
+    assert.match(countLines[1], /f2\.ts: 1$/);
+
+    // max_results 生效
+    const rCap = await executeTool('search_content', {
+      path: box,
+      pattern: 'alpha',
+      max_results: 2,
+    }, 'sc-mode4', { workspace: box });
+    assert.match(rCap.content, /命中超过 2 条/);
+
+    // multiline 跨行匹配
+    const rMulti = await executeTool('search_content', {
+      path: box,
+      pattern: 'catch\\s*\\([^)]*\\)\\s*\\{\\s*\\}',
+      multiline: true,
+    }, 'sc-mode5', { workspace: box });
+    assert.equal(rMulti.isError, false);
+    assert.match(rMulti.content, /f2\.ts:4:.*catch \(e\) \{/);
+    assert.match(rMulti.content, /f2\.ts:5: \}/);
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
+});
+
+await atest('回归：search_content 并发搜索按文件分组不交错', async () => {
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-sc-order-'));
+  try {
+    for (let i = 0; i < 12; i++) {
+      const name = `file-${String(i).padStart(2, '0')}.ts`;
+      await fsWrite(path.join(box, name), `hit ${i}-1\nhit ${i}-2\nhit ${i}-3\n`, 'utf-8');
+    }
+    const r = await executeTool('search_content', { path: box, pattern: 'hit ' }, 'sc-order', { workspace: box });
+    assert.equal(r.isError, false);
+    const seenFinished = new Set<string>();
+    let current = '';
+    for (const line of r.content.trim().split('\n')) {
+      const f = line.slice(0, line.indexOf(':'));
+      if (f !== current) {
+        assert.equal(seenFinished.has(f), false, `文件 ${f} 的命中行不应被其他文件打断交错`);
+        if (current) seenFinished.add(current);
+        current = f;
+      }
+    }
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
+});
+
 test('pruneToolResult：覆盖 git_diff/web_fetch/MCP 工具并按工具给出准确提示；大输出全文落盘可读回', () => {
   assert.equal(isPrunableTool('git_diff'), true);
   assert.equal(isPrunableTool('web_fetch'), true);

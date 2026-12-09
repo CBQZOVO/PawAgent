@@ -8,7 +8,7 @@ import type { Attachment, ChatMessage } from '@paw/shared';
 import { listSessionAttachments, nameKey, parseImageDataUrl, persistAttachments } from '../src/attachments.js';
 import { describeImage, modelCanSeeImages, resolveVisionModel } from '../src/vision.js';
 import { streamChat } from '../src/gateway/client.js';
-import { readImageReceipt } from '../src/plugins/image.js';
+import { imagePlugin, inspectImageBuffer, readImageReceipt } from '../src/plugins/image.js';
 import { composeChatMessages } from '../src/chat-input.js';
 
 let pass = 0;
@@ -393,6 +393,86 @@ await test('回归：read_image 回执写明画面紧随其后呈现、带清晰
   assert.match(receipt, /\[read_image: a\.png\]/, '带上与桥接图一致的标签便于模型对应');
   assert.match(receipt, /无需重复|不要重复/, '必须明确不要重复调用 read_image');
   assert.match(readImageReceipt('a.png', '\n\n用户特别关注：表格数字'), /用户特别关注：表格数字$/, 'focus 原样拼接在末尾');
+  const withMeta = readImageReceipt('a.png', '', 'read_image: a.png', { width: 1920, height: 1080, format: 'PNG', sizeBytes: 256 * 1024 });
+  assert.match(withMeta, /1920×1080 · PNG · 256KB/);
+});
+
+await test('inspectImageBuffer：解析 PNG/GIF/BMP/JPEG/WebP 真实格式与宽高', () => {
+  // PNG 640x480
+  const pngBuf = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+  pngBuf.writeUInt32BE(640, 16);
+  pngBuf.writeUInt32BE(480, 20);
+  assert.deepEqual(inspectImageBuffer(pngBuf), { mime: 'image/png', format: 'PNG', width: 640, height: 480 });
+
+  // GIF 320x200
+  const gifBuf = Buffer.alloc(12);
+  gifBuf.write('GIF89a', 0, 'ascii');
+  gifBuf.writeUInt16LE(320, 6);
+  gifBuf.writeUInt16LE(200, 8);
+  assert.deepEqual(inspectImageBuffer(gifBuf), { mime: 'image/gif', format: 'GIF', width: 320, height: 200 });
+
+  // JPEG 800x600 (SOI + SOF0)
+  const jpgBuf = Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x11, 0x08,
+    0x02, 0x58, // height 600
+    0x03, 0x20, // width 800
+    0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+    0xff, 0xd9,
+  ]);
+  assert.deepEqual(inspectImageBuffer(jpgBuf), { mime: 'image/jpeg', format: 'JPEG', width: 800, height: 600 });
+
+  // 非图片
+  assert.equal(inspectImageBuffer(Buffer.from('<html>not an image</html>')), null);
+});
+
+await test('回归：read_image 自动按真实魔数校正改后缀图片 MIME，并拒绝 SVG/空文件/损坏图片', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'paw-read-img-'));
+  const readImgTool = imagePlugin.tools[0];
+  const fakeCtx = {
+    workspace: dir,
+    gateway: { baseUrl: 'http://img-magic', apiKey: 'k', model: 'hy4flash-free' },
+    emit: () => {},
+  } as any;
+
+  // stub /v1/models 声明主模型支持视觉
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    data: [{ id: 'hy4flash-free', capabilities: { vision: true } }],
+  }), { status: 200 })) as typeof fetch;
+
+  try {
+    // 1) 实际是 JPEG 却存成了 .png 后缀 → 自动按 image/jpeg 发送并带上真实宽高
+    const fakePng = path.join(dir, '5901c2eb7218-photo.png');
+    const jpgBuf = Buffer.from([
+      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x2c, 0x01, 0x90,
+      0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9,
+    ]);
+    await writeFile(fakePng, jpgBuf);
+    const res = await readImgTool.execute({ path: fakePng, question: '核对列结构' }, 'ri1', fakeCtx) as any;
+    assert.ok(res.images?.[0]?.url.startsWith('data:image/jpeg;base64,'), '应以真实魔数 image/jpeg 发送而非盲信 .png 后缀');
+    assert.match(res.content, /400×300 · JPEG/);
+    assert.match(res.content, /用户特别关注：核对列结构/);
+
+    // 2) SVG 给出 read_file 引导
+    const svgPath = path.join(dir, 'icon.svg');
+    await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    await assert.rejects(() => readImgTool.execute({ path: svgPath }, 'ri2', fakeCtx), /read_file/);
+
+    // 3) 空文件直接拒绝
+    const emptyPath = path.join(dir, 'empty.png');
+    await writeFile(emptyPath, Buffer.alloc(0));
+    await assert.rejects(() => readImgTool.execute({ path: emptyPath }, 'ri3', fakeCtx), /为空/);
+
+    // 4) 损坏图片直接拒绝
+    const corruptPath = path.join(dir, 'broken.png');
+    await writeFile(corruptPath, 'not really a png file');
+    await assert.rejects(() => readImgTool.execute({ path: corruptPath }, 'ri4', fakeCtx), /不是有效的图片/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 // ---------- describeImage：思考模型空正文自动兜底、绝不静默返回空串 ----------
