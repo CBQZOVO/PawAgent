@@ -349,6 +349,15 @@ ipcMain.handle('paw:harStart', async (_e, tabId) => browserBridge?.startHar(tabI
 ipcMain.handle('paw:harStatus', async (_e, tabId) => browserBridge?.getHarStatus(tabId) ?? { recording: false, count: 0, tabId: null });
 ipcMain.handle('paw:harStop', async (_e, tabId) => browserBridge?.stopHar(tabId) ?? { error: '浏览器控制桥未就绪' });
 ipcMain.handle('paw:harCancel', async (_e, tabId) => browserBridge?.cancelHar(tabId) ?? { ok: true });
+// 内置浏览器抓包改包：断点拦截 / 规则 Mock / 重放改包
+ipcMain.handle('paw:interceptState', async (_e, tabId) => browserBridge?.getInterceptState(tabId) ?? { tabId: null, enabled: false, stage: 'request', urlFilter: '', rules: [], hitCounts: {}, paused: [] });
+ipcMain.handle('paw:interceptConfig', async (_e, tabId, cfg) => browserBridge?.setInterceptConfig(tabId, cfg) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:interceptRules', async (_e, tabId, rules) => browserBridge?.setInterceptRules(tabId, rules) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:interceptResolve', async (_e, tabId, payload) => browserBridge?.resolvePausedRequest(tabId, payload) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:interceptReleaseAll', async (_e, tabId) => browserBridge?.releaseAllPaused(tabId) ?? { tabId: null, enabled: false, stage: 'request', urlFilter: '', rules: [], hitCounts: {}, paused: [] });
+ipcMain.handle('paw:netList', async (_e, tabId, opts) => browserBridge?.listRecentRequests(tabId, opts) ?? { tabId: null, items: [] });
+ipcMain.handle('paw:netDetail', async (_e, tabId, reqId) => browserBridge?.getRequestDetail(tabId, reqId) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:netReplay', async (_e, tabId, payload) => browserBridge?.replayRequest(tabId, payload) ?? { error: '浏览器控制桥未就绪' });
 // 系统通知：由 App 自己发，通知栏才是 Paw 的图标和应用名（osascript 发的身份不可控）。
 // 点一下把窗口叫回前台——这是 osascript 做不到的。
 // 同时供渲染进程 IPC（paw:notify）和服务端回环桥（POST /notify）复用。
@@ -378,7 +387,12 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   if (process.platform === 'win32') app.setAppUserModelId('com.paw.desktop');
   if (process.platform === 'darwin') app.dock.setIcon(APP_ICON);
-  browserBridge = startBrowserBridge(app, { notify: showSystemNotification });
+  browserBridge = startBrowserBridge(app, {
+    notify: showSystemNotification,
+    onInterceptUpdate: (state) => {
+      if (win && !win.isDestroyed()) win.webContents.send('paw:intercept-update', state);
+    },
+  });
   try { await createWindow(); }
   catch (e) {
     dialog.showErrorBox('Paw 启动失败', (e && e.message) ? e.message : String(e));

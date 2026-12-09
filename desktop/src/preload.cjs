@@ -18,6 +18,20 @@ contextBridge.exposeInMainWorld('pawDesktop', {
   harStatus: (tabId) => ipcRenderer.invoke('paw:harStatus', tabId),
   harStop: (tabId) => ipcRenderer.invoke('paw:harStop', tabId),
   harCancel: (tabId) => ipcRenderer.invoke('paw:harCancel', tabId),
+  /** 内置浏览器抓包改包：断点 / 规则 Mock / 重放 */
+  interceptState: (tabId) => ipcRenderer.invoke('paw:interceptState', tabId),
+  interceptConfig: (tabId, cfg) => ipcRenderer.invoke('paw:interceptConfig', tabId, cfg),
+  interceptRules: (tabId, rules) => ipcRenderer.invoke('paw:interceptRules', tabId, rules),
+  interceptResolve: (tabId, payload) => ipcRenderer.invoke('paw:interceptResolve', tabId, payload),
+  interceptReleaseAll: (tabId) => ipcRenderer.invoke('paw:interceptReleaseAll', tabId),
+  netList: (tabId, opts) => ipcRenderer.invoke('paw:netList', tabId, opts),
+  netDetail: (tabId, reqId) => ipcRenderer.invoke('paw:netDetail', tabId, reqId),
+  netReplay: (tabId, payload) => ipcRenderer.invoke('paw:netReplay', tabId, payload),
+  onInterceptUpdate: (cb) => {
+    const listener = (_e, state) => cb(state);
+    ipcRenderer.on('paw:intercept-update', listener);
+    return () => ipcRenderer.removeListener('paw:intercept-update', listener);
+  },
   /** 把当前临时纸面导出为 PDF，返回保存路径（取消返回 null） */
   exportPdf: (payload) => ipcRenderer.invoke('paw:exportPdf', payload),
   /** 系统通知：桌面版由 App 自己发，带 Paw 图标，点一下回到窗口 */

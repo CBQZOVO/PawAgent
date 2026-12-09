@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Plus, RotateCw, Square, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Plus, RotateCw, SlidersHorizontal, Square, X } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
+import BrowserInterceptDrawer, { type InterceptDesktopApi, type InterceptState } from './BrowserInterceptDrawer';
 
 /** React 内置的 HTMLWebViewElement 只有 HTMLElement 成员，Electron 的导航方法要自己补 */
 type WebviewElement = HTMLWebViewElement & {
@@ -40,9 +41,19 @@ interface HarStopResult {
   entryCount?: number;
 }
 
+const EMPTY_INTERCEPT_STATE: InterceptState = {
+  tabId: null,
+  enabled: false,
+  stage: 'request',
+  urlFilter: '',
+  rules: [],
+  hitCounts: {},
+  paused: [],
+};
+
 const uid = () => Math.random().toString(36).slice(2, 10);
 const desktop = () => (window as unknown as {
-  pawDesktop?: {
+  pawDesktop?: InterceptDesktopApi & {
     isDesktop?: boolean;
     openExternal?: (url: string) => void;
     onOpenUrl?: (cb: (url: string) => void) => () => void;
@@ -50,6 +61,7 @@ const desktop = () => (window as unknown as {
     harStatus?: (tabId?: number) => Promise<{ recording: boolean; count: number; tabId: number | null }>;
     harStop?: (tabId?: number) => Promise<HarStopResult>;
     harCancel?: (tabId?: number) => Promise<{ ok?: boolean }>;
+    onInterceptUpdate?: (cb: (state: InterceptState) => void) => () => void;
   };
 }).pawDesktop;
 
@@ -109,6 +121,7 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
 }) {
   const isDesktop = !!desktop()?.isDesktop;
   const canRecordHar = isDesktop && typeof desktop()?.harStart === 'function' && !!onAddRef;
+  const canIntercept = isDesktop && typeof desktop()?.interceptState === 'function';
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
   const [activeId, setActiveId] = useState('');
   const [address, setAddress] = useState('');
@@ -116,6 +129,8 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
   const [reloadSeq, setReloadSeq] = useState<Record<string, number>>({});
   const [harRec, setHarRec] = useState<{ tabId: string; wcId?: number; count: number; busy?: boolean } | null>(null);
   const [harNotice, setHarNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [interceptOpen, setInterceptOpen] = useState(false);
+  const [interceptState, setInterceptState] = useState<InterceptState>(EMPTY_INTERCEPT_STATE);
   const harNoticeTimer = useRef<number | null>(null);
   const harRecRef = useRef(harRec);
   harRecRef.current = harRec;
@@ -185,6 +200,37 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
     for (const [event, fn] of entries) el.addEventListener(event, fn);
     listeners.current.set(id, entries);
   }, [commitNavigated, navigate, releaseWebview]);
+
+  const activeWcId = (() => {
+    if (!activeId) return undefined;
+    try { return webRefs.current.get(activeId)?.getWebContentsId?.(); } catch { return undefined; }
+  })();
+
+  // 订阅主进程推送的断点/规则命中状态；命中手动断点时自动展开抽屉，避免请求静默卡住
+  useEffect(() => {
+    const bridge = desktop();
+    if (!canIntercept || !bridge?.onInterceptUpdate) return;
+    return bridge.onInterceptUpdate((next) => {
+      if (!next) return;
+      if (activeWcId !== undefined && next.tabId !== null && next.tabId !== activeWcId) return;
+      setInterceptState(next);
+      if (next.paused.length > 0) setInterceptOpen(true);
+    });
+  }, [canIntercept, activeWcId]);
+
+  // 切换标签页或打开抽屉时同步当前 tab 的拦截状态
+  useEffect(() => {
+    const bridge = desktop();
+    if (!canIntercept || !active?.url || !bridge?.interceptState) {
+      setInterceptState(EMPTY_INTERCEPT_STATE);
+      return;
+    }
+    let cancelled = false;
+    void bridge.interceptState(activeWcId).then((s) => {
+      if (!cancelled && s) setInterceptState(s);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [canIntercept, activeId, active?.url, activeWcId, interceptOpen]);
 
   useEffect(() => () => {
     for (const id of [...listeners.current.keys()]) releaseWebview(id);
@@ -406,6 +452,23 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
             </button>
           )
         )}
+        {canIntercept && (
+          <button type="button"
+            className={'bp-har-btn' + (interceptOpen ? ' active' : '') + (interceptState.paused.length > 0 ? ' paused' : '')}
+            disabled={!active?.url}
+            title="抓包改包：重放改参、Mock 接口返回、手动断点拦截"
+            onClick={() => setInterceptOpen((v) => !v)}>
+            <SlidersHorizontal size={12} />
+            <span>改包</span>
+            {interceptState.paused.length > 0 ? (
+              <span className="bp-ic-pill warn">{interceptState.paused.length}</span>
+            ) : interceptState.enabled ? (
+              <span className="bp-ic-live-dot" />
+            ) : interceptState.rules.some((r) => r.enabled) ? (
+              <span className="bp-ic-pill ok">{interceptState.rules.filter((r) => r.enabled).length}</span>
+            ) : null}
+          </button>
+        )}
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
           disabled={!active?.url} onClick={openExternal}><ExternalLink size={13} /></button>
       </form>
@@ -436,6 +499,16 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
           </div>
         ))}
       </div>
+      {canIntercept && interceptOpen && active?.url && desktop() && (
+        <BrowserInterceptDrawer
+          api={desktop()!}
+          wcId={activeWcId}
+          state={interceptState}
+          onStateChange={setInterceptState}
+          onClose={() => setInterceptOpen(false)}
+          onAddRef={onAddRef}
+        />
+      )}
     </aside>
   );
 }

@@ -330,8 +330,8 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
     dbg.attach = () => { attached = true; };
     dbg.sendCommand = async (method: string, params: Record<string, unknown> = {}) => {
       cdpCalls.push({ method, params });
-      if (method === 'Network.getResponseBody') {
-        return { body: JSON.stringify({ code: 0, items: [1, 2] }), base64Encoded: false };
+      if (method === 'Network.getResponseBody' || method === 'Fetch.getResponseBody') {
+        return { body: JSON.stringify({ code: 0, data: { status: 1, keep: 'ok' }, items: [1, 2] }), base64Encoded: false };
       }
       if (method === 'Page.captureScreenshot') {
         return { data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') };
@@ -570,6 +570,98 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
     assert.equal(handle.startHar(10).ok, true);
     assert.equal(handle.cancelHar(10).ok, true);
     assert.equal(handle.getHarStatus(10).recording, false);
+
+    // 7. 抓包改包主路径：规则 Mock / 规则改响应（JSON Patch + 剥离压缩头）/ 手动断点拦截与放行 / 重放列表与详情
+    const interceptUtils = createRequire(import.meta.url)(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../desktop/src/intercept-utils.cjs'));
+    assert.equal(interceptUtils.matchesUrlFilter('/api/tax/*', 'https://app.test/api/tax/calc?id=1'), true);
+    assert.equal(
+      interceptUtils.applyBodyModification('{"a":1,"nested":{"x":1,"y":2}}', 'json_patch', '{"nested":{"x":99}}'),
+      '{"a":1,"nested":{"x":99,"y":2}}',
+    );
+    const stripped = interceptUtils.mergeHeaderEntries(
+      [{ name: 'Content-Type', value: 'application/json' }, { name: 'Content-Encoding', value: 'gzip' }, { name: 'Content-Length', value: '123' }],
+      'X-Mock: 1',
+      true,
+    );
+    assert.equal(stripped.some((h: { name: string }) => /content-encoding|content-length/i.test(h.name)), false);
+    assert.equal(stripped.find((h: { name: string }) => h.name === 'X-Mock')?.value, '1');
+
+    // 7a. 规则 Mock + 规则改响应
+    const ruleState = await handle.setInterceptRules(10, [
+      { id: 'rule-mock', name: 'Mock', enabled: true, method: 'GET', urlPattern: '/api/mock-me', action: 'mock', statusCode: 201, body: '{"mocked":true}' },
+      { id: 'rule-res', name: '改响应', enabled: true, method: 'POST', urlPattern: '/api/calc', action: 'modify_response', statusCode: 200, bodyMode: 'json_patch', body: '{"data":{"status":9}}' },
+    ]);
+    assert.equal(ruleState.rules.length, 2);
+    assert.ok(cdpCalls.some((c) => c.method === 'Fetch.enable'));
+
+    // 触发 Mock 规则命中
+    dbg1.emit('message', {}, 'Fetch.requestPaused', {
+      requestId: 'f-mock-1',
+      request: { method: 'GET', url: 'https://app.test/api/mock-me', headers: {} },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const mockFulfill = cdpCalls.find((c) => c.method === 'Fetch.fulfillRequest' && c.params.requestId === 'f-mock-1');
+    assert.ok(mockFulfill, '应触发 Fetch.fulfillRequest 返回 Mock 数据');
+    assert.equal(mockFulfill!.params.responseCode, 201);
+    assert.equal(Buffer.from(String(mockFulfill!.params.body), 'base64').toString('utf-8'), '{"mocked":true}');
+
+    // 触发「改响应」JSON Patch 规则命中，且自动剔除 Content-Encoding/Content-Length
+    dbg1.emit('message', {}, 'Fetch.requestPaused', {
+      requestId: 'f-res-1',
+      request: { method: 'POST', url: 'https://app.test/api/calc', headers: {} },
+      responseStatusCode: 200,
+      responseHeaders: [
+        { name: 'Content-Type', value: 'application/json' },
+        { name: 'Content-Encoding', value: 'gzip' },
+        { name: 'Content-Length', value: '88' },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const resFulfill = cdpCalls.find((c) => c.method === 'Fetch.fulfillRequest' && c.params.requestId === 'f-res-1');
+    assert.ok(resFulfill, '改响应规则应通过 Fetch.fulfillRequest 回写');
+    const patchedBody = JSON.parse(Buffer.from(String(resFulfill!.params.body), 'base64').toString('utf-8'));
+    assert.equal(patchedBody.data.status, 9);
+    assert.equal(patchedBody.data.keep, 'ok');
+    assert.equal(
+      (resFulfill!.params.responseHeaders as Array<{ name: string }>).some((h) => /content-encoding|content-length/i.test(h.name)),
+      false,
+    );
+
+    // 7b. 手动断点拦截：命中请求暂停 → 改请求体后放行 → 关断点自动释放
+    await handle.setInterceptConfig(10, { enabled: true, stage: 'request', urlFilter: '/api/submit' });
+    dbg1.emit('message', {}, 'Fetch.requestPaused', {
+      requestId: 'f-bp-1',
+      request: { method: 'POST', url: 'https://app.test/api/submit', headers: { 'Content-Type': 'application/json' }, postData: '{"a":1}' },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(handle.getInterceptState(10).paused.length, 1);
+    assert.equal(handle.getInterceptState(10).paused[0].requestId, 'f-bp-1');
+
+    const afterResolve = await handle.resolvePausedRequest(10, {
+      requestId: 'f-bp-1',
+      action: 'continue',
+      method: 'POST',
+      url: 'https://app.test/api/submit',
+      headersText: 'Content-Type: application/json\nX-Debug: 1',
+      body: '{"a":2,"extra":"hidden"}',
+    });
+    assert.equal(afterResolve.paused.length, 0);
+    const bpContinue = cdpCalls.find((c) => c.method === 'Fetch.continueRequest' && c.params.requestId === 'f-bp-1');
+    assert.ok(bpContinue, '手动放行应调用 Fetch.continueRequest');
+    assert.equal(Buffer.from(String(bpContinue!.params.postData), 'base64').toString('utf-8'), '{"a":2,"extra":"hidden"}');
+
+    // 关闭断点与清空规则后自动 Fetch.disable
+    await handle.setInterceptRules(10, []);
+    await handle.setInterceptConfig(10, { enabled: false });
+    assert.ok(cdpCalls.some((c) => c.method === 'Fetch.disable'));
+
+    // 7c. 重放列表与详情：能取到原始请求体并过滤 Cookie 等禁改头
+    const recent = handle.listRecentRequests(10, { filter: '/api/calc' });
+    assert.equal(recent.items.length, 1);
+    const detail = await handle.getRequestDetail(10, 'api-1');
+    assert.equal(detail.method, 'POST');
+    assert.equal(detail.body, '{"tax":100}');
+    assert.ok(detail.headersText.includes('Authorization: Bearer topsecret'));
   } finally {
     handle.stop();
   }

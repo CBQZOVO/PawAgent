@@ -6,6 +6,15 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  matchesUrlFilter,
+  matchesRule,
+  applyBodyModification,
+  parseHeaderLines,
+  normalizeHeaderEntries,
+  mergeHeaderEntries,
+  formatHeaderLines,
+} = require('./intercept-utils.cjs');
 
 const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
 const HAR_DIR = path.join(os.homedir(), '.paw', 'har');
@@ -513,6 +522,7 @@ function pruneHarFiles(dir) {
 
 function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
+  const onInterceptUpdate = typeof options?.onInterceptUpdate === 'function' ? options.onInterceptUpdate : null;
   const bridgeFile = typeof options?.bridgeFile === 'string' ? options.bridgeFile : BRIDGE_FILE;
   const harDir = typeof options?.harDir === 'string' ? options.harDir : HAR_DIR;
   const token = crypto.randomBytes(24).toString('hex');
@@ -540,6 +550,191 @@ function startBrowserBridge(app, options = {}) {
     }
   }
 
+  function serializeInterceptState(state) {
+    if (!state) {
+      return { tabId: null, enabled: false, stage: 'request', urlFilter: '', rules: [], hitCounts: {}, paused: [] };
+    }
+    const ic = state.intercept;
+    return {
+      tabId: state.wc.id,
+      enabled: ic.enabled,
+      stage: ic.stage,
+      urlFilter: ic.urlFilter,
+      rules: ic.rules,
+      hitCounts: Object.fromEntries(ic.hitCounts.entries()),
+      paused: Array.from(ic.paused.values()),
+    };
+  }
+
+  function emitInterceptState(state) {
+    if (onInterceptUpdate) {
+      try { onInterceptUpdate(serializeInterceptState(state)); } catch { /* ignore */ }
+    }
+  }
+
+  async function releaseAllPausedForState(state) {
+    if (!state || !state.intercept.paused.size) return;
+    const list = Array.from(state.intercept.paused.values());
+    state.intercept.paused.clear();
+    if (state.wc && !state.wc.isDestroyed() && state.attached && state.wc.debugger) {
+      for (const item of list) {
+        const cmd = item.stage === 'response' ? 'Fetch.continueResponse' : 'Fetch.continueRequest';
+        try { await state.wc.debugger.sendCommand(cmd, { requestId: item.requestId }); } catch { /* ignore */ }
+      }
+    }
+    emitInterceptState(state);
+  }
+
+  async function syncFetchDomain(state) {
+    if (!state || !state.wc || state.wc.isDestroyed() || !state.wc.debugger) return;
+    const ic = state.intercept;
+    const activeRules = ic.rules.filter((r) => r && r.enabled && r.urlPattern && String(r.urlPattern).trim());
+    const needRequest = (ic.enabled && (ic.stage === 'request' || ic.stage === 'both'))
+      || activeRules.some((r) => r.action === 'mock' || r.action === 'modify_request');
+    const needResponse = (ic.enabled && (ic.stage === 'response' || ic.stage === 'both'))
+      || activeRules.some((r) => r.action === 'modify_response');
+    const needFetch = needRequest || needResponse;
+
+    if (!needFetch) {
+      await releaseAllPausedForState(state);
+      if (ic.fetchActive && state.attached) {
+        ic.fetchActive = false;
+        try { await state.wc.debugger.sendCommand('Fetch.disable'); } catch { /* ignore */ }
+      }
+      return;
+    }
+
+    if (!ensureDebuggerAttached(state)) return;
+    // 只拦截 XHR / Fetch，避免静态资源（JS/CSS/图片）被断点拖慢或卡死页面
+    const patterns = [];
+    if (needRequest) {
+      patterns.push({ resourceType: 'XHR', requestStage: 'Request' });
+      patterns.push({ resourceType: 'Fetch', requestStage: 'Request' });
+    }
+    if (needResponse) {
+      patterns.push({ resourceType: 'XHR', requestStage: 'Response' });
+      patterns.push({ resourceType: 'Fetch', requestStage: 'Response' });
+    }
+    try {
+      await state.wc.debugger.sendCommand('Fetch.enable', { patterns });
+      ic.fetchActive = true;
+    } catch {
+      ic.fetchActive = false;
+    }
+  }
+
+  async function handleRequestPaused(state, params) {
+    const wc = state.wc;
+    const requestId = params.requestId;
+    const isResponse = params.responseStatusCode !== undefined || params.responseErrorReason !== undefined;
+    const fallbackContinue = async () => {
+      try {
+        await wc.debugger.sendCommand(isResponse ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId });
+      } catch { /* ignore */ }
+    };
+
+    try {
+      const ic = state.intercept;
+      const req = params.request || {};
+      const method = req.method || 'GET';
+      const url = req.url || '';
+
+      // 1. 优先匹配自动规则（Mock / 改请求 / 改响应）
+      if (!isResponse) {
+        const rule = ic.rules.find((r) => (r.action === 'mock' || r.action === 'modify_request') && matchesRule(r, method, url));
+        if (rule) {
+          ic.hitCounts.set(rule.id, (ic.hitCounts.get(rule.id) || 0) + 1);
+          emitInterceptState(state);
+          if (rule.action === 'mock') {
+            const bodyText = typeof rule.body === 'string' ? rule.body : '';
+            const headers = mergeHeaderEntries(
+              [{ name: 'Content-Type', value: 'application/json; charset=utf-8' }],
+              rule.headersText || '',
+              true,
+            );
+            await wc.debugger.sendCommand('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: Number(rule.statusCode) || 200,
+              responseHeaders: headers,
+              body: Buffer.from(bodyText, 'utf-8').toString('base64'),
+            });
+            return;
+          }
+          if (rule.action === 'modify_request') {
+            const origBody = typeof req.postData === 'string' ? req.postData : '';
+            const nextBody = applyBodyModification(origBody, rule.bodyMode || 'json_patch', rule.body || '');
+            const cmdParams = { requestId };
+            if (rule.headersText && rule.headersText.trim()) {
+              cmdParams.headers = mergeHeaderEntries(req.headers, rule.headersText, false);
+            }
+            if (nextBody !== origBody || (rule.bodyMode === 'replace' && typeof rule.body === 'string')) {
+              cmdParams.postData = Buffer.from(nextBody, 'utf-8').toString('base64');
+            }
+            await wc.debugger.sendCommand('Fetch.continueRequest', cmdParams);
+            return;
+          }
+        }
+      } else {
+        const rule = ic.rules.find((r) => r.action === 'modify_response' && matchesRule(r, method, url));
+        if (rule) {
+          ic.hitCounts.set(rule.id, (ic.hitCounts.get(rule.id) || 0) + 1);
+          emitInterceptState(state);
+          let origBody = '';
+          try {
+            const rb = await wc.debugger.sendCommand('Fetch.getResponseBody', { requestId });
+            origBody = rb.base64Encoded ? Buffer.from(rb.body || '', 'base64').toString('utf-8') : String(rb.body || '');
+          } catch { /* 空响应体或不可读 */ }
+          const nextBody = applyBodyModification(origBody, rule.bodyMode || 'json_patch', rule.body || '');
+          const nextHeaders = mergeHeaderEntries(params.responseHeaders, rule.headersText || '', true);
+          await wc.debugger.sendCommand('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: Number(rule.statusCode) || params.responseStatusCode || 200,
+            responseHeaders: nextHeaders,
+            body: Buffer.from(nextBody, 'utf-8').toString('base64'),
+          });
+          return;
+        }
+      }
+
+      // 2. 检查手动断点开关与过滤条件
+      const stageMatch = ic.enabled && (
+        ic.stage === 'both'
+        || (ic.stage === 'request' && !isResponse)
+        || (ic.stage === 'response' && isResponse)
+      );
+      if (!stageMatch || !matchesUrlFilter(ic.urlFilter, url)) {
+        await fallbackContinue();
+        return;
+      }
+
+      // 3. 命中手动断点：响应阶段先读出响应体，挂入 paused 队列并推送给前端
+      let bodyText = typeof req.postData === 'string' ? req.postData : '';
+      let headersText = formatHeaderLines(req.headers);
+      if (isResponse) {
+        headersText = formatHeaderLines(params.responseHeaders);
+        try {
+          const rb = await wc.debugger.sendCommand('Fetch.getResponseBody', { requestId });
+          bodyText = rb.base64Encoded ? Buffer.from(rb.body || '', 'base64').toString('utf-8') : String(rb.body || '');
+        } catch {
+          bodyText = '';
+        }
+      }
+      ic.paused.set(requestId, {
+        requestId,
+        stage: isResponse ? 'response' : 'request',
+        method,
+        url,
+        statusCode: params.responseStatusCode ?? 200,
+        headersText,
+        body: bodyText,
+        ts: Date.now(),
+      });
+      emitInterceptState(state);
+    } catch {
+      await fallbackContinue();
+    }
+  }
+
   function attachWebview(wc) {
     const id = wc.id;
     const state = {
@@ -548,6 +743,15 @@ function startBrowserBridge(app, options = {}) {
       netMap: new Map(),
       console: [],
       harSession: null,
+      intercept: {
+        enabled: false,
+        stage: 'request',
+        urlFilter: '',
+        rules: [],
+        paused: new Map(),
+        hitCounts: new Map(),
+        fetchActive: false,
+      },
       attached: false,
       listenersBound: false,
     };
@@ -614,7 +818,9 @@ function startBrowserBridge(app, options = {}) {
             url: params.request?.url || '',
             type,
             requestHeaders: sanitizeHeaders(params.request?.headers, KEEP_REQ_HEADER_RE),
+            rawRequestHeaders: normalizeHeaderEntries(params.request?.headers),
             postData: typeof params.request?.postData === 'string' ? params.request.postData.slice(0, 4000) : undefined,
+            rawPostData: typeof params.request?.postData === 'string' ? params.request.postData.slice(0, MAX_HAR_POST_CHARS) : undefined,
             ts: Date.now(),
             startMono: params.timestamp || 0,
             status: undefined,
@@ -731,6 +937,8 @@ function startBrowserBridge(app, options = {}) {
             ts: Date.now(),
           });
           if (state.console.length > MAX_CONSOLE_RECORDS) state.console.shift();
+        } else if (method === 'Fetch.requestPaused') {
+          void handleRequestPaused(state, params);
         } else if (method === 'Log.entryAdded') {
           const e = params.entry || {};
           state.console.push({
@@ -744,7 +952,12 @@ function startBrowserBridge(app, options = {}) {
         }
       });
 
-      wc.debugger.on('detach', () => { state.attached = false; });
+      wc.debugger.on('detach', () => {
+        state.attached = false;
+        state.intercept.fetchActive = false;
+        state.intercept.paused.clear();
+        emitInterceptState(state);
+      });
     }
 
     if (!ensureDebuggerAttached(state)) {
@@ -752,6 +965,7 @@ function startBrowserBridge(app, options = {}) {
     }
 
     wc.on('destroyed', () => {
+      state.intercept.paused.clear();
       views.delete(id);
       if (lastActiveId === id) {
         const rest = Array.from(views.keys());
@@ -1416,6 +1630,200 @@ function startBrowserBridge(app, options = {}) {
     };
   }
 
+  function getInterceptState(tabId) {
+    return serializeInterceptState(resolveView(tabId));
+  }
+
+  async function setInterceptConfig(tabId, cfg = {}) {
+    const view = resolveView(tabId);
+    if (!view) return { error: '当前没有可拦截的浏览器页面' };
+    if (typeof cfg.enabled === 'boolean') view.intercept.enabled = cfg.enabled;
+    if (cfg.stage === 'request' || cfg.stage === 'response' || cfg.stage === 'both') {
+      view.intercept.stage = cfg.stage;
+    }
+    if (typeof cfg.urlFilter === 'string') view.intercept.urlFilter = cfg.urlFilter;
+    if (!view.intercept.enabled) {
+      await releaseAllPausedForState(view);
+    }
+    await syncFetchDomain(view);
+    const out = serializeInterceptState(view);
+    emitInterceptState(view);
+    return out;
+  }
+
+  async function setInterceptRules(tabId, rules) {
+    const view = resolveView(tabId);
+    if (!view) return { error: '当前没有可配置的浏览器页面' };
+    view.intercept.rules = Array.isArray(rules) ? rules : [];
+    await syncFetchDomain(view);
+    const out = serializeInterceptState(view);
+    emitInterceptState(view);
+    return out;
+  }
+
+  async function resolvePausedRequest(tabId, payload = {}) {
+    const view = resolveView(tabId);
+    if (!view) return { error: '浏览器页面已关闭' };
+    const reqId = payload.requestId;
+    const item = view.intercept.paused.get(reqId);
+    if (!item) return serializeInterceptState(view);
+    view.intercept.paused.delete(reqId);
+
+    try {
+      if (payload.action === 'drop') {
+        await view.wc.debugger.sendCommand('Fetch.failRequest', { requestId: reqId, errorReason: 'Aborted' });
+      } else if (item.stage === 'request') {
+        const cmdParams = { requestId: reqId };
+        if (typeof payload.url === 'string' && payload.url.trim()) cmdParams.url = payload.url.trim();
+        if (typeof payload.method === 'string' && payload.method.trim()) cmdParams.method = payload.method.trim().toUpperCase();
+        if (typeof payload.headersText === 'string') {
+          const parsed = parseHeaderLines(payload.headersText);
+          if (parsed.length) cmdParams.headers = parsed;
+        }
+        if (typeof payload.body === 'string' && (payload.body !== item.body || payload.body.length > 0)) {
+          cmdParams.postData = Buffer.from(payload.body, 'utf-8').toString('base64');
+        }
+        await view.wc.debugger.sendCommand('Fetch.continueRequest', cmdParams);
+      } else {
+        // 响应阶段：未修改时走 continueResponse 零开销放行；修改后走 fulfillRequest 并剥离长度/编码头
+        const nextCode = Number(payload.statusCode) || item.statusCode || 200;
+        const nextHeadersText = typeof payload.headersText === 'string' ? payload.headersText : item.headersText;
+        const nextBody = typeof payload.body === 'string' ? payload.body : item.body;
+        const changed = nextCode !== item.statusCode || nextHeadersText !== item.headersText || nextBody !== item.body;
+        if (changed) {
+          const headers = mergeHeaderEntries([], nextHeadersText, true);
+          await view.wc.debugger.sendCommand('Fetch.fulfillRequest', {
+            requestId: reqId,
+            responseCode: nextCode,
+            responseHeaders: headers,
+            body: Buffer.from(nextBody, 'utf-8').toString('base64'),
+          });
+        } else {
+          await view.wc.debugger.sendCommand('Fetch.continueResponse', { requestId: reqId });
+        }
+      }
+    } catch { /* 请求可能已被页面取消 */ }
+
+    const out = serializeInterceptState(view);
+    emitInterceptState(view);
+    return out;
+  }
+
+  async function releaseAllPaused(tabId) {
+    const view = resolveView(tabId);
+    if (!view) return serializeInterceptState(null);
+    await releaseAllPausedForState(view);
+    return serializeInterceptState(view);
+  }
+
+  function listRecentRequests(tabId, opts = {}) {
+    const view = resolveView(tabId);
+    if (!view) return { tabId: null, items: [] };
+    if (opts.clear === true) {
+      view.network.length = 0;
+      view.netMap.clear();
+      return { tabId: view.wc.id, items: [] };
+    }
+    const filter = typeof opts.filter === 'string' ? opts.filter.trim() : '';
+    const limit = Math.min(100, Math.max(1, Number(opts.limit) || 50));
+    const list = view.network
+      .filter((r) => (r.type === 'XHR' || r.type === 'Fetch') && matchesUrlFilter(filter, r.url))
+      .slice(-limit)
+      .reverse()
+      .map((r) => ({
+        requestId: r.requestId,
+        method: r.method,
+        url: r.url,
+        status: r.status,
+        mimeType: r.mimeType,
+        durationMs: r.durationMs,
+        sizeBytes: r.sizeBytes,
+        failed: r.failed,
+        errorText: r.errorText,
+        ts: r.ts,
+      }));
+    return { tabId: view.wc.id, items: list };
+  }
+
+  async function getRequestDetail(tabId, requestId) {
+    const view = resolveView(tabId);
+    if (!view) return { error: '浏览器页面已关闭' };
+    const r = view.netMap.get(requestId);
+    if (!r) return { error: '未找到该请求记录' };
+    let responseBody = '';
+    if (!r.failed && ensureDebuggerAttached(view)) {
+      if (r.mimeType && BINARY_MIME_RE.test(r.mimeType)) {
+        responseBody = `[binary response: ${r.mimeType}${r.sizeBytes !== undefined ? `, ${r.sizeBytes} bytes` : ''}]`;
+      } else {
+        try {
+          const resBody = await view.wc.debugger.sendCommand('Network.getResponseBody', { requestId: r.requestId });
+          responseBody = resBody.base64Encoded
+            ? Buffer.from(resBody.body || '', 'base64').toString('utf-8')
+            : String(resBody.body || '');
+        } catch { /* 响应体可能已被回收 */ }
+      }
+    }
+    // 重放时过滤浏览器禁改头（Cookie/Host/Origin/Content-Length），保留 Content-Type / Authorization / X-* 等业务头
+    const skipReplayHeader = /^(cookie|host|origin|referer|content-length|sec-|user-agent|accept-encoding|connection)/i;
+    const replayHeaders = (r.rawRequestHeaders || []).filter((h) => !skipReplayHeader.test(h.name));
+    return {
+      requestId: r.requestId,
+      method: r.method,
+      url: r.url,
+      status: r.status,
+      mimeType: r.mimeType,
+      durationMs: r.durationMs,
+      headersText: formatHeaderLines(replayHeaders),
+      body: r.rawPostData ?? r.postData ?? '',
+      responseBody,
+    };
+  }
+
+  async function replayRequest(tabId, payload = {}) {
+    const view = resolveView(tabId);
+    if (!view) return { error: '当前没有可重放的浏览器页面' };
+    const method = String(payload.method || 'GET').toUpperCase();
+    const url = String(payload.url || '').trim();
+    if (!url) return { error: '请输入请求 URL' };
+    const headers = {};
+    for (const h of parseHeaderLines(payload.headersText || '')) {
+      headers[h.name] = h.value;
+    }
+    const hasBody = method !== 'GET' && method !== 'HEAD' && typeof payload.body === 'string' && payload.body.length > 0;
+    const script = `(async () => {
+      const t0 = performance.now();
+      try {
+        const res = await fetch(${JSON.stringify(url)}, {
+          method: ${JSON.stringify(method)},
+          headers: ${JSON.stringify(headers)},
+          credentials: 'include',
+          ${hasBody ? `body: ${JSON.stringify(payload.body)},` : ''}
+        });
+        const text = await res.text();
+        const hdrs = [];
+        res.headers.forEach((v, k) => hdrs.push(k + ': ' + v));
+        return {
+          ok: true,
+          status: res.status,
+          statusText: res.statusText,
+          durationMs: Math.round(performance.now() - t0),
+          size: text.length,
+          mimeType: res.headers.get('content-type') || '',
+          headersText: hdrs.join('\\n'),
+          body: text.slice(0, ${MAX_HAR_CONTENT_CHARS}),
+          truncated: text.length > ${MAX_HAR_CONTENT_CHARS},
+        };
+      } catch (e) {
+        return { ok: false, error: (e && e.message) ? e.message : String(e), durationMs: Math.round(performance.now() - t0) };
+      }
+    })()`;
+    try {
+      return await view.wc.executeJavaScript(script, true);
+    } catch (e) {
+      return { ok: false, error: (e && e.message) ? e.message : String(e) };
+    }
+  }
+
   function stop() {
     try { server.close(); } catch { /* ignore */ }
     try {
@@ -1426,7 +1834,22 @@ function startBrowserBridge(app, options = {}) {
     } catch { /* ignore */ }
   }
 
-  return { stop, ready: readyPromise, startHar, getHarStatus, stopHar, cancelHar };
+  return {
+    stop,
+    ready: readyPromise,
+    startHar,
+    getHarStatus,
+    stopHar,
+    cancelHar,
+    getInterceptState,
+    setInterceptConfig,
+    setInterceptRules,
+    resolvePausedRequest,
+    releaseAllPaused,
+    listRecentRequests,
+    getRequestDetail,
+    replayRequest,
+  };
 }
 
 module.exports = {
