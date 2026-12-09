@@ -12,6 +12,7 @@ import {
   MAX_ATTACHMENTS,
   removeAttachment,
   shouldCollapsePastedText,
+  stripAttachmentPlaceholdersForDisplay,
 } from '../src/lib/attachments.js';
 
 const img = (name: string, size = 1000): Attachment => ({ name, size, mime: 'image/png', content: 'base64...', kind: 'image' });
@@ -125,6 +126,18 @@ test('长文本粘贴折叠：多行/超长文本自动封装为 [粘贴文本] 
 
   const second = createPastedTextAttachment('x'.repeat(320), [first]);
   assert.equal(second.name, '粘贴文本 #2 (320字)');
+});
+
+test('回归：队列展示文本剥离已渲染成 chip 的附件占位符，不再出现 @"image.png" 重复展示', () => {
+  const atts = [img('image.png', 100), img('image.png', 200), img('image.png', 300)];
+  assert.equal(
+    stripAttachmentPlaceholdersForDisplay('@"image.png"@"image.png"@"image.png"页面没生效，然后算税详情页', atts),
+    '页面没生效，然后算税详情页',
+  );
+  // 只有附件没有正文时返回空串，避免留出空白文本节点
+  assert.equal(stripAttachmentPlaceholdersForDisplay('@"image.png"', [img('image.png', 100)]), '');
+  // 未匹配到附件的普通文本保持原样
+  assert.equal(stripAttachmentPlaceholdersForDisplay('普通文字', []), '普通文字');
 });
 
 console.log(`\n${pass} 通过`);

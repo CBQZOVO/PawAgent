@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { ArrowRightLeft, ArrowUp, Check, ChevronDown, Copy, CornerDownRight, Eye, Folder, HelpCircle, Image as ImageIcon, Link2, MessageSquare, Paperclip, Pencil, Shield, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, ArrowUp, Check, ChevronDown, ClipboardType, Copy, CornerDownRight, Eye, Folder, HelpCircle, Image as ImageIcon, Link2, MessageSquare, Paperclip, Pencil, Shield, Sparkles, Square, Trash2, X } from 'lucide-react';
 import FileBadge from './FileBadge';
 import type { Attachment, ContextReading, HandoffContext, SessionPermission, SessionRef, ViewMessage } from '@paw/shared';
 import type { SessionOption } from '../lib/session-mention';
 import { getSkills, WORKSPACE_CHANGED, type ModelInfo, type SkillSummary } from '../api/client';
 import { filesFromDataTransfer, hasDroppedFiles } from '../lib/dnd-files';
-import { chipLabel } from '../lib/attachments';
+import { chipLabel, isPastedTextAttachment, stripAttachmentPlaceholdersForDisplay } from '../lib/attachments';
 import ModelMenu from './ModelMenu';
 import WorkspacePicker from './WorkspacePicker';
 import ComposerEditor, { type ComposerFocus } from './composer/ComposerEditor';
@@ -241,14 +241,22 @@ export default function Composer({
           </button>
           {queueOpen && (
             <div className="queue-list">
-              {queuedMessages.map((item) => (
+              {queuedMessages.map((item) => {
+                const displayText = stripAttachmentPlaceholdersForDisplay(item.text, item.attachments);
+                return (
                 <div className="queue-item" key={item.id}>
                   <CornerDownRight size={13} className="queue-item-icon" />
                   <div className="queue-item-body">
-                    {item.text && <span className="queue-item-text">{item.text}</span>}
+                    {displayText && <span className="queue-item-text">{displayText}</span>}
                     {item.attachments.map((a, idx) => (
-                      <span className="queue-chip" key={`${item.id}-a-${idx}`} title={a.name}>
-                        {a.kind === 'image' ? <ImageIcon size={11} /> : a.mime === 'inode/directory' ? <Folder size={11} /> : <FileBadge name={a.name} size={11} />}
+                      <span className={'queue-chip' + (isPastedTextAttachment(a) ? ' is-pasted' : '')} key={`${item.id}-a-${idx}`} title={a.name}>
+                        {a.kind === 'image'
+                          ? <ImageIcon size={11} />
+                          : a.mime === 'inode/directory'
+                            ? <Folder size={11} />
+                            : isPastedTextAttachment(a)
+                              ? <ClipboardType size={11} />
+                              : <FileBadge name={a.name} size={11} />}
                         {chipLabel(a.name)}
                       </span>
                     ))}
@@ -298,7 +306,8 @@ export default function Composer({
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

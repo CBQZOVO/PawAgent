@@ -1,5 +1,5 @@
 // 附件状态管理的纯函数（便于单测覆盖各种增删组合）
-import type { Attachment } from '@paw/shared';
+import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
 
 export const MAX_ATTACHMENTS = 10;
 export const PASTE_TEXT_MIME = 'text/x-pasted';
@@ -102,6 +102,23 @@ export function clearAttachments(): Attachment[] {
 export function attachmentRefs(atts: Attachment[]): string {
   let imgIdx = 0;
   return atts.map((a) => a.kind === 'image' ? `@image#${++imgIdx}:${a.name}` : `@"${a.name}"`).join(' ');
+}
+
+/**
+ * 队列单行预览用：剥离正文里已被独立渲染成 chip 的附件占位符（如 @"image.png"），
+ * 避免正文区裸露 @"..." 又在右侧重复显示 chip。
+ */
+export function stripAttachmentPlaceholdersForDisplay(text: string, atts: Attachment[]): string {
+  if (!text) return '';
+  if (!atts.length) return text.replace(/\s+/g, ' ').trim();
+  const segs = splitAttachmentPlaceholders(text, atts);
+  if (!segs) return text.replace(/\s+/g, ' ').trim();
+  return segs
+    .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
+    .map((s) => s.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // ── 读文件（输入框、编辑框、拖拽共用）────────────────────────────────
