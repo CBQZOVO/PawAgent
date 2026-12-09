@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { Session } from '@paw/shared';
 import {
   groupTasksByWorkspace,
@@ -157,6 +159,18 @@ test('已归档会话自动排除在任务面板汇总与工作区分组之外�
   // 指定状态筛选时不显示空工作区
   const onlyDone = groupTasksByWorkspace(sessions, [repo, emptyRepo], { runningIds: new Set() }, 'done');
   assert.equal(onlyDone.length, 1);
+});
+
+test('回归：派生并行任务与合回主分支弹窗使用 .modal 容器类名，避免背景透明样式崩坏', () => {
+  const spawnSrc = readFileSync(resolve(import.meta.dirname, '../src/components/SpawnSessionModal.tsx'), 'utf8');
+  const mergeSrc = readFileSync(resolve(import.meta.dirname, '../src/components/WorktreeMergeModal.tsx'), 'utf8');
+  const css = readFileSync(resolve(import.meta.dirname, '../src/styles.css'), 'utf8');
+
+  assert.doesNotMatch(spawnSrc, /\bmodal-card\b/, 'SpawnSessionModal 不应使用未定义的 modal-card 类名');
+  assert.doesNotMatch(mergeSrc, /\bmodal-card\b/, 'WorktreeMergeModal 不应使用未定义的 modal-card 类名');
+  assert.match(spawnSrc, /className="modal wt-modal"/);
+  assert.match(mergeSrc, /className="modal wt-modal"/);
+  assert.match(css, /\.modal\.wt-modal\s*\{[^}]*overflow:\s*hidden/, 'styles.css 应通过 .modal.wt-modal 压过通用 .modal 的尺寸设置');
 });
 
 console.log(`\n${pass}/${total} 通过`);

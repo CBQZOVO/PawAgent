@@ -401,9 +401,11 @@ button { font-family: inherit; cursor: pointer; }
 }
 .topbar-spawn-btn:hover { background: var(--soft); color: var(--ink); border-color: rgb(42 135 255 / 35%); }
 
-.wt-modal {
+/* 提高选择器优先级，避免被后文 .modal 覆盖宽度与圆角裁切 */
+.modal.wt-modal {
   width: min(520px, calc(100vw - 32px)); max-height: 85vh;
   display: flex; flex-direction: column; overflow: hidden; padding: 0;
+  background: var(--bg);
 }
 .wt-modal-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

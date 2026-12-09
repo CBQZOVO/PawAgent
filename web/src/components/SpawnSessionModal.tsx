@@ -59,7 +59,7 @@ export default function SpawnSessionModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card wt-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal wt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="wt-modal-head">
           <div className="wt-modal-title">
             <GitBranch size={16} />
