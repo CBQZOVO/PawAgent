@@ -136,6 +136,26 @@ export function toolStepSummary(
     case 'git_status': return '查看仓库状态';
     case 'git_diff': return '查看代码差异';
     case 'git_log': return '查看提交记录';
+    case 'text_codec': {
+      const labels: Record<string, string> = {
+        base64_encode: 'Base64 编码',
+        base64_decode: 'Base64 解码',
+        unicode_encode: '中文转 Unicode',
+        unicode_decode: 'Unicode 转中文',
+        url_encode: 'URL 编码',
+        url_decode: 'URL 解码',
+        url_parse: '解析 URL 参数',
+        json_format: 'JSON 格式化',
+        json_minify: 'JSON 压缩',
+        json_escape: 'JSON 转义',
+        json_unescape: 'JSON 反转义',
+        jwt_decode: '解析 JWT',
+        hash: '计算哈希',
+        uuid: '生成 UUID',
+      };
+      return labels[one(a.action)] || '文本编解码';
+    }
+    case 'timestamp_convert': return one(a.value) ? `转换时间戳 ${one(a.value)}` : '获取当前时间戳';
     case 'web_search': return one(a.query) ? `搜索 ${one(a.query)}` : '网页搜索';
     case 'search_parent_session': return one(a.query) ? `回查原会话：${one(a.query)}` : '回查原会话记录';
     case 'read_session': return one(a.query) ? `检索引用会话：${one(a.query)}` : '阅读引用会话';

@@ -12,6 +12,7 @@ import { gitPlugin } from './git.js';
 import { webPlugin } from './web.js';
 import { memoryPlugin } from './memory.js';
 import { corePlugin } from './core.js';
+import { devtoolsPlugin } from './devtools.js';
 import { connectionsPlugin } from './connections.js';
 import { dockerPlugin } from './docker.js';
 import { k8sPlugin } from './k8s.js';
@@ -59,6 +60,7 @@ export const STANDARD_PLUGINS: PawPlugin<ServerToolExecCtx>[] = [
   webPlugin,
   memoryPlugin,
   corePlugin,
+  devtoolsPlugin,
 ];
 
 /** 内置扩展插件 */
