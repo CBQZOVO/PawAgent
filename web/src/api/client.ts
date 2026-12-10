@@ -23,6 +23,8 @@ export interface StreamChatOptions {
   referencedSessions?: SessionRef[];
   /** 客户端当前会话的权限配置兜底 */
   permission?: SessionPermission;
+  /** 收到服务端 `: keepalive` 注释心跳时触发，用于刷新前端半开连接看门狗 */
+  onHeartbeat?: () => void;
 }
 
 export async function getContextReading(sessionId: string, turnId: string, since: number, signal: AbortSignal): Promise<ContextReading | null> {
@@ -161,6 +163,10 @@ export async function* streamChat(
       const raw = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
       for (const line of raw.split('\n')) {
+        if (line.startsWith(':')) {
+          opts.onHeartbeat?.();
+          continue;
+        }
         if (!line.startsWith('data:')) continue;
         try {
           yield JSON.parse(line.slice(5).trim()) as AgentEvent;

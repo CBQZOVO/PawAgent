@@ -158,6 +158,7 @@ export async function* streamChat(
   tools: ToolSchema[],
   images?: string[],   // 本轮上传图片的 data URL（OpenAI 多模态 image_url part）
   signal?: AbortSignal, // 客户端停止时中断上游模型请求
+  timeouts?: { connectMs?: number; idleMs?: number },
 ): AsyncGenerator<StreamDelta> {
   // 图片优先跟各自所属的 user 消息走（ChatMessage.images），彻底避免：
   // 1) read_image 往旧 user 消息回填破坏 Prompt Cache；
@@ -229,11 +230,11 @@ export async function* streamChat(
         }))
       : undefined,
   };
-  // 超时护栏：上游收了请求但不吐数据（代理挂起、半死连接）会让整轮永久卡住——
-  // 主对话只能靠用户手点停止，定时任务里 runTask 永不返回、运行记录都写不了。
-  // 连接/首包 180s（历史大时 prefill 实测可达 86s），此后每收到一个 chunk 重置 300s 空闲计时。
-  const CONNECT_TIMEOUT_MS = 180_000;
-  const IDLE_TIMEOUT_MS = 300_000;
+  // 超时护栏：上游收了请求但不吐数据（代理挂起、半死连接、或只发 : keepalive 空心跳）会让整轮永久卡住。
+  // 连接/首包 180s（历史大时 prefill 实测可达 86s），此后仅在收到有效内容增量时重置 180s 空闲计时，
+  // 绝不被上游空行 / : keepalive 注释无限续命。
+  const CONNECT_TIMEOUT_MS = timeouts?.connectMs ?? 180_000;
+  const IDLE_TIMEOUT_MS = timeouts?.idleMs ?? 180_000;
   const ctrl = new AbortController();
   const onOuterAbort = () => ctrl.abort();
   if (signal?.aborted) ctrl.abort();
@@ -299,13 +300,16 @@ export async function* streamChat(
         }));
       }
       if (choice.finish_reason) out.finishReason = choice.finish_reason;
-      if (Object.keys(out).length) yield out;
+      if (Object.keys(out).length) {
+        armTimer(IDLE_TIMEOUT_MS);
+        yield out;
+      }
       return false;
     };
 
+    armTimer(IDLE_TIMEOUT_MS);
     while (true) {
       if (ctrl.signal.aborted) return;
-      armTimer(IDLE_TIMEOUT_MS);
       const { done, value } = await reader.read();
       if (done) {
         buf += decoder.decode();

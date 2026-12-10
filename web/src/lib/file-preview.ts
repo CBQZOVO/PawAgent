@@ -24,6 +24,30 @@ function encodeWorkspaceRoot(root: string): string {
 }
 
 /**
+ * 解析 HTML 预览的 (root, 绝对文件路径)：
+ * - 产物卡片/工具调用常给出相对工作区路径（如 `site/404.html`），必须先拼上会话工作区变成绝对路径，
+ *   不能把相对目录 `site` 当成 root 编码进 `/api/fs/preview/<root>/...`（否则后端校验路径越界）。
+ * - 绝对路径若在工作区内则用工作区作 root，若在工作区外则退回文件所在目录作 root，支持任意本机 HTML 预览。
+ */
+export function resolveHtmlPreviewTarget(file: string, workspace?: string | null): { root: string; file: string } | null {
+  const raw = file.trim();
+  if (!raw) return null;
+  const isAbs = raw.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(raw);
+  const ws = (workspace || '').trim().replace(/[\\/]+$/, '');
+  let absFile = raw;
+  if (!isAbs) {
+    if (!ws) return null;
+    const sep = ws.includes('\\') && !ws.includes('/') ? '\\' : '/';
+    absFile = `${ws}${sep}${raw.replace(/^\.[\\/]/, '')}`;
+  }
+  const lastSep = Math.max(absFile.lastIndexOf('/'), absFile.lastIndexOf('\\'));
+  if (lastSep < 0) return null;
+  const dir = absFile.slice(0, lastSep || 1);
+  const inWs = !!ws && (absFile.startsWith(`${ws}/`) || absFile.startsWith(`${ws}\\`));
+  return { root: inWs ? ws : dir, file: absFile };
+}
+
+/**
  * HTML 预览 URL：走本地 HTTP 静态路由而不是 srcDoc。
  * 只有真实 URL 才能让 ./style.css、img/a.png 这类相对路径按文件所在目录解析。
  * tick 变更时追加参数，让内置浏览器刷新同一文件的新内容。

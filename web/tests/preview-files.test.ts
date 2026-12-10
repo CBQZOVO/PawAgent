@@ -7,6 +7,7 @@ import {
   resolvePreviewAbsPath,
   type PreviewFile,
 } from '../src/lib/preview-files';
+import { buildHtmlPreviewUrl, resolveHtmlPreviewTarget } from '../src/lib/file-preview';
 
 let pass = 0;
 let total = 0;
@@ -108,6 +109,27 @@ await test('本次会话文件右键「添加到 Paw 对话」：覆盖跨工作
   const r3 = await buildPreviewFileAttachment({ key: 'image.png', name: 'image.png', inline: inlineImg, source: 'attachment' }, root, deps);
   assert.equal(calls.length, 2);
   assert.equal(r3.attachment, inlineImg);
+});
+
+await test('回归：点击产物卡片预览相对路径 HTML（如 site/404.html）先按会话工作区拼绝对路径，不再把相对目录编成 root 导致路径越界', () => {
+  const ws = '/Users/bollo/Workspaces/inspurai.cc';
+  const t1 = resolveHtmlPreviewTarget('site/404.html', ws);
+  assert.deepEqual(t1, { root: ws, file: `${ws}/site/404.html` });
+  const url1 = buildHtmlPreviewUrl(t1!.root, t1!.file, 11);
+  assert.ok(url1.endsWith('/site/404.html?_paw=11'));
+  // 不应出现把 "site" 编成 c2l0ZQ 的错误 URL
+  assert.ok(!url1.includes('/preview/c2l0ZQ/'));
+
+  // 工作区根目录的相对 HTML
+  const t2 = resolveHtmlPreviewTarget('404.html', ws);
+  assert.deepEqual(t2, { root: ws, file: `${ws}/404.html` });
+
+  // 工作区外的绝对路径 HTML：以自身父目录为 root，允许预览
+  const t3 = resolveHtmlPreviewTarget('/tmp/demo/index.html', ws);
+  assert.deepEqual(t3, { root: '/tmp/demo', file: '/tmp/demo/index.html' });
+
+  // 无工作区的裸相对路径返回 null
+  assert.equal(resolveHtmlPreviewTarget('site/404.html', ''), null);
 });
 
 console.log(`\npreview-files: ${pass}/${total} passed`);

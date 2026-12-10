@@ -29,7 +29,7 @@ import type { TaskRunWithName } from './api/client';
 import IdePanel from './components/IdePanel';
 import WorktreeMergeModal from './components/WorktreeMergeModal';
 import SpawnSessionModal from './components/SpawnSessionModal';
-import { buildHtmlPreviewUrl } from './lib/file-preview';
+import { buildHtmlPreviewUrl, resolveHtmlPreviewTarget } from './lib/file-preview';
 import WorkspacePicker from './components/WorkspacePicker';
 import ConfirmDialog from './components/ConfirmDialog';
 import type { PawMode } from './components/ModeMenu';
@@ -550,20 +550,19 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setWidgetPanel(null);
   }, []);
 
-  /** IDE 打开 HTML：走本地 HTTP 静态地址，相对路径的 CSS/JS/图片才能按目录解析 */
+  /** IDE / 产物卡片打开 HTML：先将相对路径按当前会话工作区解析为绝对路径，再走本地 HTTP 静态地址 */
   const previewHtmlFile = useCallback((file: string, forceReload = false) => {
-    const dir = file.replace(/[\\/][^\\/]*$/, '');
-    if (!dir) return; // 内联附件没有真实路径，没法按目录解析相对资源
-    const inIde = !!ideRoot && (file.startsWith(ideRoot + '/') || file.startsWith(ideRoot + '\\'));
-    const root = inIde ? ideRoot! : dir; // 产物文件可能不在会话工作区里，退回它自己的目录
+    const activeWs = sessions.find((s) => s.id === activeId)?.workspace || ideRoot || '';
+    const target = resolveHtmlPreviewTarget(file, activeWs);
+    if (!target) return; // 内联附件没有真实路径，没法按目录解析相对资源
     const tick = forceReload ? Date.now() : ideReloadTick;
     openBrowserUrl(
-      buildHtmlPreviewUrl(root, file, tick),
-      `preview:${root}:${file}`,
+      buildHtmlPreviewUrl(target.root, target.file, tick),
+      `preview:${target.root}:${target.file}`,
       undefined,
-      file.split(/[\\/]/).pop() || 'HTML 预览',
+      target.file.split(/[\\/]/).pop() || 'HTML 预览',
     );
-  }, [ideRoot, ideReloadTick, openBrowserUrl]);
+  }, [sessions, activeId, ideRoot, ideReloadTick, openBrowserUrl]);
 
   // 一条捕获拦截覆盖所有外链（回答正文 / 搜索结果 / 工具卡片 / Markdown 预览）：
   // 维护单独的 a 组件只覆盖其中一部分，漏掉的链接仍会尝试导航或被系统浏览器打开。
@@ -1097,6 +1096,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         handoff, parentSessionId,
         referencedSessions: sessionRefs?.length ? sessionRefs : undefined,
         permission: permissionOverride ?? existingSession?.permission ?? createdPermission,
+        onHeartbeat: () => { lastEventAt = Date.now(); },
       })) {
         lastEventAt = Date.now();
         if (ev.type === 'text') textChars += (ev.delta || '').trim().length;

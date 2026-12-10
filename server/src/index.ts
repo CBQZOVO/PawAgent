@@ -1787,13 +1787,14 @@ app.post('/api/chat', (c) => {
     }
     const steerQ: SteerEntry[] = [];
     if (body.sessionId) activeSteerQueues.set(body.sessionId, steerQ);
-    // 等待审批期间每 25 秒发注释心跳，防止中间层或客户端超时断开
-    const keepalive = body.sessionId ? setInterval(() => {
-      if (body.sessionId && hasPendingApproval(body.sessionId, body.turnId) && !abortCtrl.signal.aborted && !stream.aborted) {
+    // 运行期间每 25 秒发 SSE 注释心跳（审批等待、长耗时工具、或模型连续流式生成超大 tool_calls 参数时
+    // 前端收不到正文事件），防止中间代理或前端看门狗把正常执行中的轮次误判为半开断连。
+    const keepalive = setInterval(() => {
+      if (!abortCtrl.signal.aborted && !stream.aborted) {
         void stream.write(': keepalive\n\n').catch(() => {});
       }
-    }, 25_000) : null;
-    keepalive?.unref?.();
+    }, 25_000);
+    keepalive.unref?.();
     try {
       // 本轮用户图片已由 composeChatMessages 带标签直接绑定在 composed.messages 的 user 消息上
       for await (const ev of runAgent({ ...cfg, model }, composed.messages, {

@@ -1648,6 +1648,38 @@ await atest('回归：open_browser 支持本地 .html 路径与 file:// URL，�
   }
 });
 
+await atest('回归：上游只持续发送 SSE keepalive 注释不吐内容时，streamChat 仍按空闲超时中断，不被空心跳无限续命', async () => {
+  const { createServer } = await import('node:http');
+  const { streamChat } = await import('../src/gateway/client.js');
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  const srv = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    res.write(': keepalive\n\n');
+    pingTimer = setInterval(() => {
+      if (!res.writableEnded) res.write(': keepalive\n\n');
+    }, 30);
+  });
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    await assert.rejects(async () => {
+      for await (const _delta of streamChat(
+        { baseUrl: `http://127.0.0.1:${port}`, apiKey: 'k', model: 'test' },
+        [{ role: 'user', content: 'hi' }],
+        [],
+        undefined,
+        undefined,
+        { connectMs: 1000, idleMs: 120 },
+      )) {
+        // 不应收到有效增量
+      }
+    }, /网关长时间没有返回数据/);
+  } finally {
+    if (pingTimer) clearInterval(pingTimer);
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
 await rm(tmp, { recursive: true, force: true });
 
 console.log(`\n${pass} 项通过`);
