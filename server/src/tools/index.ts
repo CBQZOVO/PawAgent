@@ -6,7 +6,7 @@ import type { ToolSchema, ToolResult } from '@paw/shared';
 import { mcpToolSchemas, executeMcpTool } from '../mcp.js';
 import { loadSubagents } from '../agent/agents.js';
 import { runSubagentTool } from '../agent/subagent.js';
-import { listSpawnedSessions, spawnParallelSession } from '../spawn.js';
+import { getSpawnedSessionDetail, listSpawnedSessions, spawnParallelSession } from '../spawn.js';
 import { getSession } from '../db.js';
 import { configurePluginsGateway, pawPlugins } from '../plugins/index.js';
 import { WEB_SEARCH_SCHEMA } from '../plugins/web.js';
@@ -187,10 +187,11 @@ export async function getAllToolSchemas(
     },
     {
       name: 'list_spawned_sessions',
-      description: '查看当前会话派生出的所有并行会话状态（运行中/已完成/出错、隔离分支名、最近更新时间），用于统筹进度与汇总验收。',
+      description: '查看当前会话派生出的并行会话状态与详情。不传 session_id 时列出全部子会话（含状态、worktree 路径/分支、错误原因、执行步数、最后一步工具和结论摘要）；传入 session_id 时返回该子会话的完整最终回复、报错详情与最近 20 步工具执行记录。',
       parameters: {
         type: 'object',
         properties: {
+          session_id: { type: 'string', description: '可选：指定单个派生子会话 ID，查看其完整结论、报错原因与最近执行步骤' },
           summary: { type: 'string', description: '用简体中文简述本次查询目的，20字以内' },
         },
       },
@@ -290,6 +291,14 @@ export async function executeTool(
   if (name === 'list_spawned_sessions') {
     if (!ctx.sessionId) {
       return { tool_call_id: toolCallId, content: '缺少当前会话 ID', isError: true };
+    }
+    const targetId = typeof args.session_id === 'string' ? args.session_id.trim() : '';
+    if (targetId) {
+      const detail = getSpawnedSessionDetail(ctx.sessionId, targetId);
+      if (!detail) {
+        return { tool_call_id: toolCallId, content: `未找到属于当前会话的派生子会话：${targetId}`, isError: true };
+      }
+      return { tool_call_id: toolCallId, content: JSON.stringify(detail, null, 2) };
     }
     const list = listSpawnedSessions(ctx.sessionId);
     return {

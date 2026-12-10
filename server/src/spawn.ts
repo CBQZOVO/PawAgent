@@ -14,6 +14,10 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 /** 单父会话同时运行中的最大派生并发数（防模型失控刷爆会话与磁盘） */
 export const MAX_CONCURRENT_SPAWNS = 4;
+/** 派生任务无进展空闲超时（10 分钟没有任何事件才判定卡死；有持续输出/工具推进时不断续期） */
+export const SPAWN_IDLE_TIMEOUT_MS = 10 * 60_000;
+/** 派生任务总时长默认不设硬上限（0 = 不限），只靠空闲超时防真正卡死；长程无人值守任务可自然跑完 */
+export const SPAWN_MAX_DURATION_MS = 0;
 
 export interface SpawnSessionRequest {
   /** 统筹父会话 ID（手动从空白处派生时可为空） */
@@ -35,6 +39,8 @@ export interface SpawnSessionRequest {
   gateway: { baseUrl: string; apiKey: string; model: string };
   /** 仅用于单测注入的假执行器，避免测试时真实调用大模型 */
   _runner?: (session: Session, finalPrompt: string, signal: AbortSignal) => Promise<{ ok: boolean; output: string; error?: string }>;
+  /** 仅用于单测覆盖超时阈值 */
+  _timeouts?: { idleMs?: number; maxMs?: number };
 }
 
 export interface SpawnedSessionInfo {
@@ -51,10 +57,25 @@ export interface SpawnedSessionStatus {
   sessionId: string;
   title: string;
   status: 'running' | 'done' | 'error' | 'ask';
+  workspace?: string;
   worktreeBranch?: string;
   worktreeBaseBranch?: string;
   updatedAt: number;
   archived?: boolean;
+  error?: string;
+  toolSteps?: number;
+  lastTool?: string;
+  resultPreview?: string;
+}
+
+export interface SpawnedSessionDetail extends SpawnedSessionStatus {
+  finalReply: string;
+  recentSteps: Array<{
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    outputPreview?: string;
+  }>;
 }
 
 const runningSpawns = new Map<string, { parentSessionId: string; controller: AbortController }>();
@@ -169,7 +190,32 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
   upsertSession(session);
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20 * 60_000);
+  const idleMs = req._timeouts?.idleMs ?? SPAWN_IDLE_TIMEOUT_MS;
+  const maxMs = req._timeouts?.maxMs ?? SPAWN_MAX_DURATION_MS;
+  let abortReason: 'idle' | 'max' | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      abortReason = 'idle';
+      controller.abort();
+    }, idleMs);
+  };
+  resetIdleTimer();
+  const maxTimer = maxMs > 0
+    ? setTimeout(() => {
+      abortReason = 'max';
+      controller.abort();
+    }, maxMs)
+    : null;
+  const formatAbortMessage = () => {
+    if (abortReason === 'idle') {
+      const mins = Math.max(1, Math.round(idleMs / 60_000));
+      return `并行任务超过 ${mins} 分钟无新进展，已自动中止`;
+    }
+    const mins = Math.max(1, Math.round(maxMs / 60_000));
+    return `并行任务已达最大时长上限（${mins} 分钟），已自动中止`;
+  };
   runningSpawns.set(sid, { parentSessionId: parentId || '__manual__', controller });
 
   // 后台异步执行：不阻塞调用方，跑完后更新落库并推入异步收件箱
@@ -198,6 +244,7 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
           sessionId: sid,
           unattended: true,
         })) {
+          resetIdleTimer();
           if (ev.type === 'text') { output += ev.delta; appendText(assistant, ev.delta); }
           else if (ev.type === 'reasoning') reasoning += ev.delta;
           else if (ev.type === 'tool_start') {
@@ -209,16 +256,24 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
             errText = errText ? `${errText}\n${ev.message}` : ev.message;
           }
         }
-        if (controller.signal.aborted) {
-          ok = false;
-          errText = (errText ? `${errText}\n` : '') + '并行任务超时（20 分钟），已中止';
-        }
+      }
+      if (controller.signal.aborted && abortReason) {
+        ok = false;
+        const msg = formatAbortMessage();
+        if (!errText.includes(msg)) errText = (errText ? `${errText}\n` : '') + msg;
       }
     } catch (e) {
       ok = false;
-      errText = (e as Error).message || '并行任务执行异常';
+      // fetch/streamChat 在 controller.abort() 后会抛原始 AbortError("This operation was aborted")，
+      // 优先翻译为可读的超时原因，避免用户只看到裸英文中止提示。
+      if (controller.signal.aborted && abortReason) {
+        errText = formatAbortMessage();
+      } else {
+        errText = (e as Error).message || '并行任务执行异常';
+      }
     } finally {
-      clearTimeout(timeout);
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxTimer) clearTimeout(maxTimer);
       runningSpawns.delete(sid);
     }
 
@@ -252,20 +307,97 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
   };
 }
 
-/** 查询某个统筹父会话派生出的所有子会话当前状态 */
+function extractAssistantDigest(session: Session | null): {
+  error?: string;
+  toolSteps: number;
+  lastTool?: string;
+  fullText: string;
+  recentSteps: SpawnedSessionDetail['recentSteps'];
+} {
+  if (!session?.messages?.length) {
+    return { toolSteps: 0, fullText: '', recentSteps: [] };
+  }
+  const assistants = session.messages.filter((m) => m.role === 'assistant');
+  const last = assistants[assistants.length - 1];
+  if (!last) return { toolSteps: 0, fullText: '', recentSteps: [] };
+
+  const textParts: string[] = [];
+  const tools: Array<{ name: string; summary?: string; ok?: boolean; output?: string }> = [];
+  for (const b of last.content || []) {
+    if (b.type === 'text' && b.text) textParts.push(b.text);
+    else if (b.type === 'tool-call') {
+      tools.push({ name: b.name, summary: b.summary, ok: b.ok, output: b.output });
+    }
+  }
+  const lastT = tools[tools.length - 1];
+  return {
+    error: last.error || undefined,
+    toolSteps: tools.length,
+    lastTool: lastT ? `${lastT.name}${lastT.summary ? `（${lastT.summary}）` : ''}` : undefined,
+    fullText: textParts.join('\n').trim(),
+    recentSteps: tools.slice(-20).map((t) => ({
+      name: t.name,
+      ...(t.summary ? { summary: t.summary } : {}),
+      ...(t.ok !== undefined ? { ok: t.ok } : {}),
+      ...(t.output ? { outputPreview: t.output.slice(0, 400) } : {}),
+    })),
+  };
+}
+
+/** 查询某个统筹父会话派生出的所有子会话当前状态（附带工作区、错误原因、执行步数与末段结论摘要） */
 export function listSpawnedSessions(parentSessionId: string): SpawnedSessionStatus[] {
   const summaries: SessionSummary[] = listSessionSummaries();
   return summaries
     .filter((s) => s.spawnedFrom?.sessionId === parentSessionId)
-    .map((s) => ({
-      sessionId: s.id,
-      title: s.title,
-      status: runningSpawns.has(s.id)
-        ? 'running'
-        : (s.lastFinishStatus === 'error' ? 'error' : s.lastFinishStatus === 'ask' ? 'ask' : 'done'),
-      worktreeBranch: s.worktreeBranch,
-      worktreeBaseBranch: s.worktreeBaseBranch,
-      updatedAt: s.updatedAt,
-      archived: s.archived,
-    }));
+    .map((s) => {
+      const full = getSession(s.id);
+      const digest = extractAssistantDigest(full);
+      const resultPreview = digest.fullText
+        ? (digest.fullText.length > 600 ? `…${digest.fullText.slice(-600)}` : digest.fullText)
+        : undefined;
+      return {
+        sessionId: s.id,
+        title: s.title,
+        status: runningSpawns.has(s.id)
+          ? 'running'
+          : (s.lastFinishStatus === 'error' ? 'error' : s.lastFinishStatus === 'ask' ? 'ask' : 'done'),
+        workspace: full?.workspace ?? s.workspace,
+        worktreeBranch: s.worktreeBranch,
+        worktreeBaseBranch: s.worktreeBaseBranch,
+        updatedAt: s.updatedAt,
+        archived: s.archived,
+        ...(digest.error ? { error: digest.error } : {}),
+        ...(digest.toolSteps > 0 ? { toolSteps: digest.toolSteps } : {}),
+        ...(digest.lastTool ? { lastTool: digest.lastTool } : {}),
+        ...(resultPreview ? { resultPreview } : {}),
+      };
+    });
+}
+
+/** 查询单个派生子会话的完整结论、报错原因与最近 20 步工具执行记录（仅允许其父会话读取） */
+export function getSpawnedSessionDetail(parentSessionId: string, sessionId: string): SpawnedSessionDetail | null {
+  const full = getSession(sessionId);
+  if (!full || full.spawnedFrom?.sessionId !== parentSessionId) return null;
+  const digest = extractAssistantDigest(full);
+  const status: SpawnedSessionStatus['status'] = runningSpawns.has(full.id)
+    ? 'running'
+    : (full.lastFinishStatus === 'error' ? 'error' : full.lastFinishStatus === 'ask' ? 'ask' : 'done');
+  const finalReply = digest.fullText.length > 8000
+    ? `…（已截断前部）\n${digest.fullText.slice(-8000)}`
+    : digest.fullText;
+  return {
+    sessionId: full.id,
+    title: full.title,
+    status,
+    workspace: full.workspace,
+    worktreeBranch: full.worktreeBranch,
+    worktreeBaseBranch: full.worktreeBaseBranch,
+    updatedAt: full.updatedAt,
+    archived: full.archived,
+    ...(digest.error ? { error: digest.error } : {}),
+    toolSteps: digest.toolSteps,
+    ...(digest.lastTool ? { lastTool: digest.lastTool } : {}),
+    finalReply,
+    recentSteps: digest.recentSteps,
+  };
 }

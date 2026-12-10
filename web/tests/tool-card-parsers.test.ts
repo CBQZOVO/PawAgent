@@ -224,6 +224,16 @@ test('回归：中途提醒剥离 @"image.png" 占位符与全角括号系统送
   );
   assert.equal(s1.text, '可以了');
   assert.deepEqual(s1.attachments, ['image.png']);
+  assert.deepEqual(s1.items, [{ name: 'image.png', kind: 'image' }]);
+
+  const sPasted = parseUserSteer(
+    '我保存的时候别的数据被冲掉了 @"粘贴文本 (16行)"\n\n[附带文件: 粘贴文本 (16行)]',
+  );
+  assert.equal(sPasted.text, '我保存的时候别的数据被冲掉了');
+  assert.deepEqual(sPasted.items, [{ name: '粘贴文本 (16行)', kind: 'text' }]);
+
+  const sFile = parseUserSteer('看这个日志\n\n[附带文件: error.log (/tmp/error.log)]');
+  assert.deepEqual(sFile.items, [{ name: 'error.log', kind: 'file' }]);
 
   const s2 = parseUserSteer(
     '@"image.png"@"image.png"再看一眼\n\n[附带图片：image.png（画面已随本提醒一并送达）]\n[附带图片：image.png（画面已随本提醒一并送达）]',

@@ -18,7 +18,13 @@ import { pruneToolResult } from './prune.js';
 import { AsyncQueue } from './queue.js';
 import { scheduleToolBatches, type ToolResourceAccess } from './dag.js';
 
-const DEFAULT_MAX_ROUNDS = Math.max(4, Number(process.env.PAW_MAX_ROUNDS) || 200);
+const envMaxRounds = process.env.PAW_MAX_ROUNDS !== undefined ? Number(process.env.PAW_MAX_ROUNDS) : undefined;
+// 默认不限制工具轮次（Infinity），让长程/无人值守任务能够自然完成，
+// 由重复调用提醒、连续失败提醒、上下文自动压缩和用户手动停止兜底；
+// 仍支持通过 params.maxRounds（如 /btw maxRounds=1）或 PAW_MAX_ROUNDS>0 显式限轮。
+const DEFAULT_MAX_ROUNDS = envMaxRounds !== undefined && Number.isFinite(envMaxRounds) && envMaxRounds > 0
+  ? Math.max(4, envMaxRounds)
+  : Infinity;
 const REPEAT_REMIND_AT = [3, 5, 8];
 const DEFAULT_MAX_PARALLEL_CALLS = 10;
 const DEFAULT_MAX_PARALLEL_SUBAGENTS = 4;
@@ -745,7 +751,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     } else {
       errorRounds = 0;
     }
-    if (round === maxRounds - 3) {
+    if (Number.isFinite(maxRounds) && round === maxRounds - 3) {
       reminders.push('⚠️ 工具轮次预算只剩 2 轮：停止继续探索，立刻基于已有发现给出结论；没查清的地方直接说明缺口。');
     }
     const midSteers = normalizeSteering(drainSteering?.());

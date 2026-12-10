@@ -36,9 +36,17 @@ export interface ArchiveReadParsed {
   body: string;
 }
 
+export type UserSteerAttachmentKind = 'image' | 'text' | 'file';
+
+export interface UserSteerAttachment {
+  name: string;
+  kind: UserSteerAttachmentKind;
+}
+
 export interface UserSteerParsed {
   text: string;
   attachments: string[];
+  items: UserSteerAttachment[];
 }
 
 export interface CliTableParsed {
@@ -51,7 +59,7 @@ const ARCHIVE_HEAD_RE = /^归档[:：]\s*(.+)$/;
 const ARCHIVE_SUMMARY_RE = /^条目\s+(.+)$/;
 const ARCHIVE_ENTRY_RE = /^([-d])\s+(\S+)\s+(.+)$/;
 const ARCHIVE_READ_HEAD_RE = /^\[archive_read\]\s+(.+?)\s*!\s*(.+?)(?:\s*[（(]([^）)]+)[）)])?\s*$/;
-const STEER_ATT_RE = /\[附带(?:图片|文件)[:：]\s*([^\]]+)\]/g;
+const STEER_ATT_RE = /\[附带(图片|文件)[:：]\s*([^\]]+)\]/g;
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -161,11 +169,19 @@ export function parseArchiveReadOutput(text: string): ArchiveReadParsed | null {
  */
 export function parseUserSteer(raw: string): UserSteerParsed {
   const attachments: string[] = [];
+  const items: UserSteerAttachment[] = [];
   let text = raw
-    .replace(STEER_ATT_RE, (_all, inner: string) => {
-      // 剥离系统追加的半角/全角括号说明（如 `（画面已随本提醒一并送达...）` 或 `(/path/..., 需要查看画面)`）
-      const clean = inner.replace(/\s*[(\（][^)\）]*[)\）]\s*$/, '').trim();
-      if (clean) attachments.push(clean);
+    .replace(STEER_ATT_RE, (_all, tag: string, inner: string) => {
+      // 剥离系统追加的半角/全角括号说明（如 `（画面已随本提醒一并送达...）` 或 `(/path/..., 需要查看画面)`），
+      // 保留「粘贴文本 (16行)」本身自带的度量括号。
+      const clean = inner.replace(/\s*[(\（](?![^)\）]*(?:行|字)[)\）])[^)\）]*[)\）]\s*$/, '').trim();
+      if (clean) {
+        attachments.push(clean);
+        const kind: UserSteerAttachmentKind = tag === '图片'
+          ? 'image'
+          : (clean.startsWith('粘贴文本') ? 'text' : 'file');
+        items.push({ name: clean, kind });
+      }
       return '';
     })
     // 处理标题被截断时残余的 `[附带图片: image.png (/Users/...`
@@ -181,7 +197,7 @@ export function parseUserSteer(raw: string): UserSteerParsed {
       .replace(/^[ \t]+|[ \t]+$/gm, '');
   }
 
-  return { text: text.trim(), attachments };
+  return { text: text.trim(), attachments, items };
 }
 
 /**

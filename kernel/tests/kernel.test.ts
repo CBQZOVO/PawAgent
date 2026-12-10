@@ -823,4 +823,60 @@ assert.equal(rtRes.isError, false);
   assert.ok(bridgeImgMsg, '中途提醒附带的图片应直接随本轮送达模型，无需再调 read_image');
 }
 
+// 14. 回归：默认不设 200 轮硬上限（长程无人值守任务超过 205 轮仍可自然完成），显式传 maxRounds 时仍按上限拦截
+{
+  let rounds = 0;
+  const longStream: StreamChatFn = async function* () {
+    rounds++;
+    if (rounds <= 205) {
+      yield {
+        toolCalls: [{ index: 0, id: `c-${rounds}`, name: 'step', arguments: JSON.stringify({ n: rounds }) }],
+        finishReason: 'tool_calls',
+      };
+      return;
+    }
+    yield { content: '205 步全部完成', finishReason: 'stop' };
+  };
+  const events: AgentEvent[] = [];
+  for await (const ev of runAgent({
+    streamChat: longStream,
+    model: 'mock-model',
+    tools: {
+      getSchemas: () => [{ name: 'step', description: 'step', parameters: { type: 'object', properties: { n: { type: 'number' } } } }],
+      execute: async (_n, a, id) => ({ tool_call_id: id, content: `ok-${a.n}`, isError: false }),
+    },
+    input: [{ role: 'user', content: '执行长程无人值守任务' }],
+  })) {
+    events.push(ev);
+  }
+  assert.equal(rounds, 206, '默认不应在 200 轮截断长程任务');
+  assert.ok(events.some((e) => e.type === 'done'), '应正常收尾 done');
+  assert.ok(!events.some((e) => e.type === 'error' && e.message.includes('工具轮次预算')), '不应触发轮次预算错误');
+
+  // 显式传 maxRounds（如 /btw 或受限子代理）仍生效
+  let cappedRounds = 0;
+  const cappedStream: StreamChatFn = async function* () {
+    cappedRounds++;
+    yield {
+      toolCalls: [{ index: 0, id: `k-${cappedRounds}`, name: 'step', arguments: JSON.stringify({ n: cappedRounds }) }],
+      finishReason: 'tool_calls',
+    };
+  };
+  const cappedEvents: AgentEvent[] = [];
+  for await (const ev of runAgent({
+    streamChat: cappedStream,
+    model: 'mock-model',
+    maxRounds: 2,
+    tools: {
+      getSchemas: () => [{ name: 'step', description: 'step', parameters: { type: 'object', properties: { n: { type: 'number' } } } }],
+      execute: async (_n, a, id) => ({ tool_call_id: id, content: `ok-${a.n}`, isError: false }),
+    },
+    input: [{ role: 'user', content: '限轮测试' }],
+  })) {
+    cappedEvents.push(ev);
+  }
+  assert.equal(cappedRounds, 2);
+  assert.ok(cappedEvents.some((e) => e.type === 'error' && e.message.includes('工具轮次预算（2 轮）')));
+}
+
 console.log('✓ @paw/kernel standalone tests passed');

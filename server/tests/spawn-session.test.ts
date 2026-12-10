@@ -18,6 +18,8 @@ const { removeWorktree } = await import('../src/worktree.js');
 const {
   MAX_CONCURRENT_SPAWNS,
   buildSpawnedPrompt,
+  getSpawnedSessionDetail,
+  isSpawnedSessionRunning,
   listSpawnedSessions,
   spawnParallelSession,
 } = await import('../src/spawn.js');
@@ -216,6 +218,74 @@ try {
       execOsascript: async () => { throw new Error('should not run'); },
     });
     assert.equal(chOff, 'disabled');
+  });
+
+  await test('回归：派生任务超时中止时翻译为可读中文原因，不再把 AbortError 裸露为 This operation was aborted', async () => {
+    const info = await spawnParallelSession({
+      workspace: repo,
+      title: '超时翻译回归',
+      prompt: 'test abort message',
+      useWorktree: false,
+      gateway: { baseUrl: 'http://127.0.0.1:1', apiKey: 'k', model: 'm' },
+      _timeouts: { idleMs: 60, maxMs: 5000 },
+      _runner: (_s, _p, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          const err = new Error('This operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        }, { once: true });
+      }),
+    });
+    const deadline = Date.now() + 2000;
+    while (isSpawnedSessionRunning(info.sessionId) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const saved = getSession(info.sessionId);
+    assert.equal(saved?.lastFinishStatus, 'error');
+    const errMsg = saved?.messages?.[1]?.error || '';
+    assert.ok(!errMsg.includes('This operation was aborted'), `不应裸露 AbortError 英文原文，实际: ${errMsg}`);
+    assert.match(errMsg, /无新进展，已自动中止/);
+  });
+
+  await test('主路径：listSpawnedSessions 附带错误原因/工作区/摘要，getSpawnedSessionDetail 支持父会话查子会话详情并隔离跨会话访问', async () => {
+    const parentId = 'parent-inspect-1';
+    upsertSession({ id: parentId, title: '统筹主会话', messages: [], updatedAt: Date.now(), workspace: repo });
+    const info = await spawnParallelSession({
+      parentSessionId: parentId,
+      workspace: repo,
+      title: '可查详情的子任务',
+      prompt: '检查详情',
+      useWorktree: false,
+      gateway: { baseUrl: 'http://127.0.0.1:1', apiKey: 'k', model: 'm' },
+      _runner: async (s) => {
+        s.messages[1].content.push({ type: 'tool-call', id: 'tc1', name: 'write_file', summary: '写入脚本', ok: true, output: 'ok' });
+        return { ok: false, output: '已完成 80%，准备收尾时失败', error: '模拟构建失败：缺少依赖' };
+      },
+    });
+    const deadline = Date.now() + 2000;
+    while (isSpawnedSessionRunning(info.sessionId) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const list = listSpawnedSessions(parentId);
+    const hit = list.find((x) => x.sessionId === info.sessionId);
+    assert.ok(hit);
+    assert.equal(hit!.status, 'error');
+    assert.equal(hit!.error, '模拟构建失败：缺少依赖');
+    assert.equal(hit!.workspace, repo);
+    assert.equal(hit!.toolSteps, 1);
+    assert.ok(hit!.lastTool?.includes('write_file'));
+    assert.ok(hit!.resultPreview?.includes('已完成 80%'));
+
+    const detail = getSpawnedSessionDetail(parentId, info.sessionId);
+    assert.ok(detail);
+    assert.equal(detail!.error, '模拟构建失败：缺少依赖');
+    assert.equal(detail!.recentSteps.length, 1);
+    assert.equal(detail!.recentSteps[0].name, 'write_file');
+    assert.ok(detail!.finalReply.includes('已完成 80%'));
+
+    // 跨父会话隔离：其他会话不能查该子会话详情
+    assert.equal(getSpawnedSessionDetail('other-parent', info.sessionId), null);
   });
 } finally {
   await exec('git', ['worktree', 'prune'], { cwd: repo }).catch(() => {});

@@ -57,7 +57,17 @@ export async function runTask(
   const runId = `run-${uid()}`;
   // 任务总超时：没有它，网关/工具挂起会让这一轮永不返回，
   // 后面 upsertSession/addRun 全都不执行，这次运行凭空消失还越积越多
-  const sig = AbortSignal.timeout(15 * 60_000);
+  // 定时/无人值守任务不设总时长硬上限：只要有事件持续推进就一直跑到完成，仅 10 分钟无任何新事件时按卡死中止
+  const IDLE_MS = 10 * 60_000;
+  const ctrl = new AbortController();
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { idleTimedOut = true; ctrl.abort(); }, IDLE_MS);
+  };
+  resetIdle();
+  const sig = ctrl.signal;
   const skillBlocks: { id: string; content: string }[] = [];
   for (const id of task.skillIds || []) {
     const content = await loadSkillContent(id);
@@ -85,6 +95,7 @@ export async function runTask(
     for await (const ev of runAgent({ ...gateway, model: task.model }, composed.messages, {
       workspace: null, signal: sig, sessionId, unattended: true,
     })) {
+      resetIdle();
       if (ev.type === 'text') { output += ev.delta; appendText(assistant, ev.delta); }
       else if (ev.type === 'reasoning') reasoning += ev.delta;
       else if (ev.type === 'tool_start') {
@@ -96,13 +107,17 @@ export async function runTask(
         errText = errText ? errText + '\n' + ev.message : ev.message;
       }
     }
-    if (sig.aborted) {
+    if (sig.aborted && idleTimedOut) {
       ok = false;
-      errText = (errText ? errText + '\n' : '') + '任务超时（15 分钟），已中止';
+      errText = (errText ? errText + '\n' : '') + '定时任务超过 10 分钟无新进展，已自动中止';
     }
   } catch (e) {
     ok = false;
-    errText = (e as Error).name === 'TimeoutError' ? '任务超时（15 分钟），已中止' : (e as Error).message;
+    errText = (sig.aborted && idleTimedOut)
+      ? '定时任务超过 10 分钟无新进展，已自动中止'
+      : (e as Error).message;
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
   }
   if (ok && !output.trim()) { ok = false; output = '模型没有返回内容'; }
   assistant.reasoning = reasoning || undefined;
