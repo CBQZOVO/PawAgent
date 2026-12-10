@@ -1,7 +1,7 @@
 // 附件增删状态管理测试——覆盖粘贴/上传图片的删除、多文件删除、混合增删。
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
-import type { Attachment } from '@paw/shared';
+import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
 import {
   addAttachments,
   attachmentRefs,
@@ -13,6 +13,8 @@ import {
   removeAttachment,
   shouldCollapsePastedText,
   stripAttachmentPlaceholdersForDisplay,
+  switchSessionDraft,
+  type SessionDraft,
 } from '../src/lib/attachments.js';
 
 const img = (name: string, size = 1000): Attachment => ({ name, size, mime: 'image/png', content: 'base64...', kind: 'image' });
@@ -138,6 +140,41 @@ test('回归：队列展示文本剥离已渲染成 chip 的附件占位符，�
   assert.equal(stripAttachmentPlaceholdersForDisplay('@"image.png"', [img('image.png', 100)]), '');
   // 未匹配到附件的普通文本保持原样
   assert.equal(stripAttachmentPlaceholdersForDisplay('普通文字', []), '普通文字');
+});
+
+test('回归：粘贴图片或文件后切换会话再切回，附件与占位符均保留且可还原为芯片而非纯文本', () => {
+  const drafts = new Map<string, SessionDraft>();
+  const pastedImg = img('image.png', 2048);
+  const pastedFile = file('SKILL.md', 1024);
+
+  // 1. 会话 A 粘贴图片与文件，切到会话 B：B 不应带入 A 的附件
+  const toB = switchSessionDraft(drafts, 'session-a', 'session-b', {
+    text: '@"image.png" @"SKILL.md" 帮我看一下',
+    attachments: [pastedImg, pastedFile],
+    skillIds: ['paw-doc'],
+    referencedSessions: [{ sessionId: 'session-ref', title: '参考会话' }],
+    connectionCode: 'crm',
+  });
+  assert.equal(toB.text, '');
+  assert.deepEqual(toB.attachments, []);
+  assert.deepEqual(toB.skillIds, []);
+  assert.deepEqual(toB.referencedSessions, []);
+  assert.equal(toB.connectionCode, null);
+
+  // 2. 从会话 B（无输入）切回会话 A：完整恢复文本、附件与其他待发送状态
+  const backToA = switchSessionDraft(drafts, 'session-b', 'session-a', toB);
+  assert.equal(backToA.text, '@"image.png" @"SKILL.md" 帮我看一下');
+  assert.deepEqual(names(backToA.attachments), ['image.png', 'SKILL.md']);
+  assert.deepEqual(backToA.skillIds, ['paw-doc']);
+  assert.deepEqual(backToA.referencedSessions, [{ sessionId: 'session-ref', title: '参考会话' }]);
+  assert.equal(backToA.connectionCode, 'crm');
+  assert.equal(drafts.has('session-b'), false, '空草稿不留脏记录');
+
+  // 3. 验证恢复后的文本 + 附件能被编辑器正确解析为 chip，而不是退化为纯文本 @"image.png"
+  const segs = splitAttachmentPlaceholders(backToA.text, backToA.attachments);
+  assert.ok(segs, '应成功匹配附件占位符');
+  const attSegs = segs.filter((s) => s.kind === 'chip');
+  assert.deepEqual(attSegs.map((s) => s.att.name), ['image.png', 'SKILL.md']);
 });
 
 console.log(`\n${pass} 通过`);

@@ -1,5 +1,5 @@
 // 附件状态管理的纯函数（便于单测覆盖各种增删组合）
-import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
+import { splitAttachmentPlaceholders, type Attachment, type SessionRef } from '@paw/shared';
 
 export const MAX_ATTACHMENTS = 10;
 export const PASTE_TEXT_MIME = 'text/x-pasted';
@@ -96,6 +96,50 @@ export function removeAttachment(prev: Attachment[], index: number): Attachment[
 /** 清空全部 */
 export function clearAttachments(): Attachment[] {
   return [];
+}
+
+/** 按会话隔离的输入框草稿：切换会话时把待发送附件、技能、引用会话与连接连同文本一起保存/恢复 */
+export interface SessionDraft {
+  text: string;
+  attachments: Attachment[];
+  skillIds: string[];
+  referencedSessions: SessionRef[];
+  connectionCode: string | null;
+}
+
+export function emptySessionDraft(): SessionDraft {
+  return { text: '', attachments: [], skillIds: [], referencedSessions: [], connectionCode: null };
+}
+
+export function isSessionDraftEmpty(d: SessionDraft): boolean {
+  return !d.text && !d.attachments.length && !d.skillIds.length && !d.referencedSessions.length && !d.connectionCode;
+}
+
+/**
+ * 切换会话草稿：把离开会话的完整待发送状态写入 drafts，再取出并移除目标会话的草稿。
+ * 只存纯文本会导致切回时输入框里的 `@"image.png"` 找不到对应 Attachment 而退化成纯文本占位符。
+ */
+export function switchSessionDraft(
+  drafts: Map<string, SessionDraft>,
+  fromId: string,
+  toId: string,
+  current: SessionDraft,
+): SessionDraft {
+  if (fromId) {
+    if (isSessionDraftEmpty(current)) drafts.delete(fromId);
+    else {
+      drafts.set(fromId, {
+        text: current.text,
+        attachments: [...current.attachments],
+        skillIds: [...current.skillIds],
+        referencedSessions: [...current.referencedSessions],
+        connectionCode: current.connectionCode,
+      });
+    }
+  }
+  const next = toId ? (drafts.get(toId) ?? emptySessionDraft()) : emptySessionDraft();
+  if (toId) drafts.delete(toId);
+  return next;
 }
 
 /** 生成消息里的引用文本（WorkBuddy 格式：图片 @image#N:名，文件 @"名"） */

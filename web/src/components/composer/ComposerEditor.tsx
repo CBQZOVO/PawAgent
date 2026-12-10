@@ -214,6 +214,7 @@ export default function ComposerEditor(props: ComposerEditorProps) {
     setCandidates([]);
   };
   const emitted = useRef(props.value);
+  const prevSessionId = useRef(props.currentSessionId);
   const removed = useRef(new Map<string, Attachment[]>());
   useImperativeHandle(props.focusRef, () => ({ focus: () => editor.current?.focus() }), []);
 
@@ -392,7 +393,10 @@ export default function ComposerEditor(props: ComposerEditorProps) {
 
   useLayoutEffect(() => {
     const v = editor.current!;
-    if (props.value !== emitted.current) {
+    const sessionSwitched = props.currentSessionId !== prevSessionId.current;
+    if (sessionSwitched) prevSessionId.current = props.currentSessionId;
+    if (sessionSwitched || props.value !== emitted.current) {
+      // 切会话时强制用目标会话的附件与文本重建文档并清空撤销栈，避免同文本不同附件或跨会话撤销串台
       v.updateState(initialState(props));
       emitted.current = props.value;
       removed.current.clear();

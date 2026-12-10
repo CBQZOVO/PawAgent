@@ -6,7 +6,7 @@ import {
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { widgetBlockFromEvent } from './lib/session-sync';
-import { clearAttachments } from './lib/attachments';
+import { clearAttachments, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
@@ -160,8 +160,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [mergeModalSessionId, setMergeModalSessionId] = useState<string | null>(null);
   const [spawnModalOpen, setSpawnModalOpen] = useState(false);
   const [ideDiffTarget, setIdeDiffTarget] = useState<{ path: string; seq: number } | null>(null);
-  // 按会话隔离的输入草稿与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
-  const draftsRef = useRef<Map<string, string>>(new Map());
+  // 按会话隔离的输入草稿（含文本、附件、技能、引用会话、系统连接）与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
+  const draftsRef = useRef<Map<string, SessionDraft>>(new Map());
   // 模型选择要跨刷新保留：SQLite 不存输入偏好，单独落 localStorage，冷启动也能带回
   const sessionModelsRef = useRef<Map<string, string>>(null as unknown as Map<string, string>);
   if (!sessionModelsRef.current) sessionModelsRef.current = new Map(Object.entries(loadSessionModels()));
@@ -169,6 +169,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   if (lastModelRef.current === null) lastModelRef.current = loadLastModel();
   const inputRef = useRef(input);
   inputRef.current = input;
+  const attachmentsRef = useRef<Attachment[]>([]);
+  const selectedSkillsRef = useRef<string[]>([]);
+  const referencedSessionsRef = useRef<SessionRef[]>([]);
+  const selectedConnectionRef = useRef<string | null>(null);
   const modelRef = useRef(model);
   modelRef.current = model;
   const persistSessionModels = () => saveSessionModels(Object.fromEntries(sessionModelsRef.current));
@@ -213,17 +217,20 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const switchSession = (id: string) => {
     const cur = currentSession.current;
     if (cur !== id) {
-      // 输入框的附件/技能/连接/引用会话都是“待发送”状态，不能跟着切到另一个会话
-      clearFiles();
-      setSelectedSkills([]);
-      setReferencedSessions([]);
-      setSelectedConnection(null);
-      if (cur) {
-        draftsRef.current.set(cur, inputRef.current);
-      }
-      const draft = id ? (draftsRef.current.get(id) ?? '') : '';
-      if (id) draftsRef.current.delete(id);
-      if (inputRef.current !== draft) { inputRef.current = draft; setInput(draft); }
+      const next = switchSessionDraft(draftsRef.current, cur, id, {
+        text: inputRef.current,
+        attachments: attachmentsRef.current,
+        skillIds: selectedSkillsRef.current,
+        referencedSessions: referencedSessionsRef.current,
+        connectionCode: selectedConnectionRef.current,
+      });
+      // 输入框的附件/技能/连接/引用会话按会话隔离：切走时已存入草稿，切回时原样恢复，不串到其他会话
+      if (next.attachments.length) setFiles(next.attachments);
+      else clearFiles();
+      setSelectedSkills(next.skillIds);
+      setReferencedSessions(next.referencedSessions);
+      setSelectedConnection(next.connectionCode);
+      if (inputRef.current !== next.text) { inputRef.current = next.text; setInput(next.text); }
       // 切走时不盲目把当前模型写入旧会话：避免刚浏览一个尚未加载完的历史会话，就把默认/上个会话的模型污染给它
       applySessionModel(id, modelsRef.current.map((m) => m.id));
     }
@@ -669,6 +676,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   /** 这条消息指定用哪个系统连接（code）；null=不指定 */
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
   const { attachments, readingFiles, addFiles, addRefs, setFiles, removeFile, clearFiles } = useAttachments(setError);
+  attachmentsRef.current = attachments;
+  selectedSkillsRef.current = selectedSkills;
+  referencedSessionsRef.current = referencedSessions;
+  selectedConnectionRef.current = selectedConnection;
   const active = sessions.find((s) => s.id === activeId) || null;
   // 切会话：清掉上一个会话里点开的附件预览请求
   useEffect(() => { setPreviewRequest(null); }, [activeId]);
@@ -2216,6 +2227,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           clearSessionUnread(id);
           if (currentSession.current === id) {
             currentSession.current = '';
+            clearFiles();
+            setSelectedSkills([]);
+            setReferencedSessions([]);
+            setSelectedConnection(null);
             if (inputRef.current) { inputRef.current = ''; setInput(''); }
           }
           void deleteSession(id).then((res) => {
