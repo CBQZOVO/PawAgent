@@ -3093,6 +3093,9 @@ button { font-family: inherit; cursor: pointer; }
 .col-resizer:active::after { background: var(--gh-focus); opacity: 1; }
 .col-resizer.in-ide, .col-resizer.chat-resizer, .col-resizer.agent-panel-resizer, .col-resizer.browser-resizer { position: relative; right: auto; flex: 0 0 9px; height: auto; align-self: stretch; }
 body.paw-resizing, body.paw-resizing * { cursor: col-resize !important; user-select: none !important; }
+/* 拖拽分隔线时禁止 webview / iframe 吞掉 mousemove / mouseup，否则鼠标一滑进浏览器就拉不动 */
+body.paw-resizing webview, body.paw-resizing iframe,
+body.paw-resizing-v webview, body.paw-resizing-v iframe { pointer-events: none !important; }
 
 /* ================= 侧栏折叠 rail ================= */
 /* 品牌行：Paw 在左，收起按钮贴最右 */
@@ -4572,6 +4575,12 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 
 /* ===== 内置浏览器面板：侧栏 | 对话 | 浏览器，WorkBuddy 同款分栏 ===== */
 .browser-panel { flex: 0 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--gh-bg); }
+.browser-panel.full {
+  position: fixed; z-index: 60; inset: 12px; width: auto !important; flex: none !important;
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 40px rgb(15 23 42 / 22%);
+  overflow: hidden;
+}
+.paw-mac .browser-panel.full { top: 38px; }
 .bp-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 3px; padding: 7px 8px; border-bottom: 1px solid var(--line); background: var(--gh-tabs-bg); overflow-x: auto; scrollbar-width: none; }
 .bp-tabs::-webkit-scrollbar { display: none; }
 .bp-tab { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; max-width: 180px; padding: 6px 9px; border-radius: 8px; font-size: 13px; color: var(--gh-tab-inactive-fg); cursor: pointer; }
@@ -4582,7 +4591,8 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 .bp-tab-close { padding: 1px; opacity: 0; }
 .bp-tab:hover .bp-tab-close, .bp-tab.active .bp-tab-close { opacity: 1; }
 .bp-tab-add { font-size: 16px; padding: 4px 7px; }
-.bp-panel-close { margin-left: auto; padding: 4px; }
+.bp-panel-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.bp-panel-close { padding: 4px; }
 .bp-tab-close:hover, .bp-panel-close:hover, .bp-tab-add:hover, .bp-nav:hover:not(:disabled) { background: var(--gh-list-hover); color: var(--brand); }
 .bp-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 5px; padding: 7px 9px; border-bottom: 1px solid var(--line); background: var(--gh-bg); }
 .bp-nav { width: 26px; height: 26px; }

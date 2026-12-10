@@ -347,20 +347,33 @@ export default function BrowserInterceptDrawer({
     setEditingRule(null);
   };
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
   const startResize = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startY = e.clientY;
     const startH = height;
+    document.body.classList.add('paw-resizing-v');
+    const stop = () => {
+      document.body.classList.remove('paw-resizing-v');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', stop);
+      window.removeEventListener('blur', stop);
+      resizeCleanupRef.current = null;
+    };
     const onMove = (ev: MouseEvent) => {
+      // 鼠标在窗口外或 webview 上松开时 mouseup 可能丢失，靠 buttons 位兜底自动退出拖拽态
+      if ((ev.buttons & 1) === 0) { stop(); return; }
       const next = Math.max(220, Math.min(window.innerHeight * 0.65, startH + (startY - ev.clientY)));
       setHeight(next);
     };
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
+    resizeCleanupRef.current = stop;
     window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('mouseup', stop);
+    window.addEventListener('blur', stop);
   };
 
   const activeRuleCount = state.rules.filter((r) => r.enabled).length;

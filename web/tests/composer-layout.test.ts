@@ -105,4 +105,9 @@ test('happy：编辑器工具栏完整展示附件、技能、连接、权限、
   assert.match(html, /class="send-btn"/);
 });
 
-console.log(`\n${pass}/2 composer-layout tests passed`);
+test('回归：拖拽分隔线时禁用 webview/iframe 指针事件防卡死，浏览器面板支持全屏模式', () => {
+  assert.match(css, /body\.paw-resizing\s+webview,\s*body\.paw-resizing\s+iframe[^}]*pointer-events:\s*none\s*!important/);
+  assert.match(css, /\.browser-panel\.full\s*\{[^}]*position:\s*fixed/);
+});
+
+console.log(`\n${pass}/3 composer-layout tests passed`);

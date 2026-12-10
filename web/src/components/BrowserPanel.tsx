@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Plus, RotateCw, SlidersHorizontal, Square, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Maximize2, Minimize2, Plus, RotateCw, SlidersHorizontal, Square, X } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
 import BrowserInterceptDrawer, { type InterceptDesktopApi, type InterceptState } from './BrowserInterceptDrawer';
 
@@ -110,9 +110,11 @@ function WebviewPane({ id, bind, partition }: {
 }
 
 /** 内置浏览器面板：桌面端用 webview（不受目标站点 X-Frame-Options 限制），浏览器模式用 iframe */
-export default function BrowserPanel({ request, width, onClose, onClosePanel, onAddRef }: {
+export default function BrowserPanel({ request, width, full = false, onToggleFull, onClose, onClosePanel, onAddRef }: {
   request: BrowserRequest | null;
   width: number;
+  full?: boolean;
+  onToggleFull?: () => void;
   onClose: () => void;
   /** 最后一个标签关闭时收起整个面板（与 AgentFilePanel.onClosePanel 一致） */
   onClosePanel?: () => void;
@@ -403,7 +405,7 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
   };
 
   return (
-    <aside className="browser-panel" style={{ width, flexBasis: width }}>
+    <aside className={'browser-panel' + (full ? ' full' : '')} style={full ? undefined : { width, flexBasis: width }}>
       <div className="bp-tabs">
         {tabs.map((t) => (
           <div key={t.id} className={'bp-tab' + (t.id === activeId ? ' active' : '')}
@@ -416,7 +418,14 @@ export default function BrowserPanel({ request, width, onClose, onClosePanel, on
           </div>
         ))}
         <button className="bp-tab-add" title="新标签页" aria-label="新标签页" onClick={newTab}><Plus size={14} /></button>
-        <button className="bp-panel-close" title="关闭内置浏览器" aria-label="关闭内置浏览器" onClick={onClose}><X size={14} /></button>
+        <div className="bp-panel-actions">
+          {onToggleFull && (
+            <button className="bp-panel-close" title={full ? '退出全屏' : '全屏显示'} aria-label={full ? '退出全屏' : '全屏显示'} onClick={onToggleFull}>
+              {full ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+          )}
+          <button className="bp-panel-close" title="关闭内置浏览器" aria-label="关闭内置浏览器" onClick={onClose}><X size={14} /></button>
+        </div>
       </div>
       <form className="bp-toolbar" onSubmit={submitAddress}>
         <button type="button" className="bp-nav" title="后退" aria-label="后退"

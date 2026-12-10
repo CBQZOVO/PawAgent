@@ -35,6 +35,8 @@ export function useColumnResize(
     const onMove = (ev: MouseEvent) => {
       const st = stateRef.current;
       if (!st) return;
+      // 鼠标在窗口外松开导致 mouseup 丢失时，靠 buttons 位兜底自动结束拖拽
+      if ((ev.buttons & 1) === 0) { onUp(); return; }
       const o = optsRef.current;
       const cap = typeof o.max === 'function' ? o.max() : o.max;
       const delta = (ev.clientX - st.startX) * (o.invert ? -1 : 1);
@@ -52,10 +54,12 @@ export function useColumnResize(
       document.body.classList.remove('paw-resizing');
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
       cleanupRef.current = null;
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const onDoubleClick = () => {
