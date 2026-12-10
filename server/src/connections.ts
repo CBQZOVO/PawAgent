@@ -26,7 +26,7 @@ const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as con
 
 export type AuthType = 'none' | 'bearer' | 'header' | 'basic' | 'query';
 
-/** 连接类型：默认 http，外部插件可注册自定义类型（如 gscloud 等） */
+/** 连接类型：默认 http，外部插件可注册自定义类型 */
 export type ConnectionKind = string;
 
 export interface ConnectionSso {
@@ -256,7 +256,7 @@ function normalize(c: Partial<Connection>): Connection {
     throw new Error(`连接 ${code} 选了 ${authType} 认证，必须填字段名（请求头名或查询参数名）`);
   }
 
-  // 透传插件扩展字段（如 gscloud 等），不因插件暂时未安装而抹掉配置
+  // 透传插件扩展字段，不因插件暂时未安装而抹掉配置
   const extras: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(c)) {
     if (!RESERVED_CONN_KEYS.has(k) && v !== undefined) extras[k] = v;

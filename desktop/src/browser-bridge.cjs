@@ -37,7 +37,7 @@ const BINARY_MIME_RE = /^(image|audio|video|font)\/|^application\/(octet-stream|
 
 /**
  * 在页面上下文内递归遍历主文档、open Shadow DOM 与同源 iframe 的公共脚本片段。
- * 为什么必须跨 iframe / shadowRoot：企业门户（IDP/Farris/ERP）常把业务页面嵌在同源 iframe 或 Web Component 中，
+ * 为什么必须跨 iframe / shadowRoot：企业门户 常把业务页面嵌在同源 iframe 或 Web Component 中，
  * 只扫顶层 document 会导致 snapshot 找不到任何按钮、act 按 ref/selector 失败。
  */
 const DOM_TRAVERSAL_HELPER = `
