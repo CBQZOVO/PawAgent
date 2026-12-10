@@ -11,8 +11,10 @@ import { executeFsTool } from './tools/fs.js';
 import { templateForFile } from './tools/file-templates.js';
 import { buildShellEnv } from './tools/background.js';
 
-const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt',
-  'coverage', '__pycache__', '.venv', 'venv', 'target', '.idea', '.gradle', 'out', '.paw-trash']);
+// IDE 文件树是按需懒加载单层目录，不隐藏 dist/build/out（补丁包与构建产物目录常需在树中直接查看）；
+// 仅跳过体量巨大或纯内部机制目录。
+const SKIP = new Set(['node_modules', '.git', '.next', '.nuxt',
+  'coverage', '__pycache__', '.venv', 'venv', 'target', '.idea', '.gradle', '.paw-trash']);
 const MAX_ENTRIES = 400;
 /**
  * 读文件上限。

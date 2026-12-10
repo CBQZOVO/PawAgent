@@ -285,6 +285,17 @@ try {
       assert.equal(skipList.prefix, undefined);
       assert.deepEqual(skipList.entries, []);
     }
+    // 回归：IDE 文件树展示 dist/build/out 等产物目录，不误隐藏
+    const patchDir = path.join(root, 'patch-comprehensive');
+    await mkdir(path.join(patchDir, 'dist/dbupdate'), { recursive: true });
+    await mkdir(path.join(patchDir, 'output'), { recursive: true });
+    const patchTree = await listTree(root, 'patch-comprehensive');
+    assert.ok(!('error' in patchTree), JSON.stringify(patchTree));
+    if (!('error' in patchTree)) {
+      const names = patchTree.entries.map((e) => e.name);
+      assert.ok(names.includes('dist'), `dist 应在 IDE 文件树可见，实际: ${names.join(', ')}`);
+      assert.ok(names.includes('output'));
+    }
     // 拒绝通过软链逃出工作区新建文件
     const outside = await mkdtemp(path.join(tmpdir(), 'paw-outside-'));
     const linkDir = path.join(root, 'escape-link');
