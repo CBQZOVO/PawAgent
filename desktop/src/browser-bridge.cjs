@@ -1185,17 +1185,63 @@ function startBrowserBridge(app, options = {}) {
       }
 
       if (urlPath === '/screenshot') {
-        const shot = await captureViewScreenshot(view, body);
-        return sendJson(res, 200, {
-          tabId: view.wc.id,
-          url: view.wc.getURL(),
-          title: view.wc.getTitle(),
-          ...shot,
-        });
+        const hasTempViewport = Number(body.width) > 0 && Number(body.height) > 0;
+        if (hasTempViewport) {
+          if (!ensureDebuggerAttached(view)) {
+            return sendJson(res, 500, { error: '浏览器调试器未挂载，无法模拟视口尺寸' });
+          }
+          const width = Math.min(3840, Math.max(200, Math.round(Number(body.width))));
+          const height = Math.min(3840, Math.max(200, Math.round(Number(body.height))));
+          const mobile = typeof body.mobile === 'boolean' ? body.mobile : width <= 500;
+          const deviceScaleFactor = Math.min(3, Math.max(1, Number(body.device_scale_factor) || (mobile ? 2 : 1)));
+          await view.wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+            width,
+            height,
+            deviceScaleFactor,
+            mobile,
+          });
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        try {
+          const shot = await captureViewScreenshot(view, body);
+          return sendJson(res, 200, {
+            tabId: view.wc.id,
+            url: view.wc.getURL(),
+            title: view.wc.getTitle(),
+            ...shot,
+          });
+        } finally {
+          if (hasTempViewport && view.attached && view.wc.debugger) {
+            if (view.viewportOverride) {
+              await view.wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', view.viewportOverride).catch(() => {});
+            } else {
+              await view.wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => {});
+            }
+          }
+        }
       }
 
       if (urlPath === '/act') {
         const action = String(body.action || '');
+        if (action === 'viewport') {
+          if (!ensureDebuggerAttached(view)) {
+            return sendJson(res, 500, { error: '浏览器调试器未挂载，无法模拟视口尺寸' });
+          }
+          if (body.reset === true || (!body.width && !body.height)) {
+            view.viewportOverride = null;
+            await view.wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+            return sendJson(res, 200, { ok: true, reset: true, url: view.wc.getURL() });
+          }
+          const width = Math.min(3840, Math.max(200, Math.round(Number(body.width) || 390)));
+          const height = Math.min(3840, Math.max(200, Math.round(Number(body.height) || 844)));
+          const mobile = typeof body.mobile === 'boolean' ? body.mobile : width <= 500;
+          const deviceScaleFactor = Math.min(3, Math.max(1, Number(body.device_scale_factor) || (mobile ? 2 : 1)));
+          const metrics = { width, height, deviceScaleFactor, mobile };
+          await view.wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', metrics);
+          view.viewportOverride = metrics;
+          await new Promise((r) => setTimeout(r, 60));
+          return sendJson(res, 200, { ok: true, viewport: metrics, url: view.wc.getURL() });
+        }
         if (action === 'navigate') {
           const targetUrl = String(body.url || '').trim();
           if (!/^https?:\/\//i.test(targetUrl)) {

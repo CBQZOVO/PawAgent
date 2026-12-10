@@ -662,6 +662,36 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
     assert.equal(detail.method, 'POST');
     assert.equal(detail.body, '{"tax":100}');
     assert.ok(detail.headersText.includes('Authorization: Bearer topsecret'));
+
+    // 8. 回归：browser_act(viewport) 与 browser_screenshot(width/height/mobile) 原生支持 CDP 视口模拟，无需外部脚本
+    const vpOut = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 10,
+      action: 'viewport',
+      width: 390,
+      height: 844,
+    }, undefined, info));
+    assert.equal(vpOut.ok, true);
+    assert.equal(vpOut.viewport.width, 390);
+    assert.equal(vpOut.viewport.height, 844);
+    assert.equal(vpOut.viewport.mobile, true);
+    assert.ok(cdpCalls.some((c) => c.method === 'Emulation.setDeviceMetricsOverride' && c.params.width === 390 && c.params.height === 844));
+
+    const vpReset = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 10,
+      action: 'viewport',
+      reset: true,
+    }, undefined, info));
+    assert.equal(vpReset.reset, true);
+    assert.ok(cdpCalls.some((c) => c.method === 'Emulation.clearDeviceMetricsOverride'));
+
+    const mobileShot = JSON.parse(await executeBrowserControl('browser_screenshot', {
+      tab_id: 10,
+      width: 390,
+      height: 844,
+      full_page: true,
+    }, undefined, info));
+    assert.ok(existsSync(mobileShot.screenshotPath));
+    rmSync(mobileShot.screenshotPath, { force: true });
   } finally {
     handle.stop();
   }

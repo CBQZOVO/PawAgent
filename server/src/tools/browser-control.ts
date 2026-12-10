@@ -31,11 +31,15 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'browser_screenshot',
-    description: 'Capture a screenshot (viewport, full page, or specific element) of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Use this whenever you need to visually verify page rendering, layout, charts, tables, or UI state. Vision models receive the screenshot image directly alongside page URL, title, and screenshotPath (no need to call read_image).',
+    description: 'Capture a screenshot (viewport, full page, or specific element) of the currently open page in Paw\'s built-in desktop browser (reuses the user\'s authenticated/SSO session). Supports optional width/height/mobile CDP viewport emulation (e.g. 390x844 mobile) without writing external headless Chrome scripts. Vision models receive the screenshot image directly alongside page URL, title, and screenshotPath (no need to call read_image).',
     parameters: {
       type: 'object',
       properties: {
         full_page: { type: 'boolean', description: 'Capture full scrollable page beyond viewport via CDP (default false, max height 12000px)' },
+        width: { type: 'number', description: 'Optional temporary CDP viewport width in px (200-3840, e.g. 390 for mobile) for this screenshot; restored automatically afterwards' },
+        height: { type: 'number', description: 'Optional temporary CDP viewport height in px (200-3840, e.g. 844 for mobile) for this screenshot' },
+        mobile: { type: 'boolean', description: 'Optional mobile device emulation flag when width/height are set (defaults to true when width <= 500)' },
+        device_scale_factor: { type: 'number', description: 'Optional DPR (1-3) when width/height are set' },
         ref: { type: 'number', description: 'Optional element ref from browser_snapshot to capture only that element' },
         selector: { type: 'string', description: 'Optional CSS selector to capture only that element' },
         format: { type: 'string', enum: ['png', 'jpeg'], description: 'Image format (default png; jpeg is much smaller for full_page screenshots)' },
@@ -47,13 +51,13 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'browser_act',
-    description: 'Interact with the currently open page in Paw\'s built-in desktop browser (supports same-origin iframes and Shadow DOM): click, double_click, hover, type, select (<select> option), press (key or combo like Control+a / Escape / Tab), scroll (window or specific container), navigate, back, forward, reload, wait (fixed ms or smart wait for selector/text), or eval (async JS). Use ref from browser_snapshot or a CSS selector.',
+    description: 'Interact with the currently open page in Paw\'s built-in desktop browser (supports same-origin iframes and Shadow DOM): click, double_click, hover, type, select (<select> option), press (key or combo like Control+a / Escape / Tab), scroll (window or specific container), navigate, back, forward, reload, wait (fixed ms or smart wait for selector/text), viewport (CDP Emulation.setDeviceMetricsOverride for mobile/responsive testing, or reset=true to restore), or eval (async JS). Use ref from browser_snapshot or a CSS selector.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['click', 'double_click', 'hover', 'type', 'select', 'press', 'scroll', 'navigate', 'back', 'forward', 'reload', 'wait', 'eval'],
+          enum: ['click', 'double_click', 'hover', 'type', 'select', 'press', 'scroll', 'navigate', 'back', 'forward', 'reload', 'wait', 'viewport', 'eval'],
           description: 'Action to perform',
         },
         ref: { type: 'number', description: 'Element ref number from browser_snapshot (for click/double_click/hover/type/select/press/scroll)' },
@@ -64,6 +68,11 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
         key: { type: 'string', description: 'Keyboard key or combo (for action=press, e.g. Enter, Escape, Tab, ArrowDown, Control+a, Meta+a; default Enter)' },
         delta_y: { type: 'number', description: 'Vertical scroll pixels (for action=scroll, default 400)' },
         delta_x: { type: 'number', description: 'Horizontal scroll pixels (for action=scroll, default 0)' },
+        width: { type: 'number', description: 'Target viewport width in px (for action=viewport, 200-3840, e.g. 390)' },
+        height: { type: 'number', description: 'Target viewport height in px (for action=viewport, 200-3840, e.g. 844)' },
+        mobile: { type: 'boolean', description: 'Enable mobile emulation (for action=viewport, defaults to true when width <= 500)' },
+        device_scale_factor: { type: 'number', description: 'Device scale factor 1-3 (for action=viewport)' },
+        reset: { type: 'boolean', description: 'Clear viewport emulation and restore default size (for action=viewport)' },
         url: { type: 'string', description: 'Target http(s) URL (for action=navigate)' },
         ms: { type: 'number', description: 'Milliseconds to wait or condition wait timeout (for action=wait, default 1000 for sleep / 5000 for selector/text, max 15000)' },
         script: { type: 'string', description: 'Async JavaScript body to evaluate in page context (for action=eval, supports await and return ...)' },
