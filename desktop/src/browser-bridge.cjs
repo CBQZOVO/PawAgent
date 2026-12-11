@@ -20,6 +20,23 @@ const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
 const HAR_DIR = path.join(os.homedir(), '.paw', 'har');
 const MAX_NET_RECORDS = 200;
 const MAX_CONSOLE_RECORDS = 200;
+// 与 Chrome 一致的网页缩放档位（50% ~ 300%），供内置浏览器 <webview> 独立缩放使用
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+
+function stepZoomFactor(current, delta) {
+  const cur = Number.isFinite(Number(current)) && Number(current) > 0 ? Number(current) : 1;
+  if (delta === 0) return 1;
+  if (delta > 0) {
+    for (const s of ZOOM_STEPS) {
+      if (s > cur + 0.001) return s;
+    }
+    return ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  }
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+    if (ZOOM_STEPS[i] < cur - 0.001) return ZOOM_STEPS[i];
+  }
+  return ZOOM_STEPS[0];
+}
 const MAX_BODY_CHARS = 16_000;
 const MAX_EVAL_RESULT_CHARS = 32_000;
 const MAX_SHOT_FILES = 50;
@@ -524,12 +541,33 @@ function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
   const onInterceptUpdate = typeof options?.onInterceptUpdate === 'function' ? options.onInterceptUpdate : null;
   const onOpenUrl = typeof options?.onOpenUrl === 'function' ? options.onOpenUrl : null;
+  const onWillDownload = typeof options?.onWillDownload === 'function' ? options.onWillDownload : null;
+  const onZoomChange = typeof options?.onZoomChange === 'function' ? options.onZoomChange : null;
   const bridgeFile = typeof options?.bridgeFile === 'string' ? options.bridgeFile : BRIDGE_FILE;
   const harDir = typeof options?.harDir === 'string' ? options.harDir : HAR_DIR;
   const token = crypto.randomBytes(24).toString('hex');
   /** @type {Map<number, { wc: Electron.WebContents, network: any[], netMap: Map<string, any>, console: any[], attached: boolean, listenersBound: boolean }>} */
   const views = new Map();
   let lastActiveId = null;
+  // 按 session 去重绑定 will-download：既覆盖默认 session，也覆盖每个 SSO 的 persist:conn-* 分区，
+  // 避免 <webview> 或隐藏代理窗口发起下载时保存对话框弹不出来（macOS 上挂在隐藏窗口上的 sheet 不可见）。
+  const downloadHookedSessions = new WeakSet();
+  /** @type {Map<any, () => void>} 隐藏代理窗口的 webContents → 收到下载后的收尾回调 */
+  const proxyDownloadHooks = new Map();
+
+  function hookSessionDownloads(ses) {
+    if (!ses || typeof ses.on !== 'function' || downloadHookedSessions.has(ses)) return;
+    downloadHookedSessions.add(ses);
+    ses.on('will-download', (event, item, dlWc) => {
+      const onProxyDl = proxyDownloadHooks.get(dlWc);
+      if (onProxyDl) {
+        try { onProxyDl(item); } catch { /* ignore */ }
+      }
+      if (onWillDownload) {
+        try { onWillDownload(event, item, dlWc); } catch { /* ignore */ }
+      }
+    });
+  }
 
   function ensureDebuggerAttached(state) {
     const wc = state.wc;
@@ -755,27 +793,235 @@ function startBrowserBridge(app, options = {}) {
       },
       attached: false,
       listenersBound: false,
+      zoomFactor: 1,
+      customZoom: false,
     };
     views.set(id, state);
     lastActiveId = id;
+
+    const applyZoomFactor = (next) => {
+      const raw = Number(next);
+      const clamped = Number.isFinite(raw) ? Math.min(3, Math.max(0.5, Math.round(raw * 100) / 100)) : 1;
+      state.zoomFactor = clamped;
+      state.customZoom = clamped !== 1;
+      try {
+        if (typeof wc.setZoomFactor === 'function') wc.setZoomFactor(clamped);
+      } catch { /* ignore */ }
+      if (onZoomChange) {
+        try { onZoomChange({ tabId: id, factor: clamped }); } catch { /* ignore */ }
+      }
+      return clamped;
+    };
+    state.applyZoomFactor = applyZoomFactor;
 
     const markActive = () => { lastActiveId = id; };
     wc.on('did-navigate', markActive);
     wc.on('did-navigate-in-page', markActive);
     wc.on('focus', markActive);
+    hookSessionDownloads(wc.session);
+
+    // <webview> 是独立的 guest webContents，宿主窗体的 Cmd/Ctrl +/-/0 只缩放外层壳和对话区。
+    // 在 guest 上补齐同样的缩放快捷键，并启用触控板双指缩放；导航/重载后重新应用用户设定的缩放比例。
+    wc.on('dom-ready', () => {
+      try {
+        if (typeof wc.setVisualZoomLevelLimits === 'function') {
+          void Promise.resolve(wc.setVisualZoomLevelLimits(1, 3)).catch(() => {});
+        }
+        if (state.customZoom && typeof wc.setZoomFactor === 'function') {
+          wc.setZoomFactor(state.zoomFactor);
+        }
+      } catch { /* ignore */ }
+    });
+    wc.on('before-input-event', (event, input) => {
+      if (!input || input.type !== 'keyDown' || input.alt) return;
+      if (!(input.meta || input.control)) return;
+      const key = input.key;
+      const current = (() => {
+        try {
+          if (typeof wc.getZoomFactor === 'function') {
+            const z = wc.getZoomFactor();
+            if (Number.isFinite(z) && z > 0) return z;
+          }
+        } catch { /* ignore */ }
+        return state.zoomFactor || 1;
+      })();
+      if (key === '+' || key === '=' || key === 'Add') {
+        try { event.preventDefault(); } catch { /* ignore */ }
+        applyZoomFactor(stepZoomFactor(current, 1));
+      } else if (key === '-' || key === '_' || key === 'Subtract') {
+        try { event.preventDefault(); } catch { /* ignore */ }
+        applyZoomFactor(stepZoomFactor(current, -1));
+      } else if (key === '0') {
+        try { event.preventDefault(); } catch { /* ignore */ }
+        applyZoomFactor(1);
+      }
+    });
 
     // Electron 33 的 <webview> 已经移除 new-window 事件，guest 里的 target=_blank / window.open
     // 只能靠 guest 自己的 setWindowOpenHandler 接管（宿主窗口那个 handler 管不到 guest）。
     // 不接管时请求被静默丢弃，用户看到的就是「点了没反应」。
-    // 统一 deny 原生弹窗，把 URL + 来源 tabId 交给渲染进程，在内置浏览器里开新标签页
-    // （必须带上 tabId：渲染进程要靠它继承 partition，否则新标签页丢掉登录态）。
+    // 分三种场景处理：
+    // 1. 普通 GET 的 http(s) 弹窗：deny 原生弹窗，把 URL + 来源 tabId 交给渲染进程在内置浏览器开新标签页
+    //    （必须带上 tabId：渲染进程要靠它继承 partition，否则新标签页丢掉登录态）。
+    // 2. 带 POST 表单体（<form method="POST" target="_blank">）、blob:/data: 弹窗或 save-to-disk：
+    //    不能转成 GET（会丢 POST body，blob 也跨不了 webview），临时放行隐藏代理窗口承接：
+    //    若触发 will-download 则由主窗口弹保存框并在下载完成后销毁代理窗口；若是 PDF/HTML 预览则加载完成后展示。
+    // 3. 两步弹窗 `const w = window.open('', '_blank'); w.location.href = '...'`：
+    //    第一步 url 为空串或 about:blank，放行隐藏代理窗口，监听其首次导航到 http(s) 后转给内置浏览器并销毁。
+    const pendingPopups = [];
+    const proxyWindows = new Set();
     if (typeof wc.setWindowOpenHandler === 'function') {
-      wc.setWindowOpenHandler(({ url }) => {
-        const target = String(url || '');
+      wc.setWindowOpenHandler((details) => {
+        const target = String(details?.url || '').trim();
+        const isPassthrough = Boolean(details?.postBody)
+          || details?.disposition === 'save-to-disk'
+          || /^(blob|data):/i.test(target);
+        if (isPassthrough) {
+          pendingPopups.push('passthrough');
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              show: false,
+              width: 960,
+              height: 720,
+              skipTaskbar: true,
+            },
+          };
+        }
         if (onOpenUrl && /^https?:\/\//i.test(target)) {
           try { onOpenUrl({ url: target, tabId: id }); } catch { /* ignore */ }
+          return { action: 'deny' };
+        }
+        if (onOpenUrl && (!target || /^about:blank$/i.test(target))) {
+          pendingPopups.push('blank');
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              show: false,
+              width: 1,
+              height: 1,
+              skipTaskbar: true,
+            },
+          };
         }
         return { action: 'deny' };
+      });
+    }
+    if (typeof wc.on === 'function') {
+      wc.on('did-create-window', (childWin) => {
+        const mode = pendingPopups.shift();
+        if (!mode || !childWin || !childWin.webContents) return;
+        proxyWindows.add(childWin);
+        const childWc = childWin.webContents;
+        hookSessionDownloads(childWc.session);
+        let handled = false;
+        let sawDownload = false;
+        let timer = null;
+        let showTimer = null;
+        const cleanupHooks = () => {
+          proxyWindows.delete(childWin);
+          proxyDownloadHooks.delete(childWc);
+          if (timer) { clearTimeout(timer); timer = null; }
+          if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+        };
+        const destroyChild = () => {
+          cleanupHooks();
+          try { if (typeof childWin.isDestroyed !== 'function' || !childWin.isDestroyed()) childWin.destroy(); } catch { /* ignore */ }
+        };
+        // 若代理窗口触发下载：保活到下载结束（或取消）再销毁，避免提前销毁中断下载流
+        proxyDownloadHooks.set(childWc, (item) => {
+          sawDownload = true;
+          handled = true;
+          if (timer) { clearTimeout(timer); timer = null; }
+          if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+          if (item && typeof item.once === 'function') {
+            item.once('done', () => destroyChild());
+          } else {
+            destroyChild();
+          }
+        });
+        if (typeof childWin.on === 'function') {
+          childWin.on('closed', cleanupHooks);
+        }
+
+        if (mode === 'passthrough') {
+          // POST 导出 / blob 预览：若是页面/PDF 预览（未触发下载），加载完成后展示出来；
+          // 若仅触发下载（Chromium 会以 ERR_ABORTED 终止页面加载并走 will-download），保持隐藏直至下载完销毁。
+          if (typeof childWc.on === 'function') {
+            childWc.on('did-finish-load', () => {
+              if (handled || sawDownload) return;
+              showTimer = setTimeout(() => {
+                if (handled || sawDownload) return;
+                if (typeof childWin.isDestroyed === 'function' && childWin.isDestroyed()) return;
+                handled = true;
+                cleanupHooks();
+                try {
+                  if (typeof childWin.center === 'function') childWin.center();
+                  if (typeof childWin.show === 'function') childWin.show();
+                } catch { /* ignore */ }
+              }, 150);
+              if (typeof showTimer.unref === 'function') showTimer.unref();
+            });
+          }
+          timer = setTimeout(() => {
+            if (!handled && !sawDownload) destroyChild();
+          }, 15_000);
+          if (typeof timer.unref === 'function') timer.unref();
+          return;
+        }
+
+        const forward = (rawUrl) => {
+          const next = String(rawUrl || '').trim();
+          if (handled || sawDownload || !/^https?:\/\//i.test(next)) return;
+          handled = true;
+          try { onOpenUrl?.({ url: next, tabId: id }); } catch { /* ignore */ }
+          destroyChild();
+        };
+        forward(typeof childWc.getURL === 'function' ? childWc.getURL() : '');
+        if (handled) return;
+        childWc.on('will-navigate', (e, navUrl) => {
+          if (/^https?:\/\//i.test(String(navUrl || ''))) {
+            try { e.preventDefault(); } catch { /* ignore */ }
+            forward(navUrl);
+          }
+        });
+        childWc.on('will-redirect', (e, navUrl) => {
+          if (/^https?:\/\//i.test(String(navUrl || ''))) {
+            try { e.preventDefault(); } catch { /* ignore */ }
+            forward(navUrl);
+          }
+        });
+        childWc.on('did-start-navigation', (_e, navUrl, _inPlace, isMainFrame) => {
+          if (isMainFrame !== false && /^https?:\/\//i.test(String(navUrl || ''))) {
+            forward(navUrl);
+          }
+        });
+        // 兜底：若页面只往 about:blank 写了打印/预览 HTML 而未跳转到 http(s)，展示给用户；否则销毁避免泄漏隐藏窗口
+        timer = setTimeout(async () => {
+          if (handled || sawDownload) return;
+          if (typeof childWin.isDestroyed === 'function' && childWin.isDestroyed()) {
+            cleanupHooks();
+            return;
+          }
+          let hasHtml = false;
+          try {
+            if (typeof childWc.executeJavaScript === 'function') {
+              hasHtml = Boolean(await childWc.executeJavaScript('Boolean(document.body && document.body.innerHTML.trim())'));
+            }
+          } catch { /* ignore */ }
+          if (handled || sawDownload) return;
+          if (hasHtml && typeof childWin.show === 'function') {
+            cleanupHooks();
+            try {
+              if (typeof childWin.setSize === 'function') childWin.setSize(960, 720);
+              if (typeof childWin.center === 'function') childWin.center();
+              childWin.show();
+            } catch { /* ignore */ }
+          } else {
+            destroyChild();
+          }
+        }, 10_000);
+        if (typeof timer.unref === 'function') timer.unref();
       });
     }
 
@@ -981,6 +1227,10 @@ function startBrowserBridge(app, options = {}) {
     }
 
     wc.on('destroyed', () => {
+      for (const cw of proxyWindows) {
+        try { if (typeof cw.isDestroyed !== 'function' || !cw.isDestroyed()) cw.destroy(); } catch { /* ignore */ }
+      }
+      proxyWindows.clear();
       state.intercept.paused.clear();
       views.delete(id);
       if (lastActiveId === id) {
@@ -1922,6 +2172,41 @@ function startBrowserBridge(app, options = {}) {
     return { tabId: view.wc.id, total: list.length, counts, items: list.slice(-limit) };
   }
 
+  function resolveExactOrActiveView(tabId) {
+    if (tabId !== undefined && tabId !== null) {
+      const hit = views.get(Number(tabId));
+      return hit && !hit.wc.isDestroyed() ? hit : null;
+    }
+    return resolveView(tabId);
+  }
+
+  function getZoom(tabId) {
+    const view = resolveExactOrActiveView(tabId);
+    if (!view) return { tabId: null, factor: 1 };
+    let factor = view.zoomFactor || 1;
+    try {
+      if (typeof view.wc.getZoomFactor === 'function') {
+        const z = view.wc.getZoomFactor();
+        if (Number.isFinite(z) && z > 0) factor = Math.round(z * 100) / 100;
+      }
+    } catch { /* ignore */ }
+    return { tabId: view.wc.id, factor };
+  }
+
+  function setZoom(tabId, opts = {}) {
+    const view = resolveExactOrActiveView(tabId);
+    if (!view || typeof view.applyZoomFactor !== 'function') return { tabId: null, factor: 1 };
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const cur = getZoom(view.wc.id).factor;
+    let next = cur;
+    if (typeof o.factor === 'number') next = o.factor;
+    else if (o.action === 'in') next = stepZoomFactor(cur, 1);
+    else if (o.action === 'out') next = stepZoomFactor(cur, -1);
+    else if (o.action === 'reset') next = 1;
+    const factor = view.applyZoomFactor(next);
+    return { tabId: view.wc.id, factor };
+  }
+
   return {
     stop,
     ready: readyPromise,
@@ -1938,6 +2223,8 @@ function startBrowserBridge(app, options = {}) {
     getRequestDetail,
     replayRequest,
     listConsole,
+    getZoom,
+    setZoom,
   };
 }
 
@@ -1951,4 +2238,5 @@ module.exports = {
   buildHarDocument,
   sanitizeHarHeaders,
   makeHarFilename,
+  stepZoomFactor,
 };

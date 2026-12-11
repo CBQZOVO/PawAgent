@@ -359,6 +359,8 @@ ipcMain.handle('paw:netList', async (_e, tabId, opts) => browserBridge?.listRece
 ipcMain.handle('paw:netDetail', async (_e, tabId, reqId) => browserBridge?.getRequestDetail(tabId, reqId) ?? { error: '浏览器控制桥未就绪' });
 ipcMain.handle('paw:netReplay', async (_e, tabId, payload) => browserBridge?.replayRequest(tabId, payload) ?? { error: '浏览器控制桥未就绪' });
 ipcMain.handle('paw:consoleList', async (_e, tabId, opts) => browserBridge?.listConsole(tabId, opts) ?? { tabId: null, total: 0, counts: {}, items: [] });
+ipcMain.handle('paw:browserZoom', async (_e, tabId, opts) => browserBridge?.setZoom(tabId, opts) ?? { tabId: null, factor: 1 });
+ipcMain.handle('paw:browserZoomGet', async (_e, tabId) => browserBridge?.getZoom(tabId) ?? { tabId: null, factor: 1 });
 // 系统通知：由 App 自己发，通知栏才是 Paw 的图标和应用名（osascript 发的身份不可控）。
 // 点一下把窗口叫回前台——这是 osascript 做不到的。
 // 同时供渲染进程 IPC（paw:notify）和服务端回环桥（POST /notify）复用。
@@ -396,6 +398,29 @@ app.whenReady().then(async () => {
     // 内置浏览器里 target=_blank / window.open：渲染进程据此在同 partition 下开新标签页
     onOpenUrl: (payload) => {
       if (win && !win.isDestroyed()) win.webContents.send('paw:browser-open-url', payload);
+    },
+    // 内置浏览器（含所有 persist:conn-* 分区与隐藏下载代理窗口）触发文件下载时，
+    // 统一挂到主窗口弹出原生保存对话框，避免隐藏代理窗口或 webview 分区导致弹窗不显示。
+    onWillDownload: (_event, item) => {
+      if (!item || (typeof item.getSavePath === 'function' && item.getSavePath())) return;
+      const rawName = (typeof item.getFilename === 'function' && item.getFilename()) || 'download';
+      const safeName = path.basename(rawName) || 'download';
+      let downloadsDir = path.join(os.homedir(), 'Downloads');
+      try { downloadsDir = app.getPath('downloads') || downloadsDir; } catch { /* ignore */ }
+      const defaultPath = path.join(downloadsDir, safeName);
+      const parentWin = win && !win.isDestroyed() ? win : undefined;
+      const savePath = parentWin
+        ? dialog.showSaveDialogSync(parentWin, { title: '保存文件', defaultPath })
+        : dialog.showSaveDialogSync({ title: '保存文件', defaultPath });
+      if (!savePath) {
+        item.cancel();
+        return;
+      }
+      item.setSavePath(savePath);
+    },
+    // 内置浏览器 <webview> 独立缩放变更时同步给工具栏显示当前百分比
+    onZoomChange: (payload) => {
+      if (win && !win.isDestroyed()) win.webContents.send('paw:browser-zoom', payload);
     },
   });
   try { await createWindow(); }

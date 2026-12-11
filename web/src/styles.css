@@ -4636,6 +4636,23 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 .bp-har-btn.recording:hover:not(:disabled) { background: rgb(220 38 38 / 16%); border-color: rgb(220 38 38 / 55%); color: #B91C1C; }
 .bp-har-btn.active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .bp-har-btn.paused { border-color: rgb(217 119 6 / 45%); background: rgb(217 119 6 / 12%); color: #B45309; font-weight: 600; }
+.bp-zoom-group {
+  flex: none; display: inline-flex; align-items: center; height: 26px;
+  border: 1px solid var(--line); border-radius: 7px; background: #fff; overflow: hidden;
+}
+.bp-zoom-btn, .bp-zoom-val {
+  display: inline-flex; align-items: center; justify-content: center; height: 100%;
+  border: 0; background: transparent; color: var(--text-regular); font: inherit; cursor: pointer;
+  transition: background .14s, color .14s;
+}
+.bp-zoom-btn { width: 22px; padding: 0; }
+.bp-zoom-val {
+  min-width: 38px; padding: 0 4px; border-left: 1px solid var(--line-light); border-right: 1px solid var(--line-light);
+  font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--text-secondary);
+}
+.bp-zoom-val.changed { color: var(--brand); font-weight: 600; background: var(--brand-soft); }
+.bp-zoom-btn:hover:not(:disabled), .bp-zoom-val:hover:not(:disabled) { background: var(--soft); color: var(--brand); }
+.bp-zoom-btn:disabled, .bp-zoom-val:disabled { opacity: .38; cursor: default; }
 .bp-har-notice {
   flex: 0 0 auto; padding: 5px 12px; font-size: 12px; line-height: 1.4;
   border-bottom: 1px solid var(--line);

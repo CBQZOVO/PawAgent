@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Plus, RotateCw, ShieldCheck, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Plus, RotateCw, ShieldCheck, SlidersHorizontal, Square, Terminal, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
 import { CONNECTIONS_CHANGED, CREDENTIALS_CHANGED, PLUGINS_CHANGED, getConnectionsCatalog, resolveBusinessPage } from '../api/client';
 import { selectBrowserConnectionShortcuts, upsertShortcutTab, type BrowserConnectionShortcut } from '../lib/browser-shortcuts';
@@ -67,6 +67,9 @@ const desktop = () => (window as unknown as {
     harCancel?: (tabId?: number) => Promise<{ ok?: boolean }>;
     onInterceptUpdate?: (cb: (state: InterceptState) => void) => () => void;
     consoleList?: (tabId?: number, opts?: { limit?: number; level?: string; pattern?: string; clear?: boolean }) => Promise<ConsoleListResult>;
+    browserZoom?: (tabId?: number, opts?: { action?: 'in' | 'out' | 'reset'; factor?: number }) => Promise<{ tabId: number | null; factor: number }>;
+    browserZoomGet?: (tabId?: number) => Promise<{ tabId: number | null; factor: number }>;
+    onBrowserZoom?: (cb: (payload: { tabId: number; factor: number }) => void) => () => void;
   };
 }).pawDesktop;
 
@@ -104,6 +107,9 @@ export function browserTabAfterClose(tabs: BrowserTab[], id: string, activeId: s
 /**
  * webview 必须用稳定 ref：内联 ref 每次父组件重渲染都会先回调 null 再重新绑定，
  * 重新绑定时再设一次 src 就会触发“跳转→setTabs→重渲染→重载→再跳转”的死循环。
+ * 注意：React 18 对非自定义元素（无连字符）上的非标准布尔属性（allowpopups={true}）
+ * 会直接从 DOM 剥离，Electron <webview> 缺这个属性会静默吞掉所有 target=_blank / window.open
+ * （连主进程 setWindowOpenHandler 都不会触发）；必须以字符串 'true' 写入属性。
  */
 function WebviewPane({ id, bind, partition }: {
   id: string;
@@ -111,7 +117,7 @@ function WebviewPane({ id, bind, partition }: {
   partition?: string;
 }) {
   const setRef = useCallback((el: HTMLWebViewElement | null) => bind(id, el as WebviewElement | null), [id, bind]);
-  return <webview ref={setRef} className="bp-view" allowpopups partition={partition} />;
+  return <webview ref={setRef} className="bp-view" allowpopups={'true' as unknown as boolean} partition={partition} />;
 }
 
 /** 内置浏览器面板：桌面端用 webview（不受目标站点 X-Frame-Options 限制），浏览器模式用 iframe */
@@ -132,11 +138,13 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const canRecordHar = isDesktop && typeof desktop()?.harStart === 'function' && !!onAddRef;
   const canIntercept = isDesktop && typeof desktop()?.interceptState === 'function';
   const canConsole = isDesktop && typeof desktop()?.consoleList === 'function';
+  const canZoom = isDesktop && typeof desktop()?.browserZoom === 'function';
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
   const [activeId, setActiveId] = useState('');
   const [address, setAddress] = useState('');
   // iframe 没有 webview.reload()；显式刷新时只重建当前 iframe，不往地址栏塞缓存参数
   const [reloadSeq, setReloadSeq] = useState<Record<string, number>>({});
+  const [zoomMap, setZoomMap] = useState<Record<string, number>>({});
   const [harRec, setHarRec] = useState<{ tabId: string; wcId?: number; count: number; busy?: boolean } | null>(null);
   const [harNotice, setHarNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [interceptOpen, setInterceptOpen] = useState(false);
@@ -219,6 +227,48 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
     if (!activeId) return undefined;
     try { return webRefs.current.get(activeId)?.getWebContentsId?.(); } catch { return undefined; }
   })();
+
+  // 订阅主进程推送的 webview 独立缩放比例（网页内按 Cmd/Ctrl +/-/0 或点工具栏按钮都会同步）
+  useEffect(() => {
+    const bridge = desktop();
+    if (!canZoom || !bridge?.onBrowserZoom) return;
+    return bridge.onBrowserZoom(({ tabId, factor }) => {
+      const target = tabsRef.current.find((t) => {
+        try { return webRefs.current.get(t.id)?.getWebContentsId?.() === tabId; } catch { return false; }
+      });
+      if (!target) return;
+      setZoomMap((prev) => (prev[target.id] === factor ? prev : { ...prev, [target.id]: factor }));
+    });
+  }, [canZoom]);
+
+  // 切换标签页时读取该标签当前的缩放比例
+  useEffect(() => {
+    const bridge = desktop();
+    if (!canZoom || !activeId || activeWcId === undefined || !bridge?.browserZoomGet) return;
+    let cancelled = false;
+    void bridge.browserZoomGet(activeWcId).then((res) => {
+      if (cancelled || !res) return;
+      setZoomMap((prev) => (prev[activeId] === res.factor ? prev : { ...prev, [activeId]: res.factor }));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [canZoom, activeId, activeWcId]);
+
+  const adjustZoom = useCallback((action: 'in' | 'out' | 'reset') => {
+    const bridge = desktop();
+    if (!active?.url || !bridge?.browserZoom) return;
+    let wcId: number | undefined = activeWcId;
+    if (wcId === undefined) {
+      try { wcId = webRefs.current.get(active.id)?.getWebContentsId?.(); } catch { wcId = undefined; }
+    }
+    const tid = active.id;
+    void bridge.browserZoom(wcId, { action }).then((res) => {
+      if (res && typeof res.factor === 'number') {
+        setZoomMap((prev) => ({ ...prev, [tid]: res.factor }));
+      }
+    }).catch(() => {});
+  }, [active, activeWcId]);
+
+  const activeZoomPct = Math.round((zoomMap[activeId] ?? 1) * 100);
 
   // 订阅主进程推送的断点/规则命中状态；命中手动断点时自动展开抽屉，避免请求静默卡住
   useEffect(() => {
@@ -455,11 +505,12 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
     const bridge = desktop();
     if (!bridge?.onBrowserOpenUrl) return;
     return bridge.onBrowserOpenUrl(({ url, tabId }) => {
-      // 按 webContents id 找回来源标签，继承它的 partition
+      // 按 webContents id 找回来源标签，继承它的 partition；
+      // 仅在未匹配到来源标签时才回退 active?.partition，避免普通页弹窗误串进 SSO 会话
       const source = tabsRef.current.find((t) => {
         try { return webRefs.current.get(t.id)?.getWebContentsId?.() === tabId; } catch { return false; }
       });
-      openPopupTab(url, source?.partition ?? active?.partition);
+      openPopupTab(url, source ? source.partition : active?.partition);
     });
   }, [openPopupTab, active?.partition]);
 
@@ -650,6 +701,20 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
             <Terminal size={12} />
             <span>控制台</span>
           </button>
+        )}
+        {canZoom && (
+          <div className="bp-zoom-group" role="group" aria-label="网页缩放">
+            <button type="button" className="bp-zoom-btn" disabled={!active?.url || activeZoomPct <= 50}
+              title="缩小网页内容（在网页内按 ⌘- / Ctrl-）" aria-label="缩小网页内容"
+              onClick={() => adjustZoom('out')}><ZoomOut size={12} /></button>
+            <button type="button" className={'bp-zoom-val' + (activeZoomPct !== 100 ? ' changed' : '')}
+              disabled={!active?.url}
+              title="点击重置网页缩放为 100%（在网页内按 ⌘0 / Ctrl+0）"
+              onClick={() => adjustZoom('reset')}>{activeZoomPct}%</button>
+            <button type="button" className="bp-zoom-btn" disabled={!active?.url || activeZoomPct >= 300}
+              title="放大网页内容（在网页内按 ⌘+ / Ctrl+）" aria-label="放大网页内容"
+              onClick={() => adjustZoom('in')}><ZoomIn size={12} /></button>
+          </div>
         )}
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
           disabled={!active?.url} onClick={openExternal}><ExternalLink size={13} /></button>

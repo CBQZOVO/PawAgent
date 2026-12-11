@@ -29,6 +29,14 @@ contextBridge.exposeInMainWorld('pawDesktop', {
   netReplay: (tabId, payload) => ipcRenderer.invoke('paw:netReplay', tabId, payload),
   /** 内置浏览器控制台日志：读取 / 按级别与关键字过滤 / 清空 */
   consoleList: (tabId, opts) => ipcRenderer.invoke('paw:consoleList', tabId, opts),
+  /** 内置浏览器 <webview> 独立缩放（放大 / 缩小 / 重置） */
+  browserZoom: (tabId, opts) => ipcRenderer.invoke('paw:browserZoom', tabId, opts),
+  browserZoomGet: (tabId) => ipcRenderer.invoke('paw:browserZoomGet', tabId),
+  onBrowserZoom: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on('paw:browser-zoom', listener);
+    return () => ipcRenderer.removeListener('paw:browser-zoom', listener);
+  },
   onInterceptUpdate: (cb) => {
     const listener = (_e, state) => cb(state);
     ipcRenderer.on('paw:intercept-update', listener);

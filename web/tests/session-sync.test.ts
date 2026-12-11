@@ -326,8 +326,16 @@ test('回归：新建标签页与 target=_blank 弹窗标签必须继承 partiti
   assert.match(src, /const openPopupTab = useCallback/, '必须有 openPopupTab 处理页面内 target=_blank / window.open');
   assert.match(
     src,
-    /getWebContentsId\?\.\(\) === tabId[\s\S]*?openPopupTab\(url, source\?\.partition/,
-    '弹窗标签必须按来源 tabId 继承 partition',
+    /getWebContentsId\?\.\(\) === tabId[\s\S]*?openPopupTab\(url, source \? source\.partition : active\?\.partition\)/,
+    '弹窗标签必须按来源 tabId 继承 partition，且普通页弹窗不误串 SSO partition',
+  );
+
+  // 回归：React 18 会剥离 <webview allowpopups /> 的布尔属性，导致 Electron 静默吞掉所有弹窗
+  // （连主进程 setWindowOpenHandler 都不触发）；必须以字符串 'true' 传入。
+  assert.match(
+    src,
+    /<webview[^>]*allowpopups=\{'true' as unknown as boolean\}/,
+    'webview 的 allowpopups 必须传字符串 true，否则 React 18 会剥离该属性导致无法打开新窗口/Tab',
   );
 
   // Electron 33 的 <webview> 已无 new-window 事件，不能再监听它（永远不触发）
@@ -374,6 +382,17 @@ test('回归：console 抽屉拖拽必须带齐防粘连四项（paw-resizing-v 
   // CSS 侧的 webview 指针事件禁用对竖向拖拽同样生效
   const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
   assert.match(css, /body\.paw-resizing-v webview,\s*body\.paw-resizing-v iframe \{ pointer-events: none !important; \}/, '竖向拖拽时必须禁用 webview/iframe 指针事件');
+});
+
+// 回归：内置浏览器工具栏必须暴露独立网页缩放控件并订阅 onBrowserZoom，
+// 否则用户无法单独缩放 <webview> 内部页面。
+test('回归：BrowserPanel 工具栏支持独立网页缩放并同步缩放百分比', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/components/BrowserPanel.tsx', import.meta.url)), 'utf-8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
+  assert.match(src, /const canZoom = isDesktop && typeof desktop\(\)\?\.browserZoom === 'function'/);
+  assert.match(src, /bridge\.onBrowserZoom/);
+  assert.match(src, /className="bp-zoom-group"/);
+  assert.match(css, /\.bp-zoom-group\s*\{/);
 });
 
 console.log(`\n${pass} 通过`);

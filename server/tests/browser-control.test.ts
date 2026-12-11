@@ -737,9 +737,175 @@ await test('回归：guest 的 target=_blank / window.open 被 setWindowOpenHand
     assert.equal(res.action, 'deny', '必须 deny 原生弹窗，交给内置浏览器开新标签页');
     assert.deepEqual(opened, [{ url: 'https://app.test/detail?id=1', tabId: 42 }]);
 
-    // 非 http(s)（javascript: / about:）不外发，仍然拒绝
-    handler!({ url: 'javascript:alert(1)' });
+    // 非 http(s)（javascript:）不外发，仍然拒绝
+    const jsRes = handler!({ url: 'javascript:alert(1)' });
+    assert.equal(jsRes.action, 'deny');
     assert.equal(opened.length, 1, '非 http(s) 地址不应转给渲染进程');
+
+    // 回归：两步弹窗 `const w = window.open('', '_blank'); w.location.href = '...'`
+    // 第一步 url 为 about:blank，放行隐藏代理窗口并在其导航到 http(s) 后转发给内置浏览器并销毁代理窗口
+    const blankRes = handler!({ url: 'about:blank' }) as { action: string; overrideBrowserWindowOptions?: { show?: boolean } };
+    assert.equal(blankRes.action, 'allow', 'about:blank 两步弹窗应放行隐藏代理窗口承接后续 location 赋值');
+    assert.equal(blankRes.overrideBrowserWindowOptions?.show, false, '代理窗口必须隐藏，避免原生窗口闪烁');
+
+    const childWc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    childWc.getURL = () => 'about:blank';
+    let destroyed = false;
+    let prevented = false;
+    const childWin = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    childWin.webContents = childWc;
+    childWin.isDestroyed = () => destroyed;
+    childWin.destroy = () => { destroyed = true; };
+
+    wc.emit('did-create-window', childWin);
+    childWc.emit('will-navigate', { preventDefault: () => { prevented = true; } }, 'https://app.test/two-step?id=2');
+    assert.equal(prevented, true, '代理窗口跳往目标地址时必须阻止自身导航');
+    assert.equal(destroyed, true, '转发到内置浏览器后必须立即销毁隐藏代理窗口');
+    assert.deepEqual(opened[1], { url: 'https://app.test/two-step?id=2', tabId: 42 });
+  } finally {
+    handle.stop();
+  }
+});
+
+// 回归：内置浏览器下载（<webview> 分区 will-download、POST 表单导出、blob 弹窗）必须触发保存对话框。
+// 之前 POST 表单弹窗被当成 GET 转发丢失请求体，blob: 弹窗被直接 deny，且未挂主窗口 will-download 处理。
+await test('回归：POST 表单与 blob 下载弹窗放行隐藏代理窗口，触发 will-download 并在完成后销毁代理窗口', async () => {
+  const mockApp = new EventEmitter();
+  const opened: Array<{ url: string; tabId: number }> = [];
+  const downloads: string[] = [];
+  const tmpBridgeFile = path.join(dataDir, 'test-bridge-download.json');
+  const tmpHarDir = path.join(dataDir, 'har-download');
+
+  let handler: ((details: { url: string; postBody?: unknown; disposition?: string }) => { action: string; overrideBrowserWindowOptions?: { show?: boolean } }) | null = null;
+  const ses = new EventEmitter();
+  const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async () => ({});
+  wc.id = 55;
+  wc.session = ses;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://app.test/list';
+  wc.getTitle = () => '列表';
+  wc.setWindowOpenHandler = (fn: typeof handler) => { handler = fn; };
+
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    bridgeFile: tmpBridgeFile,
+    harDir: tmpHarDir,
+    onOpenUrl: (payload: { url: string; tabId: number }) => { opened.push(payload); },
+    onWillDownload: (_ev: unknown, item: { getFilename: () => string }) => {
+      downloads.push(item.getFilename());
+    },
+  });
+  await handle.ready;
+
+  try {
+    mockApp.emit('web-contents-created', {}, wc);
+    assert.ok(handler);
+
+    // 1. 普通 <webview> 分区下载：触发 onWillDownload
+    const directItem = new EventEmitter() as EventEmitter & { getFilename: () => string };
+    directItem.getFilename = () => 'report.xlsx';
+    ses.emit('will-download', {}, directItem, wc);
+    assert.deepEqual(downloads, ['report.xlsx']);
+
+    // 2. <form method="POST" target="_blank"> 导出：必须放行隐藏代理窗口（不得转成 GET onOpenUrl）
+    const postRes = handler!({ url: 'https://app.test/export', postBody: { data: [] } });
+    assert.equal(postRes.action, 'allow', '带 postBody 的表单弹窗必须放行，否则 POST 导出丢请求体');
+    assert.equal(postRes.overrideBrowserWindowOptions?.show, false);
+    assert.equal(opened.length, 0, 'POST 导出不应转成 GET 标签页');
+
+    const postWc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    postWc.session = ses;
+    let postDestroyed = false;
+    const postWin = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    postWin.webContents = postWc;
+    postWin.isDestroyed = () => postDestroyed;
+    postWin.destroy = () => { postDestroyed = true; };
+
+    wc.emit('did-create-window', postWin);
+    const postItem = new EventEmitter() as EventEmitter & { getFilename: () => string };
+    postItem.getFilename = () => 'export.csv';
+    ses.emit('will-download', {}, postItem, postWc);
+    assert.deepEqual(downloads, ['report.xlsx', 'export.csv']);
+    assert.equal(postDestroyed, false, '下载尚未完成前不应销毁代理窗口');
+    postItem.emit('done', {}, 'completed');
+    assert.equal(postDestroyed, true, '下载完成后必须销毁隐藏代理窗口');
+
+    // 3. window.open('blob:...') 下载：必须放行隐藏代理窗口，不能被 deny 吞掉
+    const blobRes = handler!({ url: 'blob:https://app.test/uuid-123' });
+    assert.equal(blobRes.action, 'allow', 'blob: 弹窗必须放行以支持下载或预览');
+    assert.equal(blobRes.overrideBrowserWindowOptions?.show, false);
+  } finally {
+    handle.stop();
+  }
+});
+
+// 回归：内置浏览器 <webview> 必须支持独立缩放（Cmd/Ctrl +/-/0 与工具栏按钮），
+// 否则按放大只能放大宿主对话区，网页内部字号纹丝不动。
+await test('回归：webview 支持 Cmd/Ctrl +/-/0 独立缩放、setZoom/getZoom 与 dom-ready 保持缩放', async () => {
+  assert.equal(bridgeMod.stepZoomFactor(1, 1), 1.1);
+  assert.equal(bridgeMod.stepZoomFactor(1.1, 1), 1.25);
+  assert.equal(bridgeMod.stepZoomFactor(1, -1), 0.9);
+  assert.equal(bridgeMod.stepZoomFactor(3, 1), 3);
+  assert.equal(bridgeMod.stepZoomFactor(0.5, -1), 0.5);
+  assert.equal(bridgeMod.stepZoomFactor(1.5, 0), 1);
+
+  const mockApp = new EventEmitter();
+  const zoomEvents: Array<{ tabId: number; factor: number }> = [];
+  const tmpBridgeFile = path.join(dataDir, 'test-bridge-zoom.json');
+  const tmpHarDir = path.join(dataDir, 'har-zoom');
+
+  let curZoom = 1;
+  let visualLimits: [number, number] | null = null;
+  const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async () => ({});
+  wc.id = 66;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://app.test/designer';
+  wc.getTitle = () => '表单设计器';
+  wc.getZoomFactor = () => curZoom;
+  wc.setZoomFactor = (f: number) => { curZoom = f; };
+  wc.setVisualZoomLevelLimits = async (min: number, max: number) => { visualLimits = [min, max]; };
+
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    bridgeFile: tmpBridgeFile,
+    harDir: tmpHarDir,
+    onZoomChange: (payload: { tabId: number; factor: number }) => { zoomEvents.push(payload); },
+  });
+  await handle.ready;
+
+  try {
+    mockApp.emit('web-contents-created', {}, wc);
+
+    // 1. 网页内按 Cmd +：阻止默认并放大到 110%
+    let prevented = false;
+    wc.emit('before-input-event', { preventDefault: () => { prevented = true; } }, { type: 'keyDown', key: '=', meta: true });
+    assert.equal(prevented, true);
+    assert.equal(curZoom, 1.1);
+    assert.deepEqual(zoomEvents[0], { tabId: 66, factor: 1.1 });
+
+    // 2. 工具栏按钮放大 -> 125%，重置 -> 100%，缩小 -> 90%
+    assert.equal(handle.setZoom(66, { action: 'in' }).factor, 1.25);
+    assert.equal(handle.getZoom(66).factor, 1.25);
+
+    // 3. 页面重新加载触发 dom-ready：保持自定义缩放并启用触控板双指缩放
+    curZoom = 1; // 模拟 Chromium 跳转时复位
+    wc.emit('dom-ready');
+    assert.equal(curZoom, 1.25, 'dom-ready 应重新应用用户设定的缩放比例');
+    assert.deepEqual(visualLimits, [1, 3], 'dom-ready 应开启触控板双指缩放');
+
+    // 4. 网页内按 Cmd 0 复位到 100%
+    wc.emit('before-input-event', { preventDefault: () => {} }, { type: 'keyDown', key: '0', meta: true });
+    assert.equal(curZoom, 1);
   } finally {
     handle.stop();
   }
