@@ -523,6 +523,7 @@ function pruneHarFiles(dir) {
 function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
   const onInterceptUpdate = typeof options?.onInterceptUpdate === 'function' ? options.onInterceptUpdate : null;
+  const onOpenUrl = typeof options?.onOpenUrl === 'function' ? options.onOpenUrl : null;
   const bridgeFile = typeof options?.bridgeFile === 'string' ? options.bridgeFile : BRIDGE_FILE;
   const harDir = typeof options?.harDir === 'string' ? options.harDir : HAR_DIR;
   const token = crypto.randomBytes(24).toString('hex');
@@ -762,6 +763,21 @@ function startBrowserBridge(app, options = {}) {
     wc.on('did-navigate', markActive);
     wc.on('did-navigate-in-page', markActive);
     wc.on('focus', markActive);
+
+    // Electron 33 的 <webview> 已经移除 new-window 事件，guest 里的 target=_blank / window.open
+    // 只能靠 guest 自己的 setWindowOpenHandler 接管（宿主窗口那个 handler 管不到 guest）。
+    // 不接管时请求被静默丢弃，用户看到的就是「点了没反应」。
+    // 统一 deny 原生弹窗，把 URL + 来源 tabId 交给渲染进程，在内置浏览器里开新标签页
+    // （必须带上 tabId：渲染进程要靠它继承 partition，否则新标签页丢掉登录态）。
+    if (typeof wc.setWindowOpenHandler === 'function') {
+      wc.setWindowOpenHandler(({ url }) => {
+        const target = String(url || '');
+        if (onOpenUrl && /^https?:\/\//i.test(target)) {
+          try { onOpenUrl({ url: target, tabId: id }); } catch { /* ignore */ }
+        }
+        return { action: 'deny' };
+      });
+    }
 
     if (wc.debugger && !state.listenersBound) {
       state.listenersBound = true;
@@ -1880,6 +1896,32 @@ function startBrowserBridge(app, options = {}) {
     } catch { /* ignore */ }
   }
 
+  function listConsole(tabId, opts = {}) {
+    const view = resolveView(tabId);
+    if (!view) return { tabId: null, total: 0, counts: {}, items: [] };
+    if (opts.clear === true) {
+      const cleared = view.console.length;
+      view.console.length = 0;
+      return { tabId: view.wc.id, cleared, total: 0, counts: {}, items: [] };
+    }
+    const limit = Math.min(100, Math.max(1, Number(opts.limit) || 40));
+    const rawLvl = typeof opts.level === 'string' && opts.level.trim() && opts.level.toLowerCase() !== 'all'
+      ? normalizeConsoleLevel(opts.level)
+      : '';
+    const textMatcher = compilePattern(opts.pattern);
+
+    const counts = {};
+    for (const c of view.console) {
+      const k = normalizeConsoleLevel(c.level);
+      counts[k] = (counts[k] || 0) + 1;
+    }
+
+    let list = view.console;
+    if (rawLvl) list = list.filter((c) => normalizeConsoleLevel(c.level) === rawLvl);
+    if (textMatcher) list = list.filter((c) => textMatcher(c.text));
+    return { tabId: view.wc.id, total: list.length, counts, items: list.slice(-limit) };
+  }
+
   return {
     stop,
     ready: readyPromise,
@@ -1895,6 +1937,7 @@ function startBrowserBridge(app, options = {}) {
     listRecentRequests,
     getRequestDetail,
     replayRequest,
+    listConsole,
   };
 }
 

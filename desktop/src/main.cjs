@@ -358,6 +358,7 @@ ipcMain.handle('paw:interceptReleaseAll', async (_e, tabId) => browserBridge?.re
 ipcMain.handle('paw:netList', async (_e, tabId, opts) => browserBridge?.listRecentRequests(tabId, opts) ?? { tabId: null, items: [] });
 ipcMain.handle('paw:netDetail', async (_e, tabId, reqId) => browserBridge?.getRequestDetail(tabId, reqId) ?? { error: '浏览器控制桥未就绪' });
 ipcMain.handle('paw:netReplay', async (_e, tabId, payload) => browserBridge?.replayRequest(tabId, payload) ?? { error: '浏览器控制桥未就绪' });
+ipcMain.handle('paw:consoleList', async (_e, tabId, opts) => browserBridge?.listConsole(tabId, opts) ?? { tabId: null, total: 0, counts: {}, items: [] });
 // 系统通知：由 App 自己发，通知栏才是 Paw 的图标和应用名（osascript 发的身份不可控）。
 // 点一下把窗口叫回前台——这是 osascript 做不到的。
 // 同时供渲染进程 IPC（paw:notify）和服务端回环桥（POST /notify）复用。
@@ -391,6 +392,10 @@ app.whenReady().then(async () => {
     notify: showSystemNotification,
     onInterceptUpdate: (state) => {
       if (win && !win.isDestroyed()) win.webContents.send('paw:intercept-update', state);
+    },
+    // 内置浏览器里 target=_blank / window.open：渲染进程据此在同 partition 下开新标签页
+    onOpenUrl: (payload) => {
+      if (win && !win.isDestroyed()) win.webContents.send('paw:browser-open-url', payload);
     },
   });
   try { await createWindow(); }

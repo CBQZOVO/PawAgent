@@ -697,5 +697,132 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
   }
 });
 
+// 回归：内置浏览器页面里 target=_blank / window.open 点击没反应。
+// Electron 33 的 <webview> 已移除 new-window 事件，渲染进程监听不到；必须在 guest webContents 上
+// 装 setWindowOpenHandler，否则请求被静默丢弃。handler 必须 deny 原生弹窗并把 URL + 来源 tabId 交出去，
+// 渲染进程靠 tabId 继承 partition 才能保住 SSO 登录态。
+await test('回归：guest 的 target=_blank / window.open 被 setWindowOpenHandler 接管并回传来源 tabId', async () => {
+  const mockApp = new EventEmitter();
+  const opened: Array<{ url: string; tabId: number }> = [];
+  const tmpBridgeFile = path.join(dataDir, 'test-bridge-popup.json');
+  const tmpHarDir = path.join(dataDir, 'har-popup');
+
+  let handler: ((details: { url: string }) => { action: string }) | null = null;
+  const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async () => ({});
+  wc.id = 42;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://app.test/home';
+  wc.getTitle = () => '首页';
+  wc.setWindowOpenHandler = (fn: typeof handler) => { handler = fn; };
+
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    bridgeFile: tmpBridgeFile,
+    harDir: tmpHarDir,
+    onOpenUrl: (payload: { url: string; tabId: number }) => { opened.push(payload); },
+  });
+  await handle.ready;
+
+  try {
+    mockApp.emit('web-contents-created', {}, wc);
+    assert.ok(handler, 'webview guest 必须装上 setWindowOpenHandler，否则 target=_blank 点了没反应');
+
+    // http(s) 弹窗：拒绝原生窗口，回传 URL 与来源 tabId
+    const res = handler!({ url: 'https://app.test/detail?id=1' });
+    assert.equal(res.action, 'deny', '必须 deny 原生弹窗，交给内置浏览器开新标签页');
+    assert.deepEqual(opened, [{ url: 'https://app.test/detail?id=1', tabId: 42 }]);
+
+    // 非 http(s)（javascript: / about:）不外发，仍然拒绝
+    handler!({ url: 'javascript:alert(1)' });
+    assert.equal(opened.length, 1, '非 http(s) 地址不应转给渲染进程');
+  } finally {
+    handle.stop();
+  }
+});
+
+// 主路径：控制台抽屉的数据来源 listConsole —— 读日志、按级别/关键字过滤、清空。
+// 控制台数据本来只在桥接层（给 Agent 的 browser_console 用），UI 抽屉要复用同一份。
+await test('主路径：listConsole 读取控制台日志并支持级别过滤、关键字筛选与清空', async () => {
+  const mockApp = new EventEmitter();
+  const tmpBridgeFile = path.join(dataDir, 'test-bridge-console.json');
+  const tmpHarDir = path.join(dataDir, 'har-console');
+
+  const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async () => ({});
+  wc.id = 77;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://app.test/home';
+  wc.getTitle = () => '首页';
+
+  const handle = bridgeMod.startBrowserBridge(mockApp, { bridgeFile: tmpBridgeFile, harDir: tmpHarDir });
+  await handle.ready;
+
+  try {
+    mockApp.emit('web-contents-created', {}, wc);
+
+    // 页面的 console.warn / console.error 与未捕获异常
+    dbg.emit('message', {}, 'Runtime.consoleAPICalled', {
+      type: 'warning',
+      args: [{ value: 'slow query' }],
+      stackTrace: { callFrames: [{ url: 'https://app.test/app.js', lineNumber: 40 }] },
+    });
+    dbg.emit('message', {}, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        text: 'TypeError: boom',
+        url: 'https://app.test/app.js',
+        lineNumber: 11,
+        exception: { description: 'TypeError: boom\n    at foo' },
+        stackTrace: { callFrames: [{ functionName: 'foo', url: 'https://app.test/app.js', lineNumber: 11 }] },
+      },
+    });
+    dbg.emit('message', {}, 'Log.entryAdded', {
+      entry: { level: 'info', text: 'page loaded', url: 'https://app.test/home', lineNumber: 2 },
+    });
+
+    // 默认读取：三条都在，counts 按级别归一
+    const all = handle.listConsole(77);
+    assert.equal(all.tabId, 77);
+    assert.equal(all.total, 3);
+    assert.equal(all.items.length, 3);
+    assert.equal(all.counts.warning, 1);
+    assert.equal(all.counts.error, 1);
+    assert.equal(all.counts.info, 1);
+    assert.equal(all.items[0].level, 'warning');
+    assert.equal(all.items[0].line, 41, '行号应按 1 起算');
+    assert.ok(all.items[1].stack?.length, '未捕获异常应带堆栈');
+
+    // 按级别过滤
+    const errs = handle.listConsole(77, { level: 'error' });
+    assert.equal(errs.total, 1);
+    assert.equal(errs.items[0].level, 'error');
+    assert.match(errs.items[0].text, /TypeError: boom/);
+
+    // 按关键字过滤
+    const hits = handle.listConsole(77, { pattern: 'slow' });
+    assert.equal(hits.total, 1);
+    assert.equal(hits.items[0].text, 'slow query');
+
+    // 清空
+    const cleared = handle.listConsole(77, { clear: true });
+    assert.equal(cleared.cleared, 3);
+    assert.equal(handle.listConsole(77).total, 0);
+
+    // 没有可读页面时安全返回空结果，不抛
+    assert.deepEqual(handle.listConsole(9999).items, []);
+  } finally {
+    handle.stop();
+  }
+});
+
 rmSync(dataDir, { recursive: true, force: true });
 console.log(`\n${pass}/${total} 通过`);

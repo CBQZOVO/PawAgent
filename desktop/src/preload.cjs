@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('pawDesktop', {
   netList: (tabId, opts) => ipcRenderer.invoke('paw:netList', tabId, opts),
   netDetail: (tabId, reqId) => ipcRenderer.invoke('paw:netDetail', tabId, reqId),
   netReplay: (tabId, payload) => ipcRenderer.invoke('paw:netReplay', tabId, payload),
+  /** 内置浏览器控制台日志：读取 / 按级别与关键字过滤 / 清空 */
+  consoleList: (tabId, opts) => ipcRenderer.invoke('paw:consoleList', tabId, opts),
   onInterceptUpdate: (cb) => {
     const listener = (_e, state) => cb(state);
     ipcRenderer.on('paw:intercept-update', listener);
@@ -41,6 +43,12 @@ contextBridge.exposeInMainWorld('pawDesktop', {
     const listener = (_e, url) => cb(url);
     ipcRenderer.on('paw:open-url', listener);
     return () => ipcRenderer.removeListener('paw:open-url', listener);
+  },
+  /** 内置浏览器页面里的 target=_blank / window.open：带来源 tabId，渲染进程据此继承 partition */
+  onBrowserOpenUrl: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on('paw:browser-open-url', listener);
+    return () => ipcRenderer.removeListener('paw:browser-open-url', listener);
   },
   /** 点击桌面系统通知时直达对应会话 */
   onOpenSession: (cb) => {

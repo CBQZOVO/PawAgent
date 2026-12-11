@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Maximize2, Minimize2, Plus, RotateCw, SlidersHorizontal, Square, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Maximize2, Minimize2, Plus, RotateCw, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
 import BrowserInterceptDrawer, { type InterceptDesktopApi, type InterceptState } from './BrowserInterceptDrawer';
+import BrowserConsoleDrawer, { type ConsoleDesktopApi, type ConsoleListResult } from './BrowserConsoleDrawer';
 
 /** React 内置的 HTMLWebViewElement 只有 HTMLElement 成员，Electron 的导航方法要自己补 */
 type WebviewElement = HTMLWebViewElement & {
@@ -53,15 +54,17 @@ const EMPTY_INTERCEPT_STATE: InterceptState = {
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const desktop = () => (window as unknown as {
-  pawDesktop?: InterceptDesktopApi & {
+  pawDesktop?: InterceptDesktopApi & ConsoleDesktopApi & {
     isDesktop?: boolean;
     openExternal?: (url: string) => void;
     onOpenUrl?: (cb: (url: string) => void) => () => void;
+    onBrowserOpenUrl?: (cb: (payload: { url: string; tabId: number }) => void) => () => void;
     harStart?: (tabId?: number) => Promise<{ ok?: boolean; tabId?: number; error?: string }>;
     harStatus?: (tabId?: number) => Promise<{ recording: boolean; count: number; tabId: number | null }>;
     harStop?: (tabId?: number) => Promise<HarStopResult>;
     harCancel?: (tabId?: number) => Promise<{ ok?: boolean }>;
     onInterceptUpdate?: (cb: (state: InterceptState) => void) => () => void;
+    consoleList?: (tabId?: number, opts?: { limit?: number; level?: string; pattern?: string; clear?: boolean }) => Promise<ConsoleListResult>;
   };
 }).pawDesktop;
 
@@ -124,6 +127,7 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const isDesktop = !!desktop()?.isDesktop;
   const canRecordHar = isDesktop && typeof desktop()?.harStart === 'function' && !!onAddRef;
   const canIntercept = isDesktop && typeof desktop()?.interceptState === 'function';
+  const canConsole = isDesktop && typeof desktop()?.consoleList === 'function';
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
   const [activeId, setActiveId] = useState('');
   const [address, setAddress] = useState('');
@@ -132,6 +136,7 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const [harRec, setHarRec] = useState<{ tabId: string; wcId?: number; count: number; busy?: boolean } | null>(null);
   const [harNotice, setHarNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [interceptOpen, setInterceptOpen] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(false);
   const [interceptState, setInterceptState] = useState<InterceptState>(EMPTY_INTERCEPT_STATE);
   const harNoticeTimer = useRef<number | null>(null);
   const harRecRef = useRef(harRec);
@@ -192,12 +197,10 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
       if (!title) return;
       setTabs((prev) => prev.map((t) => t.id === id ? { ...t, title } : t));
     };
-    const onNewWindow = (e: Event) => {
-      e.preventDefault();
-      navigate(id, urlOf(e));
-    };
+    // 注意：Electron 33 的 <webview> 已移除 new-window 事件，页面里的 target=_blank / window.open
+    // 改由主进程 guest 的 setWindowOpenHandler 接管，经 paw:browser-open-url 推到下面的 effect。
     const entries: [string, EventListener][] = [
-      ['did-navigate', onNavigate], ['page-title-updated', onTitle], ['new-window', onNewWindow],
+      ['did-navigate', onNavigate], ['page-title-updated', onTitle],
     ];
     for (const [event, fn] of entries) el.addEventListener(event, fn);
     listeners.current.set(id, entries);
@@ -351,10 +354,41 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
 
   const newTab = () => {
     const id = uid();
-    const tab: BrowserTab = { id, dedupeKey: `blank:${id}`, url: '', title: '新标签页', history: [''], index: 0 };
+    const tab: BrowserTab = {
+      id, dedupeKey: `blank:${id}`, url: '', title: '新标签页',
+      // 继承当前标签的 partition：不继承会退回默认 session，SSO 登录态（cookie / localStorage /
+      // sessionStorage）读不到，用户在新标签页里粘贴 URL 打开就是未登录。
+      partition: active?.partition, history: [''], index: 0,
+    };
     setTabs((prev) => [...prev, tab]);
     setActiveId(tab.id);
   };
+
+  /** 页面里 target=_blank / window.open：在同 partition 下开新标签页，保持登录态 */
+  const openPopupTab = useCallback((rawUrl: string, partition?: string) => {
+    const url = normalizeBrowserUrl(rawUrl);
+    if (!url) return;
+    const id = uid();
+    const tab: BrowserTab = {
+      id, dedupeKey: `popup:${id}:${url}`, url,
+      title: titleFromUrl(url), partition, history: [url], index: 0,
+    };
+    setTabs((prev) => [...prev, tab]);
+    setActiveId(tab.id);
+  }, []);
+
+  // 主进程把 guest 的 target=_blank / window.open 推过来（<webview> 已无 new-window 事件可监听）
+  useEffect(() => {
+    const bridge = desktop();
+    if (!bridge?.onBrowserOpenUrl) return;
+    return bridge.onBrowserOpenUrl(({ url, tabId }) => {
+      // 按 webContents id 找回来源标签，继承它的 partition
+      const source = tabsRef.current.find((t) => {
+        try { return webRefs.current.get(t.id)?.getWebContentsId?.() === tabId; } catch { return false; }
+      });
+      openPopupTab(url, source?.partition ?? active?.partition);
+    });
+  }, [openPopupTab, active?.partition]);
 
   const closeTab = (id: string) => {
     if (harRecRef.current?.tabId === id) {
@@ -466,7 +500,7 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
             className={'bp-har-btn' + (interceptOpen ? ' active' : '') + (interceptState.paused.length > 0 ? ' paused' : '')}
             disabled={!active?.url}
             title="抓包改包：重放改参、Mock 接口返回、手动断点拦截"
-            onClick={() => setInterceptOpen((v) => !v)}>
+            onClick={() => { setInterceptOpen((v) => !v); setConsoleOpen(false); }}>
             <SlidersHorizontal size={12} />
             <span>改包</span>
             {interceptState.paused.length > 0 ? (
@@ -476,6 +510,16 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
             ) : interceptState.rules.some((r) => r.enabled) ? (
               <span className="bp-ic-pill ok">{interceptState.rules.filter((r) => r.enabled).length}</span>
             ) : null}
+          </button>
+        )}
+        {canConsole && (
+          <button type="button"
+            className={'bp-har-btn' + (consoleOpen ? ' active' : '')}
+            disabled={!active?.url}
+            title="查看页面控制台日志与未捕获异常"
+            onClick={() => { setConsoleOpen((v) => !v); setInterceptOpen(false); }}>
+            <Terminal size={12} />
+            <span>控制台</span>
           </button>
         )}
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
@@ -515,6 +559,14 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
           state={interceptState}
           onStateChange={setInterceptState}
           onClose={() => setInterceptOpen(false)}
+          onAddRef={onAddRef}
+        />
+      )}
+      {canConsole && consoleOpen && active?.url && desktop() && (
+        <BrowserConsoleDrawer
+          api={desktop()!}
+          wcId={activeWcId}
+          onClose={() => setConsoleOpen(false)}
           onAddRef={onAddRef}
         />
       )}

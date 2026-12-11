@@ -1,6 +1,8 @@
 // 启动合并测试：服务端为真相源，本地新建保留，已删会话不复活。
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
 import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
@@ -305,6 +307,73 @@ test('回归：关闭最后一个网页标签时通知宿主收起面板，关�
   assert.deepEqual(last.next, []);
   assert.equal(last.nextActiveId, '');
   assert.equal(last.shouldClosePanel, true, '最后一个标签关闭必须收起面板');
+});
+
+// 回归：SSO 页面在新标签页里粘贴 URL 打开仍是未登录。
+// 根因是 partition（persist:conn-xxx）只跟着 request 走，新建标签页不带 partition 就退回默认 session，
+// cookie / localStorage / sessionStorage 全读不到。新标签页与页面内弹窗都必须继承 partition。
+test('回归：新建标签页与 target=_blank 弹窗标签必须继承 partition，否则 SSO 登录态丢失', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/components/BrowserPanel.tsx', import.meta.url)), 'utf-8');
+
+  // 新标签页继承当前标签的 partition
+  assert.match(
+    src,
+    /const newTab = \(\) => \{[\s\S]*?partition: active\?\.partition/,
+    'newTab 必须继承当前标签的 partition，否则新标签页丢失 SSO 登录态',
+  );
+
+  // 弹窗标签：按来源 webContents id 找回归属标签并继承 partition
+  assert.match(src, /const openPopupTab = useCallback/, '必须有 openPopupTab 处理页面内 target=_blank / window.open');
+  assert.match(
+    src,
+    /getWebContentsId\?\.\(\) === tabId[\s\S]*?openPopupTab\(url, source\?\.partition/,
+    '弹窗标签必须按来源 tabId 继承 partition',
+  );
+
+  // Electron 33 的 <webview> 已无 new-window 事件，不能再监听它（永远不触发）
+  assert.doesNotMatch(src, /'new-window'/, 'Electron 33 已移除 webview 的 new-window 事件，不应再监听');
+});
+
+// 主路径：工具栏「控制台」按钮能拉起抽屉，结构与「改包」抽屉一致。
+test('主路径：控制台按钮可拉起底部抽屉，与改包抽屉互斥', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/components/BrowserPanel.tsx', import.meta.url)), 'utf-8');
+
+  assert.match(src, /const canConsole = isDesktop && typeof desktop\(\)\?\.consoleList === 'function'/, '必须按 consoleList 能力决定按钮是否显示');
+  assert.match(src, /onClick=\{\(\) => \{ setConsoleOpen\(\(v\) => !v\); setInterceptOpen\(false\); \}\}/, '点控制台必须切换抽屉并收起改包抽屉');
+  assert.match(src, /<BrowserConsoleDrawer[\s\S]*?wcId=\{activeWcId\}/, '抽屉必须挂载并传入当前 tab 的 webContents id');
+
+  // 抽屉组件本身：拉取、过滤、清空能力齐全
+  const drawer = readFileSync(fileURLToPath(new URL('../src/components/BrowserConsoleDrawer.tsx', import.meta.url)), 'utf-8');
+  assert.match(drawer, /api\.consoleList\(wcId, \{ limit: 100, level, pattern/, '抽屉必须按当前级别与关键字拉取日志');
+  assert.match(drawer, /api\.consoleList\(wcId, \{ clear: true \}\)/, '抽屉必须支持清空');
+  assert.match(drawer, /className="bp-ic-drawer"/, '抽屉沿用改包抽屉的容器样式');
+});
+
+// 回归：抽屉拖拽粘连（0374f82 修过改包抽屉）。console 抽屉是后加的，容易漏掉同一套防粘措施，
+// 鼠标滑进 webview 后松手会丢 mouseup，面板粘在拖拽态拉不动。四个要点必须齐全：
+// body 加 paw-resizing-v（配合 CSS 禁用 webview 指针事件）、buttons 位兜底、window.blur、卸载清理。
+test('回归：console 抽屉拖拽必须带齐防粘连四项（paw-resizing-v / buttons 兜底 / blur / 卸载清理）', () => {
+  const drawer = readFileSync(fileURLToPath(new URL('../src/components/BrowserConsoleDrawer.tsx', import.meta.url)), 'utf-8');
+
+  // 1. 拖拽期间给 body 加类，配合 CSS `body.paw-resizing-v webview { pointer-events: none }` 防 webview 吞事件
+  assert.match(drawer, /document\.body\.classList\.add\('paw-resizing-v'\)/, '拖拽必须加 paw-resizing-v 让 CSS 禁用 webview 指针事件');
+  assert.match(drawer, /document\.body\.classList\.remove\('paw-resizing-v'\)/, '结束拖拽必须移除 paw-resizing-v，否则鼠标一直禁用');
+
+  // 2. mouseup 丢失时靠 buttons 位兜底退出拖拽态
+  assert.match(drawer, /\(ev\.buttons & 1\) === 0\) \{ stop\(\); return; \}/, '必须靠 buttons 位兜底，否则松手后粘在拖拽态');
+
+  // 3. 窗口失焦也要收尾
+  assert.match(drawer, /window\.addEventListener\('blur', stop\)/, '窗口失焦必须结束拖拽');
+  assert.match(drawer, /window\.removeEventListener\('blur', stop\)/, '收尾必须摘掉 blur 监听');
+
+  // 4. 组件卸载时清理，避免 body 类与监听悬挂
+  assert.match(drawer, /const resizeCleanupRef = useRef/, '必须有 resizeCleanupRef 存收尾函数');
+  assert.match(drawer, /useEffect\(\(\) => \(\) => resizeCleanupRef\.current\?\.\(\), \[\]\)/, '卸载时必须执行收尾');
+  assert.match(drawer, /if \(e\.button !== 0\) return;/, '只响应左键，避免右键菜单触发拖拽');
+
+  // CSS 侧的 webview 指针事件禁用对竖向拖拽同样生效
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
+  assert.match(css, /body\.paw-resizing-v webview,\s*body\.paw-resizing-v iframe \{ pointer-events: none !important; \}/, '竖向拖拽时必须禁用 webview/iframe 指针事件');
 });
 
 console.log(`\n${pass} 通过`);
