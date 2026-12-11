@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Circle, ExternalLink, Globe, Maximize2, Minimize2, Plus, RotateCw, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Plus, RotateCw, ShieldCheck, SlidersHorizontal, Square, Terminal, X } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
+import { CONNECTIONS_CHANGED, CREDENTIALS_CHANGED, PLUGINS_CHANGED, getConnectionsCatalog, resolveBusinessPage } from '../api/client';
+import { selectBrowserConnectionShortcuts, upsertShortcutTab, type BrowserConnectionShortcut } from '../lib/browser-shortcuts';
 import BrowserInterceptDrawer, { type InterceptDesktopApi, type InterceptState } from './BrowserInterceptDrawer';
 import BrowserConsoleDrawer, { type ConsoleDesktopApi, type ConsoleListResult } from './BrowserConsoleDrawer';
 
@@ -113,7 +115,7 @@ function WebviewPane({ id, bind, partition }: {
 }
 
 /** 内置浏览器面板：桌面端用 webview（不受目标站点 X-Frame-Options 限制），浏览器模式用 iframe */
-export default function BrowserPanel({ request, width, full = false, onToggleFull, onClose, onClosePanel, onAddRef }: {
+export default function BrowserPanel({ request, width, full = false, onToggleFull, onClose, onClosePanel, onManageConnections, onAddRef }: {
   request: BrowserRequest | null;
   width: number;
   full?: boolean;
@@ -121,6 +123,8 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   onClose: () => void;
   /** 最后一个标签关闭时收起整个面板（与 AgentFilePanel.onClosePanel 一致） */
   onClosePanel?: () => void;
+  /** 跳转到「系统连接」管理页（便于增改 SSO 连接） */
+  onManageConnections?: () => void;
   /** HAR 录制完成后一键添加到 Paw 对话输入框 */
   onAddRef?: (a: Attachment) => void;
 }) {
@@ -138,11 +142,16 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const [interceptOpen, setInterceptOpen] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [interceptState, setInterceptState] = useState<InterceptState>(EMPTY_INTERCEPT_STATE);
+  const [shortcuts, setShortcuts] = useState<BrowserConnectionShortcut[]>([]);
+  const [openingCode, setOpeningCode] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const harNoticeTimer = useRef<number | null>(null);
   const harRecRef = useRef(harRec);
   harRecRef.current = harRec;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
   const webRefs = useRef(new Map<string, WebviewElement>());
   const listeners = useRef(new Map<string, [string, EventListener][]>());
   const active = tabs.find((t) => t.id === activeId);
@@ -237,17 +246,81 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
     return () => { cancelled = true; };
   }, [canIntercept, activeId, active?.url, activeWcId, interceptOpen]);
 
-  useEffect(() => () => {
-    for (const id of [...listeners.current.keys()]) releaseWebview(id);
-    if (harRecRef.current) void desktop()?.harCancel?.(harRecRef.current.wcId);
-    if (harNoticeTimer.current !== null) window.clearTimeout(harNoticeTimer.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const id of [...listeners.current.keys()]) releaseWebview(id);
+      if (harRecRef.current) void desktop()?.harCancel?.(harRecRef.current.wcId);
+      if (harNoticeTimer.current !== null) window.clearTimeout(harNoticeTimer.current);
+    };
   }, [releaseWebview]);
+
+  // 拉取带 SSO 能力的系统连接，作为浏览器收藏夹快捷直达入口；连接/凭证/插件变更时自动同步
+  useEffect(() => {
+    let cancelled = false;
+    const loadShortcuts = () => {
+      void getConnectionsCatalog()
+        .then(({ connections, ssoProviders }) => {
+          if (cancelled) return;
+          setShortcuts(selectBrowserConnectionShortcuts(connections, ssoProviders));
+        })
+        .catch(() => {});
+    };
+    loadShortcuts();
+    const events = [CONNECTIONS_CHANGED, CREDENTIALS_CHANGED, PLUGINS_CHANGED];
+    for (const ev of events) window.addEventListener(ev, loadShortcuts);
+    return () => {
+      cancelled = true;
+      for (const ev of events) window.removeEventListener(ev, loadShortcuts);
+    };
+  }, []);
 
   const flashHarNotice = useCallback((kind: 'ok' | 'err', text: string) => {
     setHarNotice({ kind, text });
     if (harNoticeTimer.current !== null) window.clearTimeout(harNoticeTimer.current);
     harNoticeTimer.current = window.setTimeout(() => setHarNotice(null), 3200);
   }, []);
+
+  /** 点击收藏夹/起始页的系统连接快捷方式：自动走后端换票并携带独立 partition 打开 */
+  const openConnectionShortcut = useCallback(async (item: BrowserConnectionShortcut) => {
+    if (openingCode === item.code) return;
+    setOpeningCode(item.code);
+    try {
+      const resolved = await resolveBusinessPage(item.code, { path: '/', title: item.name });
+      if (!mountedRef.current) return;
+      const url = normalizeBrowserUrl(resolved.url);
+      if (!url) {
+        flashHarNotice('err', `连接 ${item.name} 返回了无效地址`);
+        return;
+      }
+      const next = upsertShortcutTab(tabsRef.current, activeIdRef.current, {
+        dedupeKey: item.dedupeKey,
+        url,
+        title: resolved.title || item.name,
+        partition: resolved.partition,
+        newTabId: uid(),
+      });
+      setTabs(next.tabs);
+      setActiveId(next.activeId);
+      if (next.existingTabId) {
+        if (isDesktop) {
+          const el = webRefs.current.get(next.existingTabId);
+          if (next.urlChanged) el?.setAttribute('src', url);
+          else el?.reload();
+        } else if (!next.urlChanged) {
+          const tid = next.existingTabId;
+          setReloadSeq((prev) => ({ ...prev, [tid]: (prev[tid] || 0) + 1 }));
+        }
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        flashHarNotice('err', `打开「${item.name}」失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    } finally {
+      if (mountedRef.current) setOpeningCode((cur) => cur === item.code ? null : cur);
+    }
+  }, [openingCode, isDesktop, flashHarNotice]);
 
   // 录制期间每秒刷新一次已捕获的请求计数，方便用户在页面操作时即时确认是否抓到了接口
   const recWcId = harRec?.wcId;
@@ -438,6 +511,62 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
     else window.open(active.url, '_blank', 'noopener,noreferrer');
   };
 
+  const shortcutTooltip = (item: BrowserConnectionShortcut) => [
+    `${item.name} (${item.code})`,
+    item.baseUrl,
+    item.description,
+    `SSO：${item.ssoLabel}${item.credentialCode ? ` · 凭证：${item.credentialCode}` : item.hasCredential ? ' · 已配密钥' : ''}`,
+    '点击一键 SSO 登录直达',
+  ].filter(Boolean).join('\n');
+
+  const isShortcutActive = (item: BrowserConnectionShortcut) =>
+    !!active && (active.dedupeKey === item.dedupeKey || active.partition === `persist:conn-${item.code}`);
+
+  const renderHomeShortcuts = () => (
+    shortcuts.length > 0 ? (
+      <div className="bp-home-shortcuts">
+        <div className="bp-shortcut-head">
+          <Bookmark size={12} />
+          <span>系统连接 · 一键 SSO 直达</span>
+          {onManageConnections && (
+            <button type="button" className="bp-shortcut-manage" onClick={onManageConnections}>管理连接</button>
+          )}
+        </div>
+        <div className="bp-shortcut-grid">
+          {shortcuts.map((item) => {
+            const busy = openingCode === item.code;
+            return (
+              <button
+                key={item.code}
+                type="button"
+                className={'bp-shortcut-card' + (busy ? ' busy' : '')}
+                title={shortcutTooltip(item)}
+                disabled={busy}
+                onClick={() => void openConnectionShortcut(item)}
+              >
+                <div className="bp-shortcut-top">
+                  <span className="bp-shortcut-icon">
+                    {busy ? <Loader2 size={13} className="spin" /> : item.hasCredential ? <KeyRound size={13} /> : <ShieldCheck size={13} />}
+                  </span>
+                  <span className="bp-shortcut-name">{item.name}</span>
+                  <span className="bp-bm-sso">SSO</span>
+                </div>
+                <div className="bp-shortcut-meta">
+                  <span className="bp-shortcut-host">{item.host}</span>
+                  {item.credentialCode && <span className="bp-shortcut-cred">{item.credentialCode}</span>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    ) : onManageConnections ? (
+      <button type="button" className="bp-home-manage" onClick={onManageConnections}>
+        <Link2 size={12} /> 配置带 SSO 的系统连接，即可在此一键直达
+      </button>
+    ) : null
+  );
+
   return (
     <aside className={'browser-panel' + (full ? ' full' : '')} style={full ? undefined : { width, flexBasis: width }}>
       <div className="bp-tabs">
@@ -525,6 +654,39 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
           disabled={!active?.url} onClick={openExternal}><ExternalLink size={13} /></button>
       </form>
+      {shortcuts.length > 0 && (
+        <div className="bp-bookmarks" role="toolbar" aria-label="系统连接快捷收藏夹">
+          <Bookmark size={12} className="bp-bm-lead" aria-hidden="true" />
+          <div className="bp-bm-list">
+            {shortcuts.map((item) => {
+              const busy = openingCode === item.code;
+              return (
+                <button
+                  key={item.code}
+                  type="button"
+                  className={'bp-bm-item' + (isShortcutActive(item) ? ' active' : '') + (busy ? ' busy' : '')}
+                  title={shortcutTooltip(item)}
+                  disabled={busy}
+                  onClick={() => void openConnectionShortcut(item)}
+                >
+                  {busy
+                    ? <Loader2 size={11} className="spin bp-bm-key" />
+                    : item.hasCredential
+                      ? <KeyRound size={11} className="bp-bm-key" />
+                      : <ShieldCheck size={11} className="bp-bm-key" />}
+                  <span className="bp-bm-name">{item.name}</span>
+                  <span className="bp-bm-sso">SSO</span>
+                </button>
+              );
+            })}
+          </div>
+          {onManageConnections && (
+            <button type="button" className="bp-bm-manage" title="管理系统连接" aria-label="管理系统连接" onClick={onManageConnections}>
+              <Link2 size={12} />
+            </button>
+          )}
+        </div>
+      )}
       {harNotice && (
         <div className={'bp-har-notice ' + harNotice.kind} role="status">{harNotice.text}</div>
       )}
@@ -534,6 +696,7 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
             <Globe size={34} strokeWidth={1.2} />
             <p>内置浏览器</p>
             <small>点击回答里的链接，或在这里输入网址。浏览器模式下部分站点会拒绝内嵌，可用右上角在系统浏览器打开。</small>
+            {renderHomeShortcuts()}
           </div>
         )}
         {/* 所有 Tab 常驻 DOM：只隐藏非当前页，切换不卸载，页面状态/登录态/滚动位置都保留 */}
@@ -543,6 +706,7 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
               <div className="bp-home">
                 <Globe size={30} strokeWidth={1.2} />
                 <p>新标签页</p>
+                {renderHomeShortcuts()}
               </div>
             ) : isDesktop ? (
               <WebviewPane id={t.id} bind={bindWebview} partition={t.partition} />

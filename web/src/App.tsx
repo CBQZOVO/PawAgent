@@ -2627,6 +2627,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           <div className="widget-page-modal">
             <BrowserPanel request={browserRequest} width={900} onClose={() => { setBrowserOpen(false); setBrowserModal(false); }}
               onClosePanel={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserRequest(null); }}
+              onManageConnections={() => { setBrowserOpen(false); setBrowserModal(false); setToolsTab('connections'); setPage('tools'); }}
               onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
           </div>
         ) : browserOpen ? (
@@ -2638,6 +2639,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               onToggleFull={() => setBrowserFull((v) => !v)}
               onClose={() => { setBrowserOpen(false); setBrowserFull(false); }}
               onClosePanel={() => { setBrowserOpen(false); setBrowserFull(false); setBrowserRequest(null); }}
+              onManageConnections={() => { setBrowserOpen(false); setBrowserFull(false); setToolsTab('connections'); setPage('tools'); }}
               onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
           </>
         ) : null}

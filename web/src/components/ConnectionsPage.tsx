@@ -6,7 +6,7 @@ import {
 import ConfirmDialog from './ConfirmDialog';
 import type { CredentialView } from './CredentialsPage';
 import Select from './Select';
-import { CREDENTIALS_CHANGED } from '../api/client';
+import { CONNECTIONS_CHANGED, CREDENTIALS_CHANGED } from '../api/client';
 
 /**
  * 系统连接：把外部系统登记成一条连接，Agent 用 call_api 调它的接口。
@@ -416,6 +416,7 @@ export default function ConnectionsPage() {
       setDraft(null);
       setSecret('');
       if (d.connections) setList(d.connections); else await load();
+      window.dispatchEvent(new Event(CONNECTIONS_CHANGED));
     } finally { setSaving(false); }
   };
 
@@ -424,7 +425,10 @@ export default function ConnectionsPage() {
     const r = await fetch(`/api/connections/${encodeURIComponent(draft.code)}/secret`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: '' }),
     });
-    if (r.ok) await load();
+    if (r.ok) {
+      await load();
+      window.dispatchEvent(new Event(CONNECTIONS_CHANGED));
+    }
   };
 
   const remove = async (code: string) => {
@@ -435,6 +439,7 @@ export default function ConnectionsPage() {
     }
     if (probeTarget?.code === code) setProbeTarget(null);
     await load();
+    window.dispatchEvent(new Event(CONNECTIONS_CHANGED));
   };
 
   return (

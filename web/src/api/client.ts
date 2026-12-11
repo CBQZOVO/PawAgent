@@ -1012,6 +1012,7 @@ export async function logoutGateway(): Promise<void> {
 
 export const PLUGINS_CHANGED = 'paw:plugins-changed';
 export const CREDENTIALS_CHANGED = 'paw:credentials-changed';
+export const CONNECTIONS_CHANGED = 'paw:connections-changed';
 
 export interface PluginPageInfo {
   key: string;
@@ -1091,6 +1092,23 @@ export async function getWidgets(): Promise<WidgetInfo[]> {
   const res = await fetch('/api/widgets');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return ((await res.json()).widgets ?? []) as WidgetInfo[];
+}
+
+/** 拉取已登记的系统连接与已启用 SSO 插件清单（内置浏览器收藏夹快捷入口用） */
+export async function getConnectionsCatalog(): Promise<{
+  connections: import('../lib/browser-shortcuts').BrowserConnectionItem[];
+  ssoProviders: import('../lib/browser-shortcuts').BrowserSsoProvider[];
+}> {
+  const res = await fetch('/api/connections');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json().catch(() => ({})) as {
+    connections?: import('../lib/browser-shortcuts').BrowserConnectionItem[];
+    ssoProviders?: import('../lib/browser-shortcuts').BrowserSsoProvider[];
+  };
+  return {
+    connections: Array.isArray(data.connections) ? data.connections : [],
+    ssoProviders: Array.isArray(data.ssoProviders) ? data.ssoProviders : [],
+  };
 }
 
 /** 解析业务页面 URL：无 SSO 插件时服务端直接拼 baseUrl + path */

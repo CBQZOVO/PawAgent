@@ -4646,9 +4646,105 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 /* 每个 Tab 一个常驻面板：切换只切换 display，不卸载页面 */
 .bp-view-pane { flex: 1; min-width: 0; min-height: 0; }
 .bp-view { flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; border: 0; background: #fff; }
-.bp-home { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px; text-align: center; color: var(--text-placeholder); }
+.bp-home { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px; text-align: center; color: var(--text-placeholder); overflow-y: auto; }
 .bp-home p { margin: 0; font-size: 15px; font-weight: 600; color: var(--text-secondary); }
-.bp-home small { max-width: 320px; line-height: 1.7; }
+.bp-home small { max-width: 340px; line-height: 1.7; }
+
+/* 内置浏览器「系统连接收藏夹」栏 + 起始页快捷卡片 */
+.bp-bookmarks {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 4px 9px;
+  border-bottom: 1px solid var(--line); background: var(--soft); min-height: 31px;
+}
+.bp-bm-lead { flex: none; color: var(--text-placeholder); }
+.bp-bm-list {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px;
+  overflow-x: auto; scrollbar-width: none;
+}
+.bp-bm-list::-webkit-scrollbar { display: none; }
+.bp-bm-item {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; height: 23px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--text-regular); font: inherit; font-size: 12px; font-weight: 500;
+  cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s, color .14s;
+}
+.bp-bm-item:hover:not(:disabled) {
+  background: #fff; border-color: var(--line); color: var(--ink);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+}
+.bp-bm-item.active {
+  background: var(--brand-soft); border-color: rgb(38 128 255 / 26%); color: var(--brand); font-weight: 600;
+}
+.bp-bm-item:disabled { opacity: .7; cursor: wait; }
+.bp-bm-key { flex: none; color: var(--brand); opacity: .82; }
+.bp-bm-name { max-width: 148px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-bm-sso {
+  flex: none; padding: 0 4px; border-radius: 4px;
+  background: var(--brand-soft); color: var(--brand);
+  font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; line-height: 15px;
+  letter-spacing: .02em;
+}
+.bp-bm-manage {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text-placeholder); cursor: pointer; transition: background .14s, color .14s;
+}
+.bp-bm-manage:hover { background: #fff; color: var(--brand); }
+
+.bp-home-shortcuts {
+  width: 100%; max-width: 560px; margin-top: 14px; text-align: left;
+}
+.bp-shortcut-head {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 9px; padding: 0 2px;
+  font-size: 12px; font-weight: 600; color: var(--text-secondary);
+}
+.bp-shortcut-manage {
+  margin-left: auto; border: 0; background: none; padding: 2px 6px; border-radius: 5px;
+  color: var(--brand); font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer;
+}
+.bp-shortcut-manage:hover { background: var(--brand-soft); }
+.bp-shortcut-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px;
+}
+.bp-shortcut-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  text-align: left; font: inherit; cursor: pointer;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.bp-shortcut-card:hover:not(:disabled) {
+  border-color: rgb(38 128 255 / 42%);
+  box-shadow: 0 4px 14px rgb(38 128 255 / 10%);
+  transform: translateY(-1px);
+}
+.bp-shortcut-card:disabled { opacity: .72; cursor: wait; }
+.bp-shortcut-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.bp-shortcut-icon {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 7px;
+  background: var(--brand-soft); color: var(--brand);
+}
+.bp-shortcut-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 600; color: var(--ink);
+}
+.bp-shortcut-meta { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bp-shortcut-host {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-placeholder);
+}
+.bp-shortcut-cred {
+  flex: none; max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 1px 5px; border-radius: 4px; background: var(--soft); border: 1px solid var(--line-light);
+  font-size: 10.5px; color: var(--text-secondary);
+}
+.bp-home-manage {
+  margin-top: 8px; display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border: 1px dashed var(--line); border-radius: 8px;
+  background: var(--soft); color: var(--text-secondary); font: inherit; font-size: 12px;
+  cursor: pointer; transition: border-color .14s, color .14s, background .14s;
+}
+.bp-home-manage:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
 
 /* ===== 内置浏览器「抓包改包」底部抽屉 ===== */
 .bp-ic-drawer {
