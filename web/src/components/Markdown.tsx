@@ -1,9 +1,11 @@
 import { memo } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../lib/markdown-math';
+import { splitSystemNotices } from '../lib/markdown-notices';
 import { mermaidComponents } from './MermaidBlock';
 import 'katex/dist/katex.min.css';
 
@@ -21,10 +23,37 @@ const REHYPE_PLUGINS: any[] = [[rehypeKatex, { strict: false }]];
  * 三处消息渲染（正文 / 历史回放 / 交接摘要）共用这一份配置，别再各自写一遍。
  */
 const Markdown = memo(function Markdown({ children }: { children: string }) {
+  const segments = splitSystemNotices(children);
+  if (segments.length === 1 && segments[0].kind === 'markdown') {
+    return (
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={mermaidComponents}>
+        {normalizeLatexDelimiters(children)}
+      </ReactMarkdown>
+    );
+  }
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={mermaidComponents}>
-      {normalizeLatexDelimiters(children)}
-    </ReactMarkdown>
+    <>
+      {segments.map((seg, i) => (
+        seg.kind === 'system-correction' ? (
+          <div className="sys-correction-notice" role="status" key={`sys-corr-${i}`}>
+            <ShieldAlert size={15} className="sys-correction-icon" aria-hidden="true" />
+            <div className="sys-correction-body">
+              <span className="sys-correction-badge">{seg.title}</span>
+              <span className="sys-correction-text">{seg.text}</span>
+            </div>
+          </div>
+        ) : (
+          <ReactMarkdown
+            key={`md-${i}`}
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={REHYPE_PLUGINS}
+            components={mermaidComponents}
+          >
+            {normalizeLatexDelimiters(seg.text)}
+          </ReactMarkdown>
+        )
+      ))}
+    </>
   );
 });
 
