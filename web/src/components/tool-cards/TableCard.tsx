@@ -18,7 +18,7 @@ import { ToolOutputText, ToolStatusDot } from './shared';
 export const cardMeta: ToolCardMeta = {
   name: 'table',
   order: 25,
-  toolNames: ['render_table', 'sql_query'],
+  toolNames: ['render_table', 'sql_query', 'db_schema'],
 };
 
 const PAGE_SIZES = [20, 50, 100];
@@ -38,7 +38,7 @@ export default function TableCard({ tool, busy, stopped }: CardProps) {
   const done = tool.ok !== undefined;
   const running = !done && !stopped && busy !== false;
   const interrupted = !done && !running;
-  const isSql = tool.name === 'sql_query';
+  const isSql = tool.name === 'sql_query' || tool.name === 'db_schema';
 
   const parsed = useMemo(
     () => (tool.output ? parseTablePayload(tool.output) : null),

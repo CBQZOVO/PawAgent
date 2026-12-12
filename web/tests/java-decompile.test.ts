@@ -14,16 +14,16 @@ const test = (label: string, fn: () => void) => {
 
 test('回归：javap 字节码输出拆出类/方法签名并结构化折叠 Code 指令块', () => {
   const raw = [
-    'jar 内 class 反汇编: /Users/bollo/Workspaces/02-midware/fastdweb.jar ! com.inspur.fastdweb.mgrlist.handler.ListPageRequestHandler',
-    'Compiled from "ListPageRequestHandler.java"',
-    'public class com.inspur.fastdweb.mgrlist.handler.ListPageRequestHandler extends com.inspur.fastdweb.mgrlist.handler.BaseRequestHandler {',
-    '  public com.inspur.fastdweb.mgrlist.handler.ListPageRequestHandler();',
+    'jar 内 class 反汇编: /opt/libs/app-core.jar ! com.example.app.handler.OrderQueryHandler',
+    'Compiled from "OrderQueryHandler.java"',
+    'public class com.example.app.handler.OrderQueryHandler extends com.example.app.handler.BaseRequestHandler {',
+    '  public com.example.app.handler.OrderQueryHandler();',
     '    Code:',
     '       0: aload_0',
-    '       1: invokespecial #1                  // Method com/inspur/BaseRequestHandler."<init>":()V',
+    '       1: invokespecial #1                  // Method com/example/BaseRequestHandler."<init>":()V',
     '       4: return',
     '',
-    '  public void beforeHandler(com.inspur.fastdweb.mgrlist.request.ListRequest);',
+    '  public void beforeHandler(com.example.app.request.OrderRequest);',
     '    Code:',
     '       0: aload_1',
     '       1: return',
@@ -34,9 +34,9 @@ test('回归：javap 字节码输出拆出类/方法签名并结构化折叠 Cod
   const res = parseJavaDecompileOutput(raw);
   assert.ok(res);
   assert.equal(res.kind, 'bytecode');
-  assert.equal(res.fileLabel, 'fastdweb.jar');
-  assert.equal(res.simpleName, 'ListPageRequestHandler');
-  assert.equal(res.packageName, 'com.inspur.fastdweb.mgrlist.handler');
+  assert.equal(res.fileLabel, 'app-core.jar');
+  assert.equal(res.simpleName, 'OrderQueryHandler');
+  assert.equal(res.packageName, 'com.example.app.handler');
   assert.equal(res.bytecodeBlockCount, 2);
   assert.equal(res.notes.length, 1);
 
@@ -45,7 +45,7 @@ test('回归：javap 字节码输出拆出类/方法签名并结构化折叠 Cod
   assert.equal(blocks[0].instructions.length, 3);
   assert.equal(blocks[0].instructions[1].opcode, 'invokespecial');
   assert.equal(blocks[0].instructions[1].operand, '#1');
-  assert.equal(blocks[0].instructions[1].comment, 'Method com/inspur/BaseRequestHandler."<init>":()V');
+  assert.equal(blocks[0].instructions[1].comment, 'Method com/example/BaseRequestHandler."<init>":()V');
 });
 
 test('CFR Java 源码反编译剥离顶部 CFR banner 并保留准确起始行号', () => {
@@ -73,8 +73,8 @@ test('CFR Java 源码反编译剥离顶部 CFR banner 并保留准确起始行�
 
 test('JAR 条目列表解析包名与类名', () => {
   const raw = [
-    'jar 条目：/opt/libs/fastdweb.jar（匹配 2 项；要反编译某个类，再传 class=com/a/Foo.class）',
-    'com/inspur/fastdweb/handler/ListPageRequestHandler.class',
+    'jar 条目：/opt/libs/app-core.jar（匹配 2 项；要反编译某个类，再传 class=com/a/Foo.class）',
+    'com/example/app/handler/OrderQueryHandler.class',
     'META-INF/MANIFEST.MF',
   ].join('\n');
 
@@ -83,8 +83,8 @@ test('JAR 条目列表解析包名与类名', () => {
   assert.equal(res.kind, 'jar_list');
   assert.equal(res.jarSummary, '匹配 2 项');
   assert.equal(res.jarEntries?.length, 2);
-  assert.equal(res.jarEntries?.[0].pkg, 'com.inspur.fastdweb.handler');
-  assert.equal(res.jarEntries?.[0].name, 'ListPageRequestHandler.class');
+  assert.equal(res.jarEntries?.[0].pkg, 'com.example.app.handler');
+  assert.equal(res.jarEntries?.[0].name, 'OrderQueryHandler.class');
   assert.equal(res.jarEntries?.[0].isClass, true);
   assert.equal(res.jarEntries?.[1].isClass, false);
 });

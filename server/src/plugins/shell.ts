@@ -6,7 +6,7 @@ import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
 import { buildWindowsPowerShellSpawn, decodeProcessOutput } from '../tools/win-shell.js';
 import { RUN_PYTHON_SCHEMA, executeRunPython } from '../tools/python.js';
-import { SQL_QUERY_SCHEMA, executeSqlQuery } from '../tools/sql.js';
+import { DB_SCHEMA_SCHEMA, SQL_QUERY_SCHEMA, executeDbSchema, executeSqlQuery } from '../tools/sql.js';
 import { spillLargeOutput } from '../tools/output-guard.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import type { ServerToolExecCtx } from './types.js';
@@ -217,6 +217,19 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
           runCli,
         });
         return spillLargeOutput(out, { toolName: 'run_python' });
+      },
+    },
+    {
+      schema: DB_SCHEMA_SCHEMA,
+      meta: { readOnly: true, prunable: true },
+      execute: async (args, id, ctx) => {
+        const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
+        return executeDbSchema(args, {
+          cwd: wsRoot || homedir(),
+          signal: ctx.signal,
+          onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'db_schema', progress }),
+          runCli,
+        });
       },
     },
     {

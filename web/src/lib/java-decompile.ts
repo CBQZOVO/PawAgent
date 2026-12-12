@@ -41,13 +41,13 @@ export interface JavaDecompileParsed {
   kind: JavaDecompileKind;
   /** 原始路径（.jar 或 .class） */
   filePath: string;
-  /** 简短展示路径（如 fastdweb.jar） */
+  /** 简短展示路径（如 app-core.jar） */
   fileLabel: string;
   /** 完整类名（若存在） */
   className?: string;
-  /** 简短类名（如 ListPageRequestHandler） */
+  /** 简短类名（如 OrderQueryHandler） */
   simpleName?: string;
-  /** 包名（如 com.inspur.fastdweb.mgrlist.handler） */
+  /** 包名（如 com.example.app.handler） */
   packageName?: string;
   /** 起始行号（1-based，受 offset 影响） */
   startLine: number;

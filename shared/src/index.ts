@@ -104,7 +104,16 @@ export function toolStepSummary(
     case 'read_log': return path ? `查看日志 ${fileLabel(path) || path}` : '查看日志';
     case 'write_file': return path ? `写入 ${fileLabel(path) || path}` : '写入文件';
     case 'edit_file': return path ? `编辑 ${fileLabel(path) || path}` : '编辑文件';
+    case 'multi_edit': {
+      const cnt = Array.isArray(a.edits) ? a.edits.length : 0;
+      const base = path ? `批量编辑 ${fileLabel(path) || path}` : '批量编辑文件';
+      return cnt ? `${base}（${cnt} 处）` : base;
+    }
     case 'delete_file': return path ? `删除 ${fileLabel(path) || path}` : '删除文件';
+    case 'archive_list': return path ? `查看归档 ${fileLabel(path) || path}` : '列出归档条目';
+    case 'archive_read': return one(a.entry) ? `读取归档条目 ${fileLabel(a.entry)}` : '读取归档条目';
+    case 'archive_search': return one(a.pattern) ? `归档内搜索 ${one(a.pattern)}` : '搜索归档内容';
+    case 'archive_extract': return path ? `解压归档 ${fileLabel(path) || path}` : '解压归档';
     case 'list_dir': return path ? `列出 ${path}` : '列出目录';
     case 'search_file': return one(a.pattern) ? `查找 ${one(a.pattern)}` : '搜索文件';
     case 'search_content': return one(a.pattern) ? `搜索 ${one(a.pattern)}` : '搜索内容';
@@ -114,6 +123,11 @@ export function toolStepSummary(
       return shortCls ? `反编译 ${shortCls}` : (path ? `查看 ${fileLabel(path) || path}` : 'Java 反编译');
     }
     case 'web_fetch': return one(a.url) ? `读取网页 ${one(a.url)}` : '读取网页';
+    case 'http_request': {
+      const method = one(a.method).toUpperCase() || 'GET';
+      const u = one(a.url);
+      return u ? `${method} ${u}` : `发起 ${method} 请求`;
+    }
     case 'open_browser': return one(a.url) ? `打开网页 ${one(a.url)}` : '打开内置浏览器';
     case 'browser_snapshot': return one(a.selector) ? `查看页面元素 ${one(a.selector)}` : '查看内置浏览器页面元素';
     case 'browser_screenshot': {
@@ -145,6 +159,12 @@ export function toolStepSummary(
     case 'generate_image': return '生成图片';
     case 'render_mermaid': return one(a.title) ? `绘制图表：${one(a.title)}` : '绘制 Mermaid 图表';
     case 'render_table': return one(a.title) ? `结果表格：${one(a.title)}` : '展示结果表格';
+    case 'db_schema': {
+      const tbl = one(a.table) || (Array.isArray(a.tables) ? a.tables.map(one).filter(Boolean).join(', ') : '');
+      if (tbl) return `查看表结构 ${tbl}`;
+      if (one(a.action) === 'list_databases') return '列出数据库';
+      return one(a.pattern) ? `查找数据表 ${one(a.pattern)}` : '查看数据库表清单';
+    }
     case 'sql_query': {
       const db = one(a.database);
       return one(a.title) || (db ? `查询数据库 ${db}` : '执行 SQL 查询');
@@ -156,6 +176,8 @@ export function toolStepSummary(
       const labels: Record<string, string> = {
         base64_encode: 'Base64 编码',
         base64_decode: 'Base64 解码',
+        gzip_compress: 'Gzip 压缩',
+        gzip_decompress: 'Gzip 解压',
         unicode_encode: '中文转 Unicode',
         unicode_decode: 'Unicode 转中文',
         url_encode: 'URL 编码',
@@ -170,6 +192,18 @@ export function toolStepSummary(
         uuid: '生成 UUID',
       };
       return labels[one(a.action)] || '文本编解码';
+    }
+    case 'json_query': {
+      const act = one(a.action) || 'inspect';
+      if (act === 'get' && one(a.path)) return `JSON 提取 ${one(a.path)}`;
+      if (act === 'search' && one(a.query)) return `JSON 搜索 ${one(a.query)}`;
+      if (act === 'diff') return 'JSON 结构对比';
+      return one(a.file) ? `检查 JSON 结构 ${fileLabel(a.file)}` : '检查 JSON 结构';
+    }
+    case 'diff_files': {
+      const fa = fileLabel(a.file_a);
+      const fb = fileLabel(a.file_b);
+      return fa && fb ? `对比文件 ${fa} ↔ ${fb}` : '对比两个文件';
     }
     case 'timestamp_convert': return one(a.value) ? `转换时间戳 ${one(a.value)}` : '获取当前时间戳';
     case 'web_search': return one(a.query) ? `搜索 ${one(a.query)}` : '网页搜索';
@@ -614,7 +648,7 @@ export function assistantFinalText(m: Pick<ViewMessage, 'content'>): string {
 
 /**
  * 历史库（sessions.messages）里残留的省略占位符：
- * 2026-12-07 会话 bpdp8t1r 实锤：在 assistant.tool_calls[].arguments 里把超长 code/cmd 替换成
+ * 历史教训：在 assistant.tool_calls[].arguments 里把超长 code/cmd 替换成
  * `<omitted N chars>` 或 `前缀… [已省略 N 字]` 并配对成功的 tool 结果后，模型会通过 in-context learning
  * 学会直接传 `{"code":"<omitted 1725 chars>"}` / `{"cmd":"<omitted 626 chars>"}` 偷懒调工具！
  *

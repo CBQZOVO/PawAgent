@@ -39,6 +39,9 @@ const ISOLATED_META_READONLY_TOOLS = new Set([
   'worklog_list',
   'load_skill',
   'list_skills',
+  'text_codec',
+  'timestamp_convert',
+  'db_schema',
 ]);
 
 /**
@@ -165,7 +168,7 @@ export function createPawToolRuntime(
         const key = normalizeFileResourceKey(args.path, opts.workspace);
         return { lane: 'normal', reads: [key ?? '*'], writes: [] };
       }
-      if (name === 'write_file' || name === 'edit_file' || name === 'delete_file') {
+      if (name === 'write_file' || name === 'edit_file' || name === 'multi_edit' || name === 'delete_file') {
         const key = normalizeFileResourceKey(args.path, opts.workspace);
         return key
           ? { lane: 'normal', reads: [key], writes: [key] }
@@ -183,7 +186,7 @@ export function createPawToolRuntime(
           ? { lane: 'normal', reads: ['*'], writes: [] }
           : { lane: 'normal', reads: ['*'], writes: ['*'] };
       }
-      if (pawPlugins.isReadOnly(name, args) || isMcpToolReadOnly(name) || (name === 'call_api' && !pawPlugins.isMutating('call_api', args))) {
+      if (pawPlugins.isReadOnly(name, args) || isMcpToolReadOnly(name) || ((name === 'call_api' || name === 'http_request') && !pawPlugins.isMutating(name, args))) {
         return { lane: 'normal', reads: ['*'], writes: [] };
       }
       return { lane: 'normal', reads: ['*'], writes: ['*'] };

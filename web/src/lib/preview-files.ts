@@ -83,7 +83,7 @@ export function collectPreviewFiles(messages: ViewMessage[], root?: string): Pre
 /**
  * 为工具卡片点击的 path 查找已有 PreviewFile：
  * 严格按归一化完整路径匹配（支持 root 下绝对/相对路径互通），
- * 绝不按裸文件名回退，防止根目录 README.md 误命中子目录 patch-all/README.md（或反之）。
+ * 绝不按裸文件名回退，防止根目录 README.md 误命中子目录 packages/sub/README.md（或反之）。
  */
 export function findExistingPreviewFile(
   allFiles: readonly PreviewFile[],

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
 import { webSearch, webSearchDescription } from '../tools/web-search.js';
 import { WEB_FETCH_SCHEMA, webFetch } from '../tools/web-fetch.js';
+import { HTTP_REQUEST_SCHEMA, executeHttpRequest, isReadOnlyHttpMethod } from '../tools/http-request.js';
 import { getStaticHtmlServer } from '../static-html-server.js';
 import { getWorkspaceRoot } from '../workspace.js';
 import { matchConnectionByUrl, resolveBusinessPageUrl } from '../connections.js';
@@ -114,6 +115,14 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
       schema: WEB_FETCH_SCHEMA,
       meta: { readOnly: false, prunable: true },
       execute: (args, _id, ctx) => webFetch(args, ctx.signal),
+    },
+    {
+      schema: HTTP_REQUEST_SCHEMA,
+      meta: {
+        prunable: true,
+        mutating: (args) => !isReadOnlyHttpMethod(args),
+      },
+      execute: (args, _id, ctx) => executeHttpRequest(args, ctx.signal),
     },
     {
       schema: OPEN_BROWSER_SCHEMA,

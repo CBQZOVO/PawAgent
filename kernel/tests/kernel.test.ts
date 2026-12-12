@@ -520,7 +520,7 @@ assert.equal(rtRes.isError, false);
     streamChat: guardStream,
     model: 'demo-model',
     tools: { getSchemas: () => [], execute: async () => ({ tool_call_id: '', content: '' }) },
-    input: [{ role: 'user', content: '检查算税代码' }],
+    input: [{ role: 'user', content: '检查订单计算代码' }],
   })) {
     if (ev.type === 'text') {
       text += ev.delta;
@@ -722,7 +722,7 @@ assert.equal(rtRes.isError, false);
 // 12. 回归：长会话历史压缩时模型输出略超旧 1600-token 阈值或严重超长，不应因「摘要超过输出预算」失败
 {
   const longHistory: ChatMessage[] = [
-    { role: 'user', content: '请审查并改造算税底稿核心逻辑，涉及 6 个 Java 文件。' },
+    { role: 'user', content: '请审查并重构订单结算核心逻辑，涉及 6 个 Java 文件。' },
     { role: 'assistant', content: '已完成全部改动与 36/36 用例验证。'.repeat(1200) },
     { role: 'user', content: '继续处理下一步' },
   ];

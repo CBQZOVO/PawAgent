@@ -9,6 +9,249 @@ import { resolveToolPath } from '../workspace.js';
 import { normalizeCell, type PawTablePayload, type TableCell } from './render-table.js';
 import type { PythonRunner } from './python.js';
 
+export const DB_SCHEMA_SCHEMA: ToolSchema = {
+  name: 'db_schema',
+  description: 'Read-only database schema inspector for PostgreSQL, MySQL, and SQLite (reuses sql_query credentials/docker_container). ALWAYS call this before writing SQL queries against unfamiliar tables to avoid "column does not exist" errors. Supports list_databases, list_tables (with pattern filter), and describe_table (columns, types, nullability, defaults, primary keys, and comments for one or multiple tables).',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['list_databases', 'list_tables', 'describe_table'],
+        description: 'Inspection action (defaults to "describe_table" if tables/table is provided, otherwise "list_tables")',
+      },
+      tables: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'For describe_table: one or more table names (supports "schema.table" or bare table name, max 20)',
+      },
+      table: {
+        type: 'string',
+        description: 'For describe_table: convenience single table name (alias of tables=[table])',
+      },
+      pattern: {
+        type: 'string',
+        description: 'For list_tables: optional case-insensitive substring filter on table name',
+      },
+      schema: {
+        type: 'string',
+        description: 'Optional schema name filter (Postgres/MySQL, e.g. "public")',
+      },
+      credential: { type: 'string', description: 'Optional database credential code from list_credentials' },
+      engine: { type: 'string', enum: ['postgres', 'mysql', 'sqlite'], description: 'Database engine (default: postgres, or from credential)' },
+      database: { type: 'string', description: 'Database name (or file path for sqlite)' },
+      docker_container: { type: 'string', description: 'Optional Docker container name/ID to run via docker exec' },
+      host: { type: 'string', description: 'Database host (optional)' },
+      port: { type: 'number', description: 'Database port (optional)' },
+      user: { type: 'string', description: 'Database user (optional)' },
+      password: { type: 'string', description: 'Optional password' },
+      limit: { type: 'number', description: 'Max rows to return (default 200, max 500)' },
+      timeout_ms: { type: 'number', description: 'Timeout in ms (default 30000, max 120000)' },
+      summary: { type: 'string', description: '用简体中文简述查看什么表结构，25字以内' },
+    },
+  },
+};
+
+function sqlQuoteLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function sqlQuoteLikeContains(value: string): string {
+  const escaped = value.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+  return sqlQuoteLiteral(`%${escaped}%`);
+}
+
+function normalizeTableList(args: Record<string, unknown>): string[] {
+  const raw: string[] = [];
+  if (typeof args.table === 'string' && args.table.trim()) raw.push(args.table.trim());
+  if (Array.isArray(args.tables)) {
+    for (const item of args.tables) {
+      if (typeof item === 'string' && item.trim()) raw.push(item.trim());
+    }
+  } else if (typeof args.tables === 'string' && args.tables.trim()) {
+    for (const part of args.tables.split(',')) {
+      if (part.trim()) raw.push(part.trim());
+    }
+  }
+  return [...new Set(raw)].slice(0, 20);
+}
+
+/** 根据引擎和动作生成安全的只读元数据查询 SQL（供 db_schema 执行和单测直接验证） */
+export function buildDbSchemaSql(
+  engine: 'postgres' | 'mysql' | 'sqlite',
+  opts: { action: 'list_databases' | 'list_tables' | 'describe_table'; tables: string[]; pattern?: string; schema?: string; database?: string },
+): { sql: string; title: string } {
+  const { action, tables, pattern, schema, database } = opts;
+
+  if (action === 'list_databases') {
+    if (engine === 'postgres') {
+      return {
+        title: '数据库列表 (PostgreSQL)',
+        sql: "SELECT datname AS database_name, pg_size_pretty(pg_database_size(datname)) AS size FROM pg_database WHERE datistemplate = false ORDER BY datname",
+      };
+    }
+    if (engine === 'mysql') {
+      return {
+        title: '数据库列表 (MySQL)',
+        sql: 'SELECT schema_name AS database_name, default_character_set_name AS charset FROM information_schema.schemata ORDER BY schema_name',
+      };
+    }
+    return {
+      title: '数据库列表 (SQLite)',
+      sql: 'PRAGMA database_list',
+    };
+  }
+
+  if (action === 'list_tables') {
+    if (engine === 'postgres') {
+      const conds = ["n.nspname NOT IN ('pg_catalog', 'information_schema') AND c.relkind IN ('r', 'p', 'v', 'm')"];
+      if (schema) conds.push(`n.nspname = ${sqlQuoteLiteral(schema)}`);
+      if (pattern) conds.push(`c.relname ILIKE ${sqlQuoteLikeContains(pattern)} ESCAPE '\\'`);
+      return {
+        title: pattern ? `表清单（筛选：${pattern}）` : '数据库表清单',
+        sql: [
+          'SELECT n.nspname AS schema_name, c.relname AS table_name,',
+          "  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned' WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview' END AS kind,",
+          '  GREATEST(c.reltuples::bigint, 0) AS est_rows,',
+          "  COALESCE(obj_description(c.oid, 'pg_class'), '') AS comment",
+          'FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace',
+          `WHERE ${conds.join(' AND ')}`,
+          'ORDER BY n.nspname, c.relname',
+        ].join('\n'),
+      };
+    }
+    if (engine === 'mysql') {
+      const targetSchema = schema || database;
+      const conds = [targetSchema ? `table_schema = ${sqlQuoteLiteral(targetSchema)}` : "table_schema NOT IN ('information_schema','mysql','performance_schema','sys')"];
+      if (pattern) conds.push(`LOWER(table_name) LIKE LOWER(${sqlQuoteLikeContains(pattern)}) ESCAPE '\\\\'`);
+      return {
+        title: pattern ? `表清单（筛选：${pattern}）` : '数据库表清单',
+        sql: [
+          'SELECT table_schema AS schema_name, table_name, table_type AS kind, table_rows AS est_rows, table_comment AS comment',
+          'FROM information_schema.tables',
+          `WHERE ${conds.join(' AND ')}`,
+          'ORDER BY table_schema, table_name',
+        ].join('\n'),
+      };
+    }
+    const conds = ["type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'"];
+    if (pattern) conds.push(`LOWER(name) LIKE LOWER(${sqlQuoteLikeContains(pattern)}) ESCAPE '\\'`);
+    return {
+      title: pattern ? `表清单（筛选：${pattern}）` : 'SQLite 表清单',
+      sql: `SELECT type AS kind, name AS table_name FROM sqlite_master WHERE ${conds.join(' AND ')} ORDER BY name`,
+    };
+  }
+
+  // describe_table
+  if (!tables.length) {
+    throw new Error('describe_table 必须提供 table 或 tables 参数（如 tables: ["users"]）');
+  }
+
+  if (engine === 'postgres') {
+    const matchConds = tables.map((t) => {
+      const dot = t.indexOf('.');
+      if (dot > 0) {
+        const sc = t.slice(0, dot).trim().toLowerCase();
+        const tb = t.slice(dot + 1).trim().toLowerCase();
+        return `(LOWER(n.nspname) = ${sqlQuoteLiteral(sc)} AND LOWER(c.relname) = ${sqlQuoteLiteral(tb)})`;
+      }
+      const tb = t.toLowerCase();
+      return schema
+        ? `(LOWER(n.nspname) = ${sqlQuoteLiteral(schema.toLowerCase())} AND LOWER(c.relname) = ${sqlQuoteLiteral(tb)})`
+        : `(n.nspname NOT IN ('pg_catalog', 'information_schema') AND LOWER(c.relname) = ${sqlQuoteLiteral(tb)})`;
+    });
+    return {
+      title: `表结构：${tables.join(', ')}`,
+      sql: [
+        'SELECT n.nspname AS schema_name, c.relname AS table_name, a.attnum AS pos, a.attname AS column_name,',
+        '  pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,',
+        "  CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS nullable,",
+        "  CASE WHEN pk.attnum IS NOT NULL THEN 'YES' ELSE '' END AS pk,",
+        "  COALESCE(pg_get_expr(ad.adbin, ad.adrelid), '') AS default_value,",
+        "  COALESCE(col_description(c.oid, a.attnum), '') AS comment",
+        'FROM pg_attribute a',
+        'JOIN pg_class c ON c.oid = a.attrelid',
+        'JOIN pg_namespace n ON n.oid = c.relnamespace',
+        'LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum',
+        "LEFT JOIN (SELECT conrelid, UNNEST(conkey) AS attnum FROM pg_constraint WHERE contype = 'p') pk ON pk.conrelid = a.attrelid AND pk.attnum = a.attnum",
+        `WHERE a.attnum > 0 AND NOT a.attisdropped AND (${matchConds.join(' OR ')})`,
+        'ORDER BY n.nspname, c.relname, a.attnum',
+      ].join('\n'),
+    };
+  }
+
+  if (engine === 'mysql') {
+    const targetSchema = schema || database;
+    const matchConds = tables.map((t) => {
+      const dot = t.indexOf('.');
+      if (dot > 0) {
+        return `(LOWER(table_schema) = ${sqlQuoteLiteral(t.slice(0, dot).trim().toLowerCase())} AND LOWER(table_name) = ${sqlQuoteLiteral(t.slice(dot + 1).trim().toLowerCase())})`;
+      }
+      const tb = sqlQuoteLiteral(t.toLowerCase());
+      return targetSchema
+        ? `(LOWER(table_schema) = ${sqlQuoteLiteral(targetSchema.toLowerCase())} AND LOWER(table_name) = ${tb})`
+        : `(table_schema NOT IN ('information_schema','mysql','performance_schema','sys') AND LOWER(table_name) = ${tb})`;
+    });
+    return {
+      title: `表结构：${tables.join(', ')}`,
+      sql: [
+        'SELECT table_schema AS schema_name, table_name, ordinal_position AS pos, column_name, column_type AS data_type,',
+        '  is_nullable AS nullable, column_key AS pk, COALESCE(column_default, \'\') AS default_value, column_comment AS comment',
+        'FROM information_schema.columns',
+        `WHERE ${matchConds.join(' OR ')}`,
+        'ORDER BY table_schema, table_name, ordinal_position',
+      ].join('\n'),
+    };
+  }
+
+  // SQLite: pragma_table_info 支持多表 UNION ALL（SQLite 3.16+，macOS/Linux 标配）
+  const selects = tables.map((t) => {
+    const clean = t.replace(/[^A-Za-z0-9_$.-]/g, '');
+    if (!clean) throw new Error(`SQLite 表名非法：${t}`);
+    return `SELECT ${sqlQuoteLiteral(clean)} AS table_name, cid + 1 AS pos, name AS column_name, type AS data_type, CASE WHEN "notnull" = 1 THEN 'NO' ELSE 'YES' END AS nullable, CASE WHEN pk > 0 THEN 'YES' ELSE '' END AS pk, COALESCE(dflt_value, '') AS default_value FROM pragma_table_info(${sqlQuoteLiteral(clean)})`;
+  });
+  return {
+    title: `表结构：${tables.join(', ')}`,
+    sql: selects.join('\nUNION ALL\n'),
+  };
+}
+
+export async function executeDbSchema(
+  args: Record<string, unknown>,
+  opts: {
+    cwd: string;
+    signal?: AbortSignal;
+    onProgress?: (progress: ToolProgress) => void;
+    runCli: PythonRunner;
+  },
+): Promise<string> {
+  const credCode = typeof args.credential === 'string' && args.credential.trim() ? args.credential.trim() : '';
+  const cred = credCode ? resolveDatabaseCredential(credCode) : null;
+  const explicitEngine = args.engine === 'mysql' || args.engine === 'sqlite' || args.engine === 'postgres' ? args.engine : undefined;
+  const engine = (explicitEngine ?? cred?.engine ?? 'postgres') as 'postgres' | 'mysql' | 'sqlite';
+  const database = (typeof args.database === 'string' && args.database.trim() ? args.database.trim() : '') || cred?.database || '';
+  const tables = normalizeTableList(args);
+  const rawAction = typeof args.action === 'string' ? args.action.trim() : '';
+  const action = (rawAction === 'list_databases' || rawAction === 'list_tables' || rawAction === 'describe_table')
+    ? rawAction
+    : (tables.length > 0 ? 'describe_table' : 'list_tables');
+  const pattern = typeof args.pattern === 'string' && args.pattern.trim() ? args.pattern.trim() : undefined;
+  const schema = typeof args.schema === 'string' && args.schema.trim() ? args.schema.trim() : undefined;
+
+  const { sql, title } = buildDbSchemaSql(engine, { action, tables, pattern, schema, database });
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(args.limit) || 200)));
+  return executeSqlQuery(
+    {
+      ...args,
+      sql,
+      sql_file: undefined,
+      limit,
+      title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : title,
+    },
+    opts,
+  );
+}
+
 export const SQL_QUERY_SCHEMA: ToolSchema = {
   name: 'sql_query',
   description: 'Execute a SQL query or script against PostgreSQL, MySQL, or SQLite (local CLI or inside a Docker container) and return a structured interactive table result. Prefer this over run_command("psql ...") or run_python(subprocess psql) for database queries and updates. Provide either inline `sql` or `sql_file` (recommended for large CLOB/multi-line `||` updates or multi-statement scripts; streamed via stdin with no command-line length limit). Automatically appends LIMIT (default 100, max 500) to unbounded SELECT queries to protect context size.',

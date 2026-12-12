@@ -21,12 +21,12 @@ test('标准 frontmatter 被剥离，正文保留', () => {
 
 test('metadata 子键标记层级，值里的冒号保留', () => {
   const r = parseFrontmatter(
-    '---\nname: idp-dev-kit\ndescription: 场景：①界面原型（Farris 风格单文件 HTML）\n'
-    + 'metadata:\n  group: com.inspures.gsc\n  version: 2.3.0\n---\n正文',
+    '---\nname: ui-dev-kit\ndescription: 场景：①界面原型（简洁风格单文件 HTML）\n'
+    + 'metadata:\n  group: com.example.kit\n  version: 2.3.0\n---\n正文',
   );
   assert.ok(r);
   assert.equal(r.fields.length, 5);
-  assert.equal(r.fields[1].value, '场景：①界面原型（Farris 风格单文件 HTML）');
+  assert.equal(r.fields[1].value, '场景：①界面原型（简洁风格单文件 HTML）');
   assert.equal(r.fields[2].value, '');
   assert.equal(r.fields[3].depth, 1);
   assert.equal(r.fields[3].key, 'group');

@@ -4,21 +4,28 @@ import { computeLineDiff, computeWriteDiff } from '../../lib/diff';
 import type { CardProps, ToolCardMeta } from './types';
 import { showDiffLines, ToolStatusDot } from './shared';
 
-export const cardMeta: ToolCardMeta = { name: 'file-change', order: 90, toolNames: ['edit_file', 'write_file'] };
+export const cardMeta: ToolCardMeta = { name: 'file-change', order: 90, toolNames: ['edit_file', 'multi_edit', 'write_file'] };
 
-/** edit_file / write_file：文件名可点 + 红绿 diff + +N −N；members 为连续改同一文件的合并组 */
+/** edit_file / multi_edit / write_file：文件名可点 + 红绿 diff + +N −N；members 为连续改同一文件的合并组 */
 export default function FileChangeCard({ tool, members, busy, stopped, onPreviewFile }: CardProps) {
   const [open, setOpen] = useState(false);
-  const parts = (members?.length ? members : [tool]).map((t) => {
-    const isEdit = t.name === 'edit_file';
+  const parts = (members?.length ? members : [tool]).flatMap((t) => {
+    if (t.name === 'multi_edit' && Array.isArray(t.args?.edits) && t.args.edits.length > 0) {
+      return (t.args.edits as Array<{ old_string?: unknown; new_string?: unknown }>).map((e, i) => ({
+        key: `${t.id}-${i}`,
+        isEdit: true,
+        diff: computeLineDiff(String(e?.old_string ?? ''), String(e?.new_string ?? '')),
+      }));
+    }
+    const isEdit = t.name === 'edit_file' || t.name === 'multi_edit';
     const oldStr = isEdit ? String(t.args?.old_string ?? '') : '';
     const newStr = isEdit ? String(t.args?.new_string ?? '') : String(t.args?.content ?? '');
-    return { tool: t, isEdit, diff: isEdit ? computeLineDiff(oldStr, newStr) : computeWriteDiff(newStr) };
+    return [{ key: t.id, isEdit, diff: isEdit ? computeLineDiff(oldStr, newStr) : computeWriteDiff(newStr) }];
   });
   const isGroup = parts.length > 1;
   const rawPath = String(tool.args?.path ?? '');
   const name = rawPath.split(/[\\/]/).pop() || rawPath || '文件';
-  const isEdit = tool.name === 'edit_file';
+  const isEdit = tool.name === 'edit_file' || tool.name === 'multi_edit';
   const added = parts.reduce((n, p) => n + p.diff.added, 0);
   const removed = parts.reduce((n, p) => n + p.diff.removed, 0);
   const hasChange = added > 0 || removed > 0;
@@ -56,7 +63,7 @@ export default function FileChangeCard({ tool, members, busy, stopped, onPreview
       {open && (
         <div className="file-change-diff">
           {parts.map((p, idx) => (
-            <div className="diff-part" key={p.tool.id}>
+            <div className="diff-part" key={p.key}>
               {isGroup && (
                 <div className="diff-part-head">
                   <span>第 {idx + 1} 次{p.isEdit ? '编辑' : '写入'}</span>

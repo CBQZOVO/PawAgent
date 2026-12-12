@@ -125,7 +125,8 @@ export async function executeCallApi(args: Record<string, unknown>, ctx: ToolCon
   }
 
   const r = await callConnection(code, { method, path: p, query, headers, body }, ctx.signal);
-  const head = `${method} ${code}${p} → ${r.status} · ${r.ms}ms`;
+  const displayPath = p.startsWith('/') ? p : `/${p}`;
+  const head = `${method} ${code}${displayPath} → ${r.status} · ${r.ms}ms`;
   const respBody = r.text || '（空响应体）';
   if (!r.ok) throw new Error(`${head}\n\n${respBody}`);
   return `${head}\n\n${respBody}`;

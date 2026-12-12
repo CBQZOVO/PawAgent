@@ -22,11 +22,11 @@ const test = (label: string, fn: () => void) => {
 
 test('list_dir 按目录优先排序、去掉重复路径前缀并格式化体积', () => {
   const raw = [
-    '/Users/bollo/proj/README.md (2048B)',
-    '/Users/bollo/proj/src/',
-    '/Users/bollo/proj/package.json (512B)',
+    '/Users/dev/proj/README.md (2048B)',
+    '/Users/dev/proj/src/',
+    '/Users/dev/proj/package.json (512B)',
   ].join('\n');
-  const res = parseFileListOutput('list_dir', raw, '/Users/bollo/proj');
+  const res = parseFileListOutput('list_dir', raw, '/Users/dev/proj');
   assert.ok(res);
   assert.equal(res.dirCount, 1);
   assert.equal(res.fileCount, 2);
@@ -41,11 +41,11 @@ test('list_dir 按目录优先排序、去掉重复路径前缀并格式化体�
 
 test('search_file 提取相对目录并保留截断提示', () => {
   const raw = [
-    '/Users/bollo/proj/web/src/a.tsx',
-    '/Users/bollo/proj/web/src/sub/b.tsx',
+    '/Users/dev/proj/web/src/a.tsx',
+    '/Users/dev/proj/web/src/sub/b.tsx',
     '… 命中超过 200 条，已截断',
   ].join('\n');
-  const res = parseFileListOutput('search_file', raw, '/Users/bollo/proj/web');
+  const res = parseFileListOutput('search_file', raw, '/Users/dev/proj/web');
   assert.ok(res);
   assert.equal(res.entries.length, 2);
   assert.equal(res.entries[0].name, 'a.tsx');
@@ -85,14 +85,14 @@ test('JSON 识别美化与词法切分，以及富 Markdown 判定', () => {
 });
 
 test('回归：memory_search / archive_list / archive_read / user_steer / docker ps 固定列表解析', () => {
-  const mem = parseMemorySearchOutput('[mem-123] 皮肤路线 (IDP,leeui,farris)\n正文第一行\n正文第二行');
+  const mem = parseMemorySearchOutput('[mem-123] 皮肤路线 (UI,theme,layout)\n正文第一行\n正文第二行');
   assert.ok(mem);
   assert.equal(mem.length, 1);
   assert.equal(mem[0].id, 'mem-123');
-  assert.deepEqual(mem[0].tags, ['IDP', 'leeui', 'farris']);
+  assert.deepEqual(mem[0].tags, ['UI', 'theme', 'layout']);
   assert.equal(mem[0].body, '正文第一行\n正文第二行');
 
-  const arcList = parseArchiveListOutput('归档: /tmp/demo.zip\n条目 2 (文件 1, 目录 1)\n-   112B  config/env.json\nd      -  igix/');
+  const arcList = parseArchiveListOutput('归档: /tmp/demo.zip\n条目 2 (文件 1, 目录 1)\n-   112B  config/env.json\nd      -  assets/');
   assert.ok(arcList);
   assert.equal(arcList.archiveName, 'demo.zip');
   assert.equal(arcList.entries.length, 2);
@@ -107,7 +107,7 @@ test('回归：memory_search / archive_list / archive_read / user_steer / docker
   assert.equal(arcRead.sizeLabel, '184 字节');
   assert.equal(arcRead.body, '{"ok":true}');
 
-  const steer = parseUserSteer('@"image.png"好了好了\n\n[附带图片: image.png (/Users/bollo/.paw/attachments/1.png, 需要查看画面)]');
+  const steer = parseUserSteer('@"image.png"好了好了\n\n[附带图片: image.png (/Users/dev/.paw/attachments/1.png, 需要查看画面)]');
   assert.equal(steer.text, '好了好了');
   assert.deepEqual(steer.attachments, ['image.png']);
 
@@ -126,15 +126,15 @@ test('回归：read_image 解析器剥离内部回执文案与 12 位哈希前�
   assert.equal(stripAttachmentHash('5901c2eb7218-image.png'), 'image.png');
   assert.equal(stripAttachmentHash('normal.png'), 'normal.png');
 
-  const url = buildLocalImageUrl('/Users/bollo/.paw/attachments/sess1/5901c2eb7218-image.png');
+  const url = buildLocalImageUrl('/Users/dev/.paw/attachments/sess1/5901c2eb7218-image.png');
   assert.equal(
     url,
-    '/api/fs/raw?root=%2FUsers%2Fbollo%2F.paw%2Fattachments%2Fsess1&path=5901c2eb7218-image.png',
+    '/api/fs/raw?root=%2FUsers%2Fdev%2F.paw%2Fattachments%2Fsess1&path=5901c2eb7218-image.png',
   );
 
   const direct = parseReadImageResult(
     {
-      path: '/Users/bollo/.paw/attachments/sess1/5901c2eb7218-image.png',
+      path: '/Users/dev/.paw/attachments/sess1/5901c2eb7218-image.png',
       question: '看表格列结构',
     },
     '已读取图片 5901c2eb7218-image.png（1920×1080 · PNG · 248KB），画面紧随本条工具结果之后以 [read_image: 5901c2eb7218-image.png] 呈现，请直接查看画面并继续，无需重复调用 read_image。\n\n用户特别关注：看表格列结构',
@@ -160,13 +160,13 @@ test('主路径：parseBrowserVisualResult 解析 browser_screenshot 与 browser
   const shot = parseBrowserVisualResult(JSON.stringify({
     tabId: 2,
     url: 'http://localhost:5200/#/main',
-    title: '企业数字化云平台',
+    title: '示例管理后台',
     screenshotPath: '/tmp/paw-browser-shots/shot-1700.png',
     width: 1280,
     height: 800,
     sizeBytes: 153600,
   }));
-  assert.equal(shot.title, '企业数字化云平台');
+  assert.equal(shot.title, '示例管理后台');
   assert.equal(shot.url, 'http://localhost:5200/#/main');
   assert.equal(shot.dimensions, '1280×800');
   assert.equal(shot.sizeText, '150.0 KB');
@@ -178,7 +178,7 @@ test('主路径：parseBrowserVisualResult 解析 browser_screenshot 与 browser
   const snap = parseBrowserVisualResult(JSON.stringify({
     tabId: 2,
     url: 'http://localhost:5200/#/main',
-    title: '企业数字化云平台',
+    title: '示例管理后台',
     totalElements: 120,
     elements: [{ ref: 1, tag: 'input' }, { ref: 2, tag: 'a' }],
   }));

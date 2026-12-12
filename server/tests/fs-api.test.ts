@@ -18,7 +18,7 @@ const test = async (label: string, fn: () => Promise<void> | void) => {
 
 const root = await mkdtemp(path.join(tmpdir(), 'paw-fs-test-'));
 try {
-  // 造一个 900 项的扁平目录（模拟 CRM/igix 的 6300 子目录）
+  // 造一个 900 项的扁平目录（模拟超大型单体仓库的数千子目录）
   const big = path.join(root, 'modules');
   await mkdir(big);
   for (let i = 0; i < 900; i++) {
@@ -231,14 +231,14 @@ try {
   });
 
   await test('Java 包连续单子目录折叠为 com.xxx.xxx', async () => {
-    const base = path.join(root, 'src/main/java/com/inspures/demo');
+    const base = path.join(root, 'src/main/java/com/example/demo');
     await mkdir(path.join(base, 'api'), { recursive: true });
     await mkdir(path.join(base, 'core'), { recursive: true });
     await writeFile(path.join(base, 'api', 'Api.java'), 'class Api {}\n');
     const r = await listTree(root, 'src/main/java/com');
     assert.ok(!('error' in r), JSON.stringify(r));
     if ('error' in r) return;
-    assert.equal(r.prefix, 'com.inspures.demo');
+    assert.equal(r.prefix, 'com.example.demo');
     assert.deepEqual(r.entries.map((e) => e.name).sort(), ['api', 'core']);
     assert.equal(r.listedRoot, base);
   });

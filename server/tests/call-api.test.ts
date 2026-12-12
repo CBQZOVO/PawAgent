@@ -10,7 +10,7 @@ const dataDir = mkdtempSync(path.join(tmpdir(), 'paw-call-api-data-'));
 const workDir = mkdtempSync(path.join(tmpdir(), 'paw-call-api-work-'));
 process.env.PAW_DATA_DIR = dataDir;
 
-const { saveConnections, setSecret } = await import('../src/connections.js');
+const { buildUrl, saveConnections, setSecret } = await import('../src/connections.js');
 const { callApiSchema, executeCallApi } = await import('../src/tools/connections.js');
 
 let pass = 0;
@@ -66,6 +66,18 @@ const server = createServer((req, res) => {
       return;
     }
 
+    if (req.url === '/api/ping') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hit: '/api/ping' }));
+      return;
+    }
+
+    if (req.url === '/platform/runtime/sys/web/sub/ping') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hit: 'relative' }));
+      return;
+    }
+
     res.writeHead(404);
     res.end('not found');
   });
@@ -82,6 +94,12 @@ saveConnections([
     name: 'Mock System',
     baseUrl,
     auth: { type: 'bearer' },
+  },
+  {
+    code: 'portal_sys',
+    name: 'Portal System',
+    baseUrl: `${baseUrl}/platform/runtime/sys/web/index.html#/main`,
+    auth: { type: 'none' },
   },
 ]);
 await setSecret('mock_sys', 'real-secret-token');
@@ -156,6 +174,40 @@ try {
       () => executeCallApi({ connection: 'mock_sys', method: 'POST', path: '/dfs/doc', body_file: path.join(dataDir, 'secrets.json') }),
       /凭据文件/,
     );
+  });
+
+  await atest('回归：baseUrl 指向门户 HTML 页面（.../web/index.html#/main）时，call_api 传 /api/... 应解析到同源根路径而非拼接在 index.html 后面', async () => {
+    const portalConn = {
+      code: 'portal_sys',
+      name: 'Portal System',
+      baseUrl: `${baseUrl}/platform/runtime/sys/web/index.html#/main`,
+      auth: { type: 'none' as const },
+    };
+    assert.equal(buildUrl(portalConn, '/api/ping').pathname, '/api/ping');
+    assert.equal(
+      buildUrl(portalConn, '/').pathname,
+      '/platform/runtime/sys/web/index.html',
+      '传 / 时保留门户入口页供 SSO/open_browser 使用',
+    );
+    assert.equal(
+      buildUrl(portalConn, '/platform/runtime/sys/web/index.html#/main').href,
+      `${baseUrl}/platform/runtime/sys/web/index.html#/main`,
+    );
+    assert.equal(
+      buildUrl(portalConn, 'sub/ping').pathname,
+      '/platform/runtime/sys/web/sub/ping',
+      '相对路径应相对 index.html 所在目录解析',
+    );
+
+    const apiOut = await executeCallApi({ connection: 'portal_sys', method: 'GET', path: '/api/ping' });
+    assert.match(apiOut, /200/);
+    assert.match(apiOut, /"hit":"\/api\/ping"/);
+    assert.equal(lastReq?.url, '/api/ping');
+
+    const relOut = await executeCallApi({ connection: 'portal_sys', method: 'GET', path: 'sub/ping' });
+    assert.match(relOut, /200/);
+    assert.match(relOut, /GET portal_sys\/sub\/ping/);
+    assert.equal(lastReq?.url, '/platform/runtime/sys/web/sub/ping');
   });
 } finally {
   server.close();

@@ -83,11 +83,11 @@ test('extractMessageDeliverables 提取工具写入与正文绝对路径产物�
     ts: 1,
     content: [
       { type: 'tool-call', id: 't1', name: 'write_file', args: { path: '/tmp/patch.py' }, ok: true },
-      { type: 'tool-call', id: 't2', name: 'write_file', args: { path: '/Users/bollo/work/导出说明.txt' }, ok: true },
-      { type: 'text', text: '改完了，新文件在这：\n`/Users/bollo/.paw/attachments/04ejd59h/计科2314-徐子瑞-修改稿3.docx` (2.9MB)' },
+      { type: 'tool-call', id: 't2', name: 'write_file', args: { path: '/Users/dev/work/导出说明.txt' }, ok: true },
+      { type: 'text', text: '改完了，新文件在这：\n`/Users/dev/.paw/attachments/sess01/项目方案-修改稿3.docx` (2.9MB)' },
     ],
   });
-  assert.deepEqual(list.map((x) => x.name), ['计科2314-徐子瑞-修改稿3.docx', '导出说明.txt']);
+  assert.deepEqual(list.map((x) => x.name), ['项目方案-修改稿3.docx', '导出说明.txt']);
   assert.equal(list[0].source, 'text');
   assert.equal(list[1].source, 'tool');
   assert.equal(formatFileSize(3072), '3 KB');

@@ -273,8 +273,23 @@ export async function executeGitTool(name: string, args: Record<string, unknown>
     const branch = typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : '';
     if (!isSafeGitRef(remote)) throw new Error('remote 名称非法（只接受普通远端名，不接受 URL 或特殊字符）');
     if (branch && !isSafeGitRef(branch)) throw new Error('branch 名称非法');
-    const upstream = args.set_upstream === true ? ' -u' : '';
-    return runGit(`git push${upstream} ${shellQuote(remote)}${branch ? ` ${shellQuote(branch)}` : ''}`, cwd, signal, 60000);
+    // 新分支首次推送若未设 upstream，默认自动补 -u（避免每次都先失败一次再重试）；显式 set_upstream=false 时不加
+    let pushBranch = branch;
+    let needUpstream = args.set_upstream === true;
+    if (!needUpstream && args.set_upstream !== false) {
+      const hasUpstream = await runGit('git rev-parse --abbrev-ref --symbolic-full-name @{u}', cwd, signal)
+        .then(() => true)
+        .catch(() => false);
+      if (!hasUpstream) needUpstream = true;
+    }
+    // 未显式传 branch 但需要建 upstream 时，显式带上当前分支名（或 HEAD），避免旧版 git 报 "has no upstream branch"
+    if (needUpstream && !pushBranch) {
+      const cur = await runGit('git rev-parse --abbrev-ref HEAD', cwd, signal).catch(() => '');
+      if (cur && cur !== 'HEAD' && isSafeGitRef(cur)) pushBranch = cur;
+      else pushBranch = 'HEAD';
+    }
+    const upstream = needUpstream ? ' -u' : '';
+    return runGit(`git push${upstream} ${shellQuote(remote)}${pushBranch ? ` ${shellQuote(pushBranch)}` : ''}`, cwd, signal, 60000);
   }
   if (name === 'git_revert') {
     const target = typeof args.commit === 'string' && args.commit.trim() ? args.commit.trim() : 'HEAD';

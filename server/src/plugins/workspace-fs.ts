@@ -7,6 +7,7 @@ import { ANALYZE_CODE_IMPACT_SCHEMA, executeAnalyzeCodeImpact } from '../tools/d
 import { JAVA_DECOMPILE_SCHEMA, executeJavaDecompile } from '../tools/java-decompile.js';
 import { READ_LOG_SCHEMA, executeReadLog } from '../tools/log.js';
 import { ARCHIVE_TOOL_SCHEMAS, executeArchiveTool } from '../tools/archive.js';
+import { spillLargeOutput } from '../tools/output-guard.js';
 import { resolveToolPath } from '../workspace.js';
 import { recordFileChange } from '../snapshots.js';
 import { getStaticHtmlServer } from '../static-html-server.js';
@@ -61,9 +62,17 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
         const offset = Math.max(1, Number(args.offset) || 1);
         const limit = Math.min(5000, Math.max(1, Number(args.limit) || 2000));
         const slice = lines.slice(offset - 1, offset - 1 + limit);
-        const numbered = slice.map((l, i) => `${offset + i}\t${l}`).join('\n');
+        // 单行超长截断防爆（2026-12-06 实锤：压缩 JSON 单行 970KB 导致 read_file(limit=80) 吐出近 1MB）
+        const MAX_LINE_CHARS = 4000;
+        const numbered = slice.map((l, i) => {
+          const text = l.length > MAX_LINE_CHARS
+            ? `${l.slice(0, MAX_LINE_CHARS)}…[该行共 ${l.length} 字符已截断，结构化大文件建议用 json_query / search_content]`
+            : l;
+          return `${offset + i}\t${text}`;
+        }).join('\n');
         const end = offset - 1 + slice.length;
-        return numbered + (end < lines.length ? `\n…[共 ${lines.length} 行，已显示 ${offset}-${end}，用 offset=${end + 1} 继续读]` : '');
+        const rawOut = numbered + (end < lines.length ? `\n…[共 ${lines.length} 行，已显示 ${offset}-${end}，用 offset=${end + 1} 继续读]` : '');
+        return spillLargeOutput(rawOut, { toolName: 'read_file', maxChars: 64_000 });
       },
     },
     ...FS_TOOL_SCHEMAS.map((schema) => ({
@@ -109,7 +118,7 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
           const after = await readFile(abs, 'utf-8').catch(() => null);
           await recordFileChange(ctx.sessionId, abs, before, after);
         }
-        if (schema.name === 'write_file' || schema.name === 'edit_file') emitHtmlPreview(abs, ctx);
+        if (schema.name === 'write_file' || schema.name === 'edit_file' || schema.name === 'multi_edit') emitHtmlPreview(abs, ctx);
         return content;
       },
     })),

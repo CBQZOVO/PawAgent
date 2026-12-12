@@ -547,7 +547,7 @@ export default function BrowserInterceptDrawer({
                 </select>
                 <input className="bp-ic-url-input" value={editingRule.urlPattern}
                   onChange={(e) => setEditingRule({ ...editingRule, urlPattern: e.target.value })}
-                  placeholder="URL 包含（支持 * 通配符，例如 /api/tax/calc）" autoFocus />
+                  placeholder="URL 包含（支持 * 通配符，例如 /api/orders/list）" autoFocus />
                 <input className="bp-ic-name-input" value={editingRule.name}
                   onChange={(e) => setEditingRule({ ...editingRule, name: e.target.value })}
                   placeholder="规则备注（可选）" />

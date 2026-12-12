@@ -17,30 +17,30 @@ const test = async (label: string, fn: () => void | Promise<void>) => {
   catch (e) { console.error('✗', label, '\n  ', (e as Error).message); process.exitCode = 1; }
 };
 
-await test('回归：同名不同目录的 README.md 各自独立保留，点开根目录写入卡片不会串到子目录 patch-all/README.md', () => {
-  const root = '/repo/tax-otf-personalincometax';
+await test('回归：同名不同目录的 README.md 各自独立保留，点开根目录写入卡片不会串到子目录 packages/sub/README.md', () => {
+  const root = '/repo/demo-service';
   const messages: ViewMessage[] = [
     {
       id: 'a1',
       role: 'assistant',
       ts: 1,
       content: [
-        { type: 'tool-call', id: 't1', name: 'read_file', args: { path: `${root}/patch-all/README.md` } },
-        { type: 'tool-call', id: 't2', name: 'read_file', args: { path: `${root}/patch-comprehensive/README.md` } },
-        { type: 'tool-call', id: 't3', name: 'read_file', args: { path: 'patch-comprehensive/README.md' } },
+        { type: 'tool-call', id: 't1', name: 'read_file', args: { path: `${root}/packages/sub/README.md` } },
+        { type: 'tool-call', id: 't2', name: 'read_file', args: { path: `${root}/packages/core/README.md` } },
+        { type: 'tool-call', id: 't3', name: 'read_file', args: { path: 'packages/core/README.md' } },
         { type: 'tool-call', id: 't4', name: 'write_file', args: { path: 'README.md' } },
       ],
     },
   ];
   const files = collectPreviewFiles(messages, root);
-  // patch-comprehensive/README.md 的绝对路径与相对路径归一为同一项，共 3 个不同目录的 README.md
+  // packages/core/README.md 的绝对路径与相对路径归一为同一项，共 3 个不同目录的 README.md
   assert.equal(files.length, 3);
 
   const hitRoot = findExistingPreviewFile(files, 'README.md', root);
   assert.equal(hitRoot?.path, 'README.md');
 
-  const hitPatchAll = findExistingPreviewFile(files, 'patch-all/README.md', root);
-  assert.equal(hitPatchAll?.path, `${root}/patch-all/README.md`);
+  const hitSub = findExistingPreviewFile(files, 'packages/sub/README.md', root);
+  assert.equal(hitSub?.path, `${root}/packages/sub/README.md`);
 
   // 即使列表中仅有子目录 README.md，点击根目录 README.md 也绝不能错误回退到子目录文件
   const onlySub = files.filter((f) => f.key !== 'README.md');
@@ -112,7 +112,7 @@ await test('本次会话文件右键「添加到 Paw 对话」：覆盖跨工作
 });
 
 await test('回归：点击产物卡片预览相对路径 HTML（如 site/404.html）先按会话工作区拼绝对路径，不再把相对目录编成 root 导致路径越界', () => {
-  const ws = '/Users/bollo/Workspaces/inspurai.cc';
+  const ws = '/Users/dev/workspaces/demo-site';
   const t1 = resolveHtmlPreviewTarget('site/404.html', ws);
   assert.deepEqual(t1, { root: ws, file: `${ws}/site/404.html` });
   const url1 = buildHtmlPreviewUrl(t1!.root, t1!.file, 11);

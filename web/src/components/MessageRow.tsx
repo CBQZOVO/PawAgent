@@ -18,7 +18,15 @@ import { WidgetCard, type WidgetHostApi } from './WidgetFrame';
 import DeliverableCards from './DeliverableCards';
 
 /** 纯探查类工具：只读、无副作用，连续多个折成一行（见 items 构造处的说明） */
-const PROBE_TOOLS = new Set(['read_file', 'list_dir', 'search_file', 'search_content', 'git_status', 'git_diff', 'git_log', 'memory_search', 'search_parent_session']);
+const PROBE_TOOLS = new Set([
+  'read_file', 'list_dir', 'search_file', 'search_content',
+  'git_status', 'git_diff', 'git_log',
+  'memory_search', 'search_parent_session',
+  'archive_list', 'archive_read', 'archive_search',
+  'java_decompile', 'read_log', 'db_schema',
+  'json_query', 'diff_files', 'text_codec', 'timestamp_convert',
+  'browser_snapshot', 'browser_network', 'browser_console',
+]);
 /** 连续几个以上才折叠：两张卡片折起来反而多一次点击 */
 const FOLD_MIN = 3;
 
@@ -44,6 +52,11 @@ function foldLabel(group: ToolCallBlock[]): string {
     case 'search_content': return `搜索内容 ${group.length} 次`;
     case 'search_file': return `查找文件 ${group.length} 次`;
     case 'list_dir': return `列出 ${group.length} 个目录`;
+    case 'archive_read': return `读取归档 ${group.length} 次`;
+    case 'archive_search': return `搜索归档 ${group.length} 次`;
+    case 'java_decompile': return `反编译 ${group.length} 个类`;
+    case 'db_schema': return `查看表结构 ${group.length} 次`;
+    case 'json_query': return `查询 JSON ${group.length} 次`;
     default: return `执行 ${group.length} 步`;
   }
 }
@@ -292,7 +305,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   // 连续改同一个文件的调用合并成一组：同一个文件被改 4 次，不该堆 4 张一模一样的卡片。
   // 中间夹了正文/别的工具就断开（那说明不是同一段连续操作）。
   const isFileChange = (b: ContentBlock): b is ToolCallBlock =>
-    b.type === 'tool-call' && (b.name === 'edit_file' || b.name === 'write_file');
+    b.type === 'tool-call' && (b.name === 'edit_file' || b.name === 'multi_edit' || b.name === 'write_file');
   // 纯探查类工具：只读、无副作用，连续多个折成一行。
   // dsh 的 ChatGroupSeat、mano 的 ToolUseBatch 都是这么做的 —— 一个长任务里
   // read/search 能堆几十张卡片，折叠后 DOM 少一个数量级（长会话跑崩的主因之一）。

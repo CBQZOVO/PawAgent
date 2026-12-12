@@ -235,10 +235,8 @@ await atest('系统提示包含证据纪律：没证据不许说完成', async (
   assert.match(prompt, /list_dir、search_file/);
 });
 
-// 回归：模型在正文末尾征询「要我继续吗」后停手，用户被迫连回 4 次「继续」
-// （2026-12-07 会话 bpdp8t1r 实锤：minimax-m4 连续 6 轮以「要我现在查吗 / 要我继续吗 / 先做哪个」
-//   收尾；网关 debug.log 双向确认历史里 45 条 assistant 正文有 30 条结尾在征询。
-//   同一段历史换 glm-5.3-flash 就不问，说明是「保守提示词 + 高顺从度模型」的交互，
+// 回归：模型在正文末尾征询「要我继续吗」后停手，用户被迫连回多次「继续」
+// （历史教训：部分高顺从度模型在保守提示词下会连续多轮以「要我现在查吗 / 要我继续吗 / 先做哪个」收尾，
 //   所以修法是给征询划出明确边界，而不是只靠模型自觉。）
 await atest('回归：系统提示给征询划边界，禁止把下一步变成问句', async () => {
   const { loadPersonaPrompt } = await import('../src/persona.js');
@@ -575,25 +573,24 @@ test('assistantHistoryText：保留脚本路径、daemon job_id、中断与未�
 });
 
 // 回归：历史正文结尾的征询问句被逐轮喂回模型，模型照着模仿「要我继续吗」后停手
-// （2026-12-07 会话 bpdp8t1r 实锤：网关 debug.log 里 45 条 assistant 历史正文有 30 条以征询收尾；
-//   assistantFinalText 只留最后一个 tool-call 之后的结尾段，于是模型看到的「自己」就是爱抛问题的角色。
-//   实测该会话 49 轮正文里末尾问号句占 22%，剥离后降到 4%。）
+// （assistantFinalText 只留最后一个 tool-call 之后的结尾段，若不剥离末尾征询句，
+//   模型在上下文里看到的「自己」就是爱抛问题的角色。）
 test('回归：历史正文结尾的征询问句被剥离', () => {
   const ask = (text: string) => assistantFinalText({ content: [{ type: 'text' as const, text }] });
 
   // 1) 纯征询问句整句剥掉，不留半句
   assert.equal(ask('库里有 27 列。\n\n要我继续吗？'), '库里有 27 列。');
-  assert.equal(ask('补丁同步要动 zip 和 .data，然后重建补丁。要我继续吗？还是先重装验证筛选生效再说？'),
-    '补丁同步要动 zip 和 .data，然后重建补丁。');
+  assert.equal(ask('同步需要更新 zip 和配置文件，然后重新打包。要我继续吗？还是先本地验证筛选生效再说？'),
+    '同步需要更新 zip 和配置文件，然后重新打包。');
   assert.equal(ask('先做哪个？'), '先做哪个？', '剥空时必须退回原文，不能产出空历史');
 
   // 2) 陈述句预告不剥（"我先查这两项"是行动承诺，不是抛回问题）
-  assert.equal(ask('补丁是旧的。\n\n我先查这两项。'), '补丁是旧的。\n\n我先查这两项。');
+  assert.equal(ask('构建产物是旧的。\n\n我先查这两项。'), '构建产物是旧的。\n\n我先查这两项。');
 
   // 3) 含「用户专属操作」的问句保留：execution_playbook 第 14 条范围内真需要用户拍板
   assert.equal(
-    ask('补丁装完服务自动停了。\n\n要我现在重启服务验证吗？'),
-    '补丁装完服务自动停了。\n\n要我现在重启服务验证吗？',
+    ask('配置更新完服务自动停了。\n\n要我现在重启服务验证吗？'),
+    '配置更新完服务自动停了。\n\n要我现在重启服务验证吗？',
   );
   assert.match(ask('要覆盖你未备份的文件吗？'), /覆盖/);
 
@@ -610,13 +607,13 @@ test('回归：带工具调用的轮次也剥离结尾征询问句', () => {
   const msg = {
     content: [
       { type: 'tool-call' as const, id: 't1', name: 'sql_query', args: { sql: 'select 1' }, ok: true, output: '27' },
-      { type: 'text' as const, text: '主数据源 27 列，JSCXDM 没了。\n\n要我现在查吗？' },
+      { type: 'text' as const, text: '主数据源 27 列，STATUS_CODE 没了。\n\n要我现在查吗？' },
     ],
   };
-  assert.equal(assistantFinalText(msg), '主数据源 27 列，JSCXDM 没了。');
+  assert.equal(assistantFinalText(msg), '主数据源 27 列，STATUS_CODE 没了。');
   // 历史消息里同样不带这句
   const hist = assistantHistoryMessages(msg, { includeToolCalls: false, turnIndex: 2 });
-  assert.equal(hist[0].content, '主数据源 27 列，JSCXDM 没了。');
+  assert.equal(hist[0].content, '主数据源 27 列，STATUS_CODE 没了。');
 });
 
 test('assistantFinalText & assistantHistoryMessages：剥离中间过程与伪造记录，最近轮次保留真实 tool_calls 对', () => {
@@ -658,10 +655,10 @@ test('assistantFinalText & assistantHistoryMessages：剥离中间过程与伪�
 });
 
 // 回归：绝不在 assistant.tool_calls 中合成省略占位符，避免模型学会传 `<omitted N chars>` 偷懒调工具
-// （2026-12-07 会话 bpdp8t1r 实锤：240 字阈值把最近 4 轮几乎所有 run_python/run_command 都改成了
-//   `{"code":"<omitted 1781 chars>"}` 配对成功结果，模型直接学会了传 `{"code":"<omitted 1725 chars>"}`！）
+// （历史教训：240 字阈值把最近几轮长命令改写成 `{"code":"<omitted 1781 chars>"}` 配对成功结果后，
+//   模型会直接模仿传入 `{"code":"<omitted 1725 chars>"}`！）
 test('回归：常规长脚本完整保留真实参数，超大调用跳过回放，绝不向模型合成省略占位符', () => {
-  const longCmd = 'cd /Users/bollo/Workspaces/01-codespaces/spgit.inspures.com/gs-cloud/tax-management/cloud-tax/tax-project/tax-otf-personalincometax && ls -la patch-all/output && md5 patch-all/output/*.gs && echo "=== patchfiles ===" && ls -la /Users/bollo/Workspaces/02-midware/crmdev/tools/update/patchfiles/';
+  const longCmd = 'cd /Users/dev/workspaces/example-org/order-platform/services/order-billing-service && ls -la dist/output && md5 dist/output/*.tar.gz && echo "=== artifacts ===" && ls -la /Users/dev/runtime/staging/tools/deploy/artifacts/';
   const hugeContent = 'x'.repeat(4500);
   const msg = {
     content: [
@@ -725,8 +722,7 @@ await atest('memory：save → search → 更新 → delete 全链路', async ()
 });
 
 // 回归：memory_save 漏传必填参数时报错必须点名缺哪个字段
-// （2026-12-03 会话 vu8bovak 实锤：模型只带 content+id 调用，原报错「title 和 content 都不能为空」
-//   没说清缺哪个，模型不知道自己漏了 title，反复重试白烧一整轮）
+// （历史教训：模型只带 content+id 调用时，原报错「title 和 content 都不能为空」没说清缺哪个，导致反复重试）
 await atest('回归：memory_save 缺参数时点名具体缺失字段', async () => {
   const noTitle = await executeTool('memory_save', { content: '只有内容' }, 'mt1', {});
   assert.equal(noTitle.isError, true);
@@ -971,7 +967,7 @@ await atest('回归：docker/k8s 低风险动作被整类当成高风险', async
     assert.equal(evaluateToolPermissionVerdict('k8s_cp', { from: 'pod:/tmp/a', to: './a' }, permission).effect, 'allow', `pod→local cp in ${permission.mode}`);
     // 排障常用的只读 exec：目录查看与 psql SELECT（截图里的场景）
     assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'ls', args: ['-la', '/tmp'] }, permission).effect, 'allow', `docker exec ls in ${permission.mode}`);
-    assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'psql', args: ['-U', 'crmdev', '-d', 'crmdev', '-c', "select ordinal_position from information_schema.columns where table_name='t';"] }, permission).effect, 'allow', `docker exec psql SELECT in ${permission.mode}`);
+    assert.equal(evaluateToolPermissionVerdict('docker_container_manage', { action: 'exec', command: 'psql', args: ['-U', 'demo', '-d', 'demo_db', '-c', "select ordinal_position from information_schema.columns where table_name='t';"] }, permission).effect, 'allow', `docker exec psql SELECT in ${permission.mode}`);
     assert.equal(evaluateToolPermissionVerdict('k8s_exec', { command: 'psql', args: ['-c', 'show search_path;'] }, permission).effect, 'allow', `k8s exec psql SHOW in ${permission.mode}`);
   }
   // 真写操作仍要逐次授权，即使会话已经把工具名加进 allow
@@ -1411,7 +1407,7 @@ test('normalizeQuestions：兼容对象型 options（label/description/text/valu
       question: '选择方案',
       multiSelect: true,
       options: [
-        { label: '方案A', description: '走生产 ingpt' },
+        { label: '方案A', description: '走线上网关' },
         { text: '方案B' },
         { value: '方案C', desc: '仅本地' },
         '纯字符串选项',
@@ -1421,7 +1417,7 @@ test('normalizeQuestions：兼容对象型 options（label/description/text/valu
   ]);
   assert.equal(qs.length, 1);
   assert.equal(qs[0].multiple, true);
-  assert.deepEqual(qs[0].options, ['方案A — 走生产 ingpt', '方案B', '方案C — 仅本地', '纯字符串选项']);
+  assert.deepEqual(qs[0].options, ['方案A — 走线上网关', '方案B', '方案C — 仅本地', '纯字符串选项']);
 });
 
 await atest('循环流畅性回归：search_content 单大日志文件 + context_lines、read_file 目录降级、run_command 保留 stdout、open_browser、多子仓库 Git', async () => {
@@ -1548,10 +1544,10 @@ await atest('git_diff(staged=true) 在非 Git 目录返回带路径的友好提�
   }
 });
 
-await atest('apiBase & parseModelList：兼容标准 OpenAI / 带版本后缀网关 / 海岳嵌套结构与异常项过滤', async () => {
+await atest('apiBase & parseModelList：兼容标准 OpenAI / 带版本后缀网关 / 嵌套模型列表结构与异常项过滤', async () => {
   const { apiBase, parseModelList } = await import('../src/gateway/client.js');
   assert.equal(apiBase('https://api.openai.com'), 'https://api.openai.com/v1');
-  assert.equal(apiBase('https://ingpt.inspures.com/llm/'), 'https://ingpt.inspures.com/llm/v1');
+  assert.equal(apiBase('https://gateway.example.com/llm/'), 'https://gateway.example.com/llm/v1');
   assert.equal(apiBase('https://open.bigmodel.cn/api/paas/v4/'), 'https://open.bigmodel.cn/api/paas/v4');
   assert.equal(apiBase('https://api.kimi.com/coding/v1'), 'https://api.kimi.com/coding/v1');
 
@@ -1563,20 +1559,19 @@ await atest('apiBase & parseModelList：兼容标准 OpenAI / 带版本后缀网
     parseModelList({
       data: {
         models: [
-          { name: 'ok', info: { data: [{ id: 'hy-a' }, { id: 'hy-b' }] } },
+          { name: 'ok', info: { data: [{ id: 'nested-a' }, { id: 'nested-b' }] } },
           { name: 'denied', info: { error: '403' } },
-          { name: 'dup', info: { data: [{ id: 'hy-a' }] } },
+          { name: 'dup', info: { data: [{ id: 'nested-a' }] } },
         ],
       },
     }).map((m) => m.id),
-    ['hy-a', 'hy-b'],
+    ['nested-a', 'nested-b'],
   );
   assert.deepEqual(parseModelList(null), []);
 });
 
 // 回归：run_command 超时错误只说「超时」，模型不知道 timeout_ms 可调、也不知道该改后台
-// （2026-12-03 会话 vu8bovak 实锤：19 次 run_command 失败全是默认 30s 到点，
-//   模型换写法硬顶 find 扫 jar，白烧多轮；schema 里的 timeout_ms/background 从没被用上）
+// （历史教训：长扫描命令反复撞默认 30s 上限时，模型原样重试而不用 timeout_ms/background）
 await atest('回归：run_command 超时错误必须给出可恢复指引（timeout_ms / background / 缩小范围）', async () => {
   const box = await mkdtemp(path.join(tmpdir(), 'paw-rc-timeout-'));
   try {
@@ -1597,8 +1592,8 @@ await atest('回归：run_command 超时错误必须给出可恢复指引（time
 });
 
 // 回归：open_browser 拒绝本地 HTML 路径，模型被迫自己起 http 服务白跑几轮
-// （2026-12-03 会话 vu8bovak 实锤：它对 file:///…/算税计税底稿.html 被「仅支持 http/https」拒绝，
-//   只好自己起 python http.server 再 curl 探活，端口和生命周期全靠它自己管）
+// （历史教训：对 file:///…/报表预览.html 被「仅支持 http/https」拒绝后，
+//   模型只好自己起 python http.server 再 curl 探活，端口和生命周期全靠它自己管）
 await atest('回归：open_browser 支持本地 .html 路径与 file:// URL，走隔离预览服务', async () => {
   const { startStaticHtmlServer } = await import('../src/static-html-server.js');
   const { writeFile: writeFs } = await import('node:fs/promises');
@@ -1678,6 +1673,173 @@ await atest('回归：上游只持续发送 SSE keepalive 注释不吐内容时�
     if (pingTimer) clearInterval(pingTimer);
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
+});
+
+// 回归：2026-12-09 会话实锤，read_file 读单行 970KB 压缩 JSON 时把整行吐进上下文与 SQLite
+await atest('回归：read_file 读取超长单行压缩 JSON 时按单行上限截断并走 spillLargeOutput 保护上下文', async () => {
+  const { writeFile: writeFs } = await import('node:fs/promises');
+  const hugeLine = JSON.stringify({ payload: 'A'.repeat(120_000) });
+  const target = path.join(tmp, 'minified.json');
+  await writeFs(target, hugeLine, 'utf-8');
+  const r = await executeTool('read_file', { path: 'minified.json' }, 'rf-huge', { workspace: tmp });
+  assert.equal(r.isError, false);
+  assert.ok(r.content.length < 10_000, `单行超长 JSON 应被截断，实际长度 ${r.content.length}`);
+  assert.match(r.content, /该行共 \d+ 字符已截断/);
+  assert.match(r.content, /json_query/);
+});
+
+await atest('回归：edit_file 未找到 old_string 时给出最接近行号与上下文片段提示', async () => {
+  const { writeFile: writeFs } = await import('node:fs/promises');
+  const target = path.join(tmp, 'hint-demo.ts');
+  await writeFs(target, 'export function alpha() {\n    const discountRate = 0.13;\n    return discountRate * 100;\n}\n', 'utf-8');
+  // 故意少两个空格缩进
+  const r = await executeTool('edit_file', {
+    path: 'hint-demo.ts',
+    old_string: '  const discountRate = 0.13;\n  return discountRate * 100;',
+    new_string: '  const discountRate = 0.06;',
+  }, 'ef-hint', { workspace: tmp });
+  assert.equal(r.isError, true);
+  assert.match(r.content, /read_file/);
+  assert.match(r.content, /第 2 行/);
+  assert.match(r.content, /缩进\/空白/);
+});
+
+await atest('主路径：multi_edit 单文件多处原子编辑，全成功落盘、任一失败则零写入回滚', async () => {
+  const { writeFile: writeFs } = await import('node:fs/promises');
+  const target = path.join(tmp, 'multi-demo.ts');
+  const init = 'const a = 1;\nconst b = 2;\nconst c = 3;\n';
+  await writeFs(target, init, 'utf-8');
+
+  // 任一处失败：原子回滚，文件一字未动
+  const fail = await executeTool('multi_edit', {
+    path: 'multi-demo.ts',
+    edits: [
+      { old_string: 'const a = 1;', new_string: 'const a = 10;' },
+      { old_string: 'const missing = 999;', new_string: 'const missing = 0;' },
+    ],
+  }, 'me-fail', { workspace: tmp });
+  assert.equal(fail.isError, true);
+  assert.match(fail.content, /第 2\/2 处编辑失败/);
+  assert.equal(await fsRead(target, 'utf-8'), init, 'multi_edit 失败时不得写入任何部分改动');
+
+  // 全部成功：一次落盘
+  const ok = await executeTool('multi_edit', {
+    path: 'multi-demo.ts',
+    edits: [
+      { old_string: 'const a = 1;', new_string: 'const a = 10;' },
+      { old_string: 'const c = 3;', new_string: 'const c = 30;' },
+    ],
+  }, 'me-ok', { workspace: tmp });
+  assert.equal(ok.isError, false);
+  assert.match(ok.content, /2 处编辑/);
+  assert.equal(await fsRead(target, 'utf-8'), 'const a = 10;\nconst b = 2;\nconst c = 30;\n');
+});
+
+await atest('回归：java_decompile 支持 Spring Boot fat jar 的 BOOT-INF/classes/ 前缀归一与 nested_jar 列表', async () => {
+  const { normalizeClassName, executeJavaDecompile } = await import('../src/tools/java-decompile.js');
+  const { writeFile: writeFs } = await import('node:fs/promises');
+
+  assert.equal(normalizeClassName('BOOT-INF/classes/com/example/order/DemoService.class'), 'com.example.order.DemoService');
+  assert.equal(normalizeClassName('WEB-INF/classes/com/demo/App.class'), 'com.demo.App');
+
+  // 构造最小有效嵌套 jar（store 模式 zip）验证 nested_jar 以及 class 传入 .jar 时的自动容错
+  const buildMiniZip = (entries: Array<{ name: string; data: Buffer }>): Buffer => {
+    const locals: Buffer[] = [];
+    const centrals: Buffer[] = [];
+    let offset = 0;
+    for (const e of entries) {
+      const name = Buffer.from(e.name, 'utf8');
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt32LE(e.data.length, 18);
+      local.writeUInt32LE(e.data.length, 22);
+      local.writeUInt16LE(name.length, 26);
+
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 4);
+      central.writeUInt16LE(20, 6);
+      central.writeUInt32LE(e.data.length, 20);
+      central.writeUInt32LE(e.data.length, 24);
+      central.writeUInt16LE(name.length, 28);
+      central.writeUInt32LE(offset, 42);
+
+      locals.push(local, name, e.data);
+      centrals.push(central, name);
+      offset += local.length + name.length + e.data.length;
+    }
+    const centralBuf = Buffer.concat(centrals);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, centralBuf, eocd]);
+  };
+
+  const innerJar = buildMiniZip([
+    { name: 'com/example/app/OrderHandler.class', data: Buffer.from('CAFEBABE') },
+  ]);
+  const fatJarPath = path.join(tmp, 'spring-app.jar');
+  await writeFs(fatJarPath, buildMiniZip([
+    { name: 'BOOT-INF/lib/app-ext-0.1.jar', data: innerJar },
+  ]));
+
+  const viaNested = await executeJavaDecompile({ path: fatJarPath, nested_jar: 'app-ext-0.1.jar' }, tmp);
+  assert.match(viaNested, /BOOT-INF\/lib\/app-ext-0\.1\.jar/);
+  assert.match(viaNested, /com\/example\/app\/OrderHandler\.class/);
+
+  // 容错：模型把 nested jar 传进 class 参数时自动按 nested_jar 展开
+  const viaClassAuto = await executeJavaDecompile({ path: fatJarPath, class: 'BOOT-INF/lib/app-ext-0.1.jar' }, tmp);
+  assert.match(viaClassAuto, /OrderHandler\.class/);
+});
+
+await atest('回归：git_push 在新分支无 upstream 时自动补 -u 推送到远端', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { writeFile: writeFs } = await import('node:fs/promises');
+  const gitBox = await mkdtemp(path.join(tmpdir(), 'paw-git-push-'));
+  try {
+    const bare = path.join(gitBox, 'remote.git');
+    const work = path.join(gitBox, 'work');
+    execFileSync('git', ['init', '--bare', bare], { stdio: 'ignore' });
+    execFileSync('git', ['clone', bare, work], { stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@paw.local'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Paw Test'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['checkout', '-b', 'feat/auto-upstream'], { cwd: work, stdio: 'ignore' });
+    await writeFs(path.join(work, 'a.txt'), 'hello\n', 'utf-8');
+    execFileSync('git', ['add', 'a.txt'], { cwd: work, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: work, stdio: 'ignore' });
+
+    const pushed = await executeTool('git_push', {}, 'gp-auto', { workspace: work });
+    assert.equal(pushed.isError, false, `无 upstream 新分支应自动 -u 推送成功：${pushed.content}`);
+    const upstream = execFileSync('git', ['rev-parse', '--abbrev-ref', '@{u}'], { cwd: work, encoding: 'utf8' }).trim();
+    assert.equal(upstream, 'origin/feat/auto-upstream');
+  } finally {
+    await rm(gitBox, { recursive: true, force: true });
+  }
+});
+
+await atest('回归：friendlyGatewayError 将 terminated / fetch failed 翻译为中文友好提示，且 memory_save 传错 id 时提示匹配标题的真实 id', async () => {
+  const { friendlyGatewayError } = await import('../src/gateway/client.js');
+  assert.match(friendlyGatewayError(0, 'TypeError: terminated'), /连接中途断开/);
+  assert.match(friendlyGatewayError(0, 'fetch failed: ECONNRESET'), /连接中途断开/);
+
+  const saved = await executeTool('memory_save', { title: '唯一匹配测试标题', content: '初始内容' }, 'ms-hint-1', { workspace: tmp });
+  assert.equal(saved.isError, false);
+  const realId = saved.content.match(/mem-[\w-]+/)?.[0];
+  assert.ok(realId);
+
+  const wrongId = await executeTool('memory_save', {
+    id: 'mem-custom-wrong',
+    title: '唯一匹配测试标题',
+    content: '更新内容',
+  }, 'ms-hint-2', { workspace: tmp });
+  assert.equal(wrongId.isError, true);
+  assert.ok(wrongId.content.includes(realId!), `传错 id 但标题匹配时应提示真实 id ${realId}，实际：${wrongId.content}`);
+
+  await executeTool('memory_delete', { id: realId }, 'ms-hint-3', { workspace: tmp });
 });
 
 await rm(tmp, { recursive: true, force: true });

@@ -86,7 +86,7 @@ await test('回归：高频 Python 报错（JSONDecodeError / zipfile / NameErro
   assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Extra data: line 2', 'json.loads(s)'), /NDJSON|raw_decode/);
   assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Expecting value: line 1', 'json.loads(s)'), /为空|非 JSON/);
   assert.match(pythonErrorHint('json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1', 'json.loads(line)'), /非严格标准 JSON|try\/except/);
-  assert.match(pythonErrorHint('KeyError: "There is no item named \'igix/a.data\' in the archive"', 'zf.read(p)'), /namelist\(\)/);
+  assert.match(pythonErrorHint('KeyError: "There is no item named \'pkg/a.data\' in the archive"', 'zf.read(p)'), /namelist\(\)/);
   assert.match(pythonErrorHint("NameError: name 're' is not defined", 're.search(a, b)'), /import/);
   assert.match(pythonErrorHint('SyntaxError: bytes can only contain ASCII literal characters', "b'中文'"), /encode\("utf-8"\)/);
   assert.match(pythonErrorHint("SyntaxError: no binding for nonlocal 'count' found", 'nonlocal count'), /global|可变容器/);

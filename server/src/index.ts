@@ -93,7 +93,14 @@ import { addRun, deleteTask, getTask, listRuns, listTasks, touchTask, upsertTask
 import { composeChatMessages } from './chat-input.js';
 import { buildReferencedSessionsBlock } from './tools/session-read.js';
 import { buildWindowsPowerShellSpawn, decodeProcessOutput } from './tools/win-shell.js';
-import { listSessionAttachments, persistAttachments } from './attachments.js';
+import {
+  hydrateAttachmentsForModel,
+  listSessionAttachments,
+  offloadSessionAttachments,
+  persistAttachments,
+  resolveAttachmentFile,
+  type OffloadedAttachmentRef,
+} from './attachments.js';
 import { generateTitle } from './title.js';
 import {
   clearSnapshots, deleteSnapshots, forkSnapshotRecords,
@@ -380,6 +387,24 @@ app.get('/api/fs/raw', async (c) => {
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
   });
+});
+// 已落盘的会话附件读取（~/.paw/attachments/<sessionId>/<fileName>）：
+// 配合会话落库瘦身，把 80MB+ 内联 base64 从 SQLite 卸载到磁盘并通过本路由带强缓存按需回显。
+app.get('/api/attachments/:sessionId/:fileName', async (c) => {
+  const sid = c.req.param('sessionId');
+  const fileName = c.req.param('fileName');
+  const resolved = await resolveAttachmentFile(sid, fileName);
+  if (!resolved) return c.json({ error: '附件不存在或路径非法' }, 404);
+  try {
+    const data = await readFile(resolved.abs);
+    return c.body(new Uint8Array(data), 200, {
+      'Content-Type': resolved.mime,
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    });
+  } catch {
+    return c.json({ error: '读取附件失败' }, 404);
+  }
 });
 // HTML 预览入口：校验路径后 302 到独立端口的静态服务。
 // 独立端口是关键——页面脚本与 Paw 的 /api 不同源，拿不到会话和文件写入能力。
@@ -886,6 +911,10 @@ app.post('/api/sessions/import', async (c) => {
       ...(permission ? { permission } : {}),
     });
   }
+  for (let i = 0; i < prepared.length; i++) {
+    const off = await offloadSessionAttachments(prepared[i].id, prepared[i].messages);
+    if (off.changed) prepared[i] = { ...prepared[i], messages: off.messages };
+  }
   upsertSessions(prepared);
   const imported: SessionSummary[] = prepared.map((s) => ({
     id: s.id,
@@ -1067,15 +1096,38 @@ app.get('/api/traces/:sessionId', (c) => {
 app.get('/api/usage/:sessionId', (c) => {
   return c.json(getSessionUsage(c.req.param('sessionId')));
 });
-app.get('/api/sessions/:id', (c) => {
+app.get('/api/sessions/:id', async (c) => {
   const s = getSession(c.req.param('id'));
-  return s ? c.json(s) : c.json({ error: 'not found' }, 404);
+  if (!s) return c.json({ error: 'not found' }, 404);
+  // 存量老会话若仍内联大体积 base64 附件，首次打开时自动落盘瘦身并回写 SQLite，后续打开毫秒级
+  const off = await offloadSessionAttachments(s.id, s.messages);
+  if (off.changed) {
+    const slim: Session = { ...s, messages: off.messages };
+    try { upsertSession(slim); } catch { /* 写回失败仍返回已瘦身视图 */ }
+    return c.json(slim);
+  }
+  return c.json(s);
 });
 app.put('/api/sessions', async (c) => {
   const body = await c.req.json();
   const incoming: Session[] = Array.isArray(body) ? body : body.sessions || [];
-  upsertSessions(incoming);
-  return c.json({ ok: true, count: incoming.length });
+  const offloadedMap: Record<string, OffloadedAttachmentRef[]> = {};
+  const slimmed: Session[] = [];
+  for (const s of incoming) {
+    const off = await offloadSessionAttachments(s.id, s.messages || []);
+    if (off.changed) {
+      slimmed.push({ ...s, messages: off.messages });
+      if (off.offloaded.length) offloadedMap[s.id] = off.offloaded;
+    } else {
+      slimmed.push(s);
+    }
+  }
+  upsertSessions(slimmed);
+  return c.json({
+    ok: true,
+    count: slimmed.length,
+    ...(Object.keys(offloadedMap).length ? { offloaded: offloadedMap } : {}),
+  });
 });
 // 并行会话（worktree 隔离）：为会话在源仓库 HEAD 上创建独立检出 + paw/<sessionId> 分支。
 // 前端在首条消息发出时调用（此时才确定会话 id），把返回的检出路径作为会话 workspace。
@@ -1503,6 +1555,7 @@ app.post('/api/chat/steer', async (c) => {
   const atts = body.attachments || [];
   const steerImages: Array<{ url: string; label?: string }> = [];
   if (atts.length) {
+    await hydrateAttachmentsForModel(atts);
     await persistAttachments(atts, { sessionId: sid });
     const attDesc = atts.map((a) => {
       if (a.kind === 'image') {
@@ -1689,8 +1742,8 @@ app.post('/api/chat', (c) => {
       }
     }
 
-    // 附件先落盘（~/.paw/attachments/<会话>/）：图片和文件都存一份真实文件，
-    // composeChatMessages 把 @ 引用统一改写成这些真实路径，后续轮次模型照路径就能找回。
+    // 附件先按需从落盘恢复图片 data URL（兼容编辑重发已瘦身的 /api/attachments/... 附件），再落盘（~/.paw/attachments/<会话>/）
+    await hydrateAttachmentsForModel(body.attachments || []);
     await persistAttachments(body.attachments || [], { sessionId: body.sessionId });
 
     // 已落盘附件的「原名 → 本机路径列表（升序）」索引：同名文件（多张 image.png）按历史顺序一一对应

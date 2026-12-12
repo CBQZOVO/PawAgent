@@ -21,15 +21,15 @@ await test('workspaceFsPlugin 注册了只读 read_log 工具', () => {
 
 await test('parseLogLines 提取时间戳、级别、短类名并聚合 Java 多行异常堆栈', () => {
   const lines = [
-    '2026-12-06 01:19:01.230 MacBook-Pro-3.local INFO [21334] io.iec.edp.caf.security.core.spring.filter.CafSecurityReplayVerificationCodeFilter replay verification code is empty',
-    '2026-12-06 01:19:02.100 MacBook-Pro-3.local ERROR [21334] com.inspur.fastdweb.handler.ListHandler NullPointerException: id is null',
-    '\tat com.inspur.fastdweb.handler.ListHandler.handle(ListHandler.java:42)',
+    '2026-12-06 01:19:01.230 MacBook-Pro-3.local INFO [21334] com.example.security.core.filter.ReplayVerificationFilter replay verification code is empty',
+    '2026-12-06 01:19:02.100 MacBook-Pro-3.local ERROR [21334] com.example.app.handler.ListHandler NullPointerException: id is null',
+    '\tat com.example.app.handler.ListHandler.handle(ListHandler.java:42)',
     'Caused by: java.lang.IllegalArgumentException: bad id',
   ];
   const entries = parseLogLines(lines);
   assert.equal(entries.length, 2);
   assert.equal(entries[0].level, 'INFO');
-  assert.equal(entries[0].logger, 'CafSecurityReplayVerificationCodeFilter');
+  assert.equal(entries[0].logger, 'ReplayVerificationFilter');
   assert.equal(entries[1].level, 'ERROR');
   assert.equal(entries[1].logger, 'ListHandler');
   assert.equal(entries[1].stack?.length, 2);

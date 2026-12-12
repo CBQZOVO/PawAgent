@@ -68,7 +68,7 @@ function repeatReminder(toolName: string, count: number): string {
 }
 
 /** 会真正改动文件的工具；run_command 虽然是 mutating，但不能拿来冒充「已改文件」的证据。 */
-const FILE_WRITE_TOOLS = new Set(['edit_file', 'write_file', 'delete_file', 'archive_extract']);
+const FILE_WRITE_TOOLS = new Set(['edit_file', 'multi_edit', 'write_file', 'delete_file', 'archive_extract']);
 
 export interface ClaimEvidence {
   wrote: boolean;

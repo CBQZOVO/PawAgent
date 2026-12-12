@@ -32,6 +32,7 @@ Paw 按 ADE 的六大核心部件构建完整闭环：
    - 自研 ReAct 主循环、因果并发工具调度、防死循环护栏、五层上下文管理、会话交接（`/handoff`）、会话分叉（Fork）与跨会话引用（输入框 `@` 引用其他会话，支持 `read_session` 按需细读与检索）。
    - 支持按会话独立切换模型、严格工具权限确认卡、只读计划模式（`/plan`）、`/btw` 只读旁路问答与每轮耗时轨迹分解。
    - 内置同步子代理：`code-explorer`（只读探查）、`general`（读写兼备）、`code-review`（只读自审）、`skill-evaluator`（技能评分）。
+   - 开箱即用的工程工具集：原子多处编辑（`multi_edit`）、归档免解压检索与分页读取（`archive_search`/`archive_read`）、Spring Boot fat jar 反编译（`java_decompile`）、jar/class 工作区探查（`jar_explore`，零依赖纯 Node 引擎，支持分页与 canonical id 寻址）、数据库结构探查与查询（`db_schema`/`sql_query`）、结构化 JSON/Gzip 查询与文件对比（`json_query`/`diff_files`/`text_codec`）、本地与受控 HTTP 调试（`http_request`/`call_api`）及内置浏览器 CDP 自动化；大体积图片/PDF 附件自动落盘瘦身与增量全文索引保障超长会话流畅运行。
 2. **并行隔离开发（Git Worktree + 语义分支）**
    - 同一仓库可开启多个并行会话，自动创建 `~/.paw/worktrees/` 下的独立检出与语义分支 `paw/<slug>-<shortId>`，持久化主仓库路径、基准分支与基准 commit 锚点。
    - 工具路径校验将每个会话锁在各自 worktree 目录内，改文件、跑测试互不踩踏；删会话时自动清理干净检出，存在未提交改动则保留并提示。
@@ -94,9 +95,9 @@ pnpm dev
 | --- | --- |
 | `pnpm dev` / `pnpm dev:web` | 启动后端热重载 / 启动前端 Vite 开发服（`5173`） |
 | `pnpm typecheck` | 全仓库 TypeScript 类型检查 |
-| `pnpm check:tests` | 检查所有 `*.test.ts` 是否已注册到包测试脚本 |
-| `pnpm test` | 运行 `@paw/kernel` 与 `@paw/server` 全部测试 |
-| `pnpm --filter @paw/web test` | 运行 `@paw/web` 全部单元测试（含任务面板、收件箱、Diff 审查等） |
+| `pnpm check:tests` | 检查测试入口与 `*.test.ts` 命名规范，避免漏跑 |
+| `pnpm test` | 运行全仓库测试（`@paw/kernel`、`@paw/server`、`@paw/web`） |
+| `pnpm --filter @paw/web test` | 运行 `@paw/web` 全部单元测试（支持追加关键字只跑单个文件） |
 | `pnpm package-app` | 打包自包含 macOS `Paw.app` |
 
 ## 文档

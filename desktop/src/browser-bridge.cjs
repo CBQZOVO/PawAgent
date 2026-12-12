@@ -46,6 +46,9 @@ const MAX_HAR_POST_CHARS = 64_000;
 const MAX_HAR_BODY_CHARS = 64_000;
 const MAX_HAR_CONTENT_CHARS = 200_000;
 const MAX_FULL_PAGE_HEIGHT = 12_000;
+// Retina 屏（2x/3x DPR）默认视口截图高达 3700×2500+，像素数超标 5 倍、拖慢视觉模型 prefill；
+// 常规视口截图自动缩放到 1600px 宽，文字清晰可读且体积/视觉 token 骤降。
+const MAX_DEFAULT_VIEWPORT_SHOT_WIDTH = 1600;
 
 const SENSITIVE_HEADER_RE = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
 const KEEP_REQ_HEADER_RE = /^(content-type|accept|x-requested-with|x-trace-id|x-request-id|origin|referer|authorization|cookie|x-auth-token)$/i;
@@ -92,6 +95,80 @@ const DOM_TRAVERSAL_HELPER = `
     walkDoc(rootDoc, '');
     return roots;
   };
+  const queryWithPseudo = (root, rawSel) => {
+    const sel = String(rawSel || '').trim();
+    if (!sel) return null;
+    // 支持 Playwright 风格的 text=保存 / text="保存"
+    const textOnly = /^text=(?:"([^"]+)"|'([^']+)'|(.+))$/i.exec(sel);
+    if (textOnly) {
+      const needle = (textOnly[1] || textOnly[2] || textOnly[3] || '').trim();
+      if (!needle) return null;
+      let fallback = null;
+      const all = root.querySelectorAll('*');
+      for (const el of all) {
+        const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!txt || !txt.includes(needle)) continue;
+        // 优先叶子或最深层的可见元素，避免命中整个 <body>
+        const hasChildMatch = Array.from(el.children || []).some((ch) =>
+          (ch.innerText || ch.textContent || '').includes(needle));
+        if (hasChildMatch) continue;
+        if (isElVisible(el)) return el;
+        if (!fallback) fallback = el;
+      }
+      return fallback;
+    }
+    // 支持逗号分隔多候选与 :has-text("...") 伪选择器（模型频繁使用该语法）
+    const parts = [];
+    let cur = '';
+    let quote = '';
+    let paren = 0;
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i];
+      if (quote) {
+        if (ch === quote && sel[i - 1] !== '\\\\') quote = '';
+        cur += ch;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+      } else if (ch === '(') {
+        paren++;
+        cur += ch;
+      } else if (ch === ')' && paren > 0) {
+        paren--;
+        cur += ch;
+      } else if (ch === ',' && paren === 0) {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    for (const part of parts) {
+      const hasTextRe = /:has-text\\(\\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\\s*\\)/i;
+      const m = hasTextRe.exec(part);
+      if (m) {
+        const needle = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+        const baseSel = part.replace(hasTextRe, '').trim() || '*';
+        let list;
+        try { list = root.querySelectorAll(baseSel); } catch { continue; }
+        let fallback = null;
+        for (const el of list) {
+          const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!txt.includes(needle)) continue;
+          if (isElVisible(el)) return el;
+          if (!fallback) fallback = el;
+        }
+        if (fallback) return fallback;
+        continue;
+      }
+      try {
+        const hit = root.querySelector(part);
+        if (hit) return hit;
+      } catch {}
+    }
+    return null;
+  };
   const findTarget = (ref, selector) => {
     const roots = collectRoots(document);
     if (ref !== null) {
@@ -107,7 +184,7 @@ const DOM_TRAVERSAL_HELPER = `
     if (selector) {
       for (const r of roots) {
         try {
-          const hit = r.root.querySelector(selector);
+          const hit = queryWithPseudo(r.root, selector);
           if (hit) return { el: hit, doc: r.doc, frame: r.frame, iframeEl: r.iframeEl };
         } catch {}
       }
@@ -535,6 +612,91 @@ function pruneHarFiles(dir) {
       try { fs.unlinkSync(old.full); } catch { /* ignore */ }
     }
   } catch { /* ignore */ }
+}
+
+/**
+ * 构造在页面内安全执行的同步脚本包装：捕获真实异常消息并原样带回，
+ * 避免 Electron executeJavaScript 把所有异常吞成笼统的 "Script failed to execute..."。
+ */
+function wrapSafePageScript(body) {
+  return `(() => {
+    try {
+      const __v = (() => { ${body} })();
+      return { __pawOk: true, value: __v };
+    } catch (__e) {
+      return { __pawOk: false, error: (__e && __e.message) ? String(__e.message) : String(__e) };
+    }
+  })()`;
+}
+
+/**
+ * 构造 browser_act(action="eval") 的安全异步执行脚本：
+ * 1. 自动识别单表达式（不写 return 也能拿到返回值，不再强迫模型用 throw new Error 偷渡结果）；
+ * 2. 显式解包 Angular ZoneAwarePromise / 任意 thenable（2026-12-09 实锤：Angular 页面直接返回
+ *    new Promise(...) 会被序列化成 {"__zone_symbol__state": null}）；
+ * 3. 在页面内做 JSON-safe 兜底，避免返回 DOM 节点/循环引用时 Electron IPC 克隆失败；
+ * 4. 捕获真实异常消息并透传。
+ */
+function buildEvalScript(rawScript) {
+  const trimmed = String(rawScript || '').trim();
+  // 如果看起来是不含 return 语句的单表达式，尝试作为 `return (...)` 编译；语法不通则按语句块执行
+  const tryExpr = !/\breturn\b/.test(trimmed);
+  return `(async () => {
+    const __NativePromise = (async () => {})().constructor;
+    const __AsyncFn = (async () => {}).constructor;
+    const __resolveThenable = (val) => new __NativePromise((resolve, reject) => {
+      const step = (v, depth) => {
+        if (depth > 8 || v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+          resolve(v);
+          return;
+        }
+        let thenFn;
+        try { thenFn = v.then; } catch { resolve(v); return; }
+        if (typeof thenFn === 'function') {
+          try {
+            thenFn.call(v, (next) => step(next, depth + 1), (err) => reject(err));
+          } catch (err) {
+            reject(err);
+          }
+          return;
+        }
+        resolve(v);
+      };
+      step(val, 0);
+    });
+    const __sanitize = (val) => {
+      if (val === undefined || val === null) return val;
+      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return val;
+      try {
+        return JSON.parse(JSON.stringify(val));
+      } catch {
+        return String(val);
+      }
+    };
+    try {
+      const __src = ${JSON.stringify(trimmed)};
+      let __fn = null;
+      if (${JSON.stringify(tryExpr)}) {
+        try { __fn = new __AsyncFn('return (\\n' + __src + '\\n);'); } catch {}
+      }
+      if (!__fn) {
+        __fn = new __AsyncFn(__src);
+      }
+      const __raw = await __resolveThenable(__fn());
+      return { __pawOk: true, value: __sanitize(__raw) };
+    } catch (__e) {
+      return { __pawOk: false, error: (__e && __e.message) ? String(__e.message) : String(__e) };
+    }
+  })()`;
+}
+
+async function execSafePageScript(wc, wrappedScript) {
+  const res = await wc.executeJavaScript(wrappedScript, true);
+  if (res && typeof res === 'object' && '__pawOk' in res) {
+    if (!res.__pawOk) throw new Error(res.error || '页面脚本执行失败');
+    return res.value;
+  }
+  return res;
 }
 
 function startBrowserBridge(app, options = {}) {
@@ -1324,7 +1486,7 @@ function startBrowserBridge(app, options = {}) {
       let width;
       let height;
       if (ref !== null || selector) {
-        const rect = await view.wc.executeJavaScript(`(() => {
+        const rect = await execSafePageScript(view.wc, wrapSafePageScript(`
           ${DOM_TRAVERSAL_HELPER}
           const hit = findTarget(${JSON.stringify(ref)}, ${JSON.stringify(selector)});
           if (!hit) throw new Error('找不到截图目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
@@ -1344,7 +1506,7 @@ function startBrowserBridge(app, options = {}) {
             height: Math.max(1, Math.ceil(r.height)),
             dpr: window.devicePixelRatio || 1,
           };
-        })()`, true);
+        `));
         clip = { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: 1 };
         width = rect.width;
         height = rect.height;
@@ -1383,11 +1545,16 @@ function startBrowserBridge(app, options = {}) {
     }
 
     // 默认视口截图走 Electron 原生 capturePage（无需额外 CDP 往返）
-    const img = await view.wc.capturePage();
+    let img = await view.wc.capturePage();
+    const rawSize = typeof img.getSize === 'function' ? img.getSize() : undefined;
+    const isCustomViewport = Boolean(opts.width && opts.height);
+    if (!isCustomViewport && rawSize && rawSize.width > MAX_DEFAULT_VIEWPORT_SHOT_WIDTH && typeof img.resize === 'function') {
+      img = img.resize({ width: MAX_DEFAULT_VIEWPORT_SHOT_WIDTH, quality: 'good' });
+    }
     const buf = format === 'jpeg' && typeof img.toJPEG === 'function'
       ? img.toJPEG(quality || 82)
       : img.toPNG();
-    const size = typeof img.getSize === 'function' ? img.getSize() : undefined;
+    const size = typeof img.getSize === 'function' ? img.getSize() : rawSize;
     fs.writeFileSync(screenshotPath, buf);
     pruneOldScreenshots(dir);
     return {
@@ -1433,9 +1600,9 @@ function startBrowserBridge(app, options = {}) {
         const selector = typeof body.selector === 'string' && body.selector.trim() ? body.selector.trim() : undefined;
         const maxElements = Math.min(200, Math.max(1, Number(body.max_elements) || 80));
         const maxTextChars = Math.min(12_000, Math.max(200, Number(body.max_text_chars) || 4000));
-        const snap = await view.wc.executeJavaScript(
-          buildSnapshotScript({ selector, maxElements, maxTextChars }),
-          true,
+        const snap = await execSafePageScript(
+          view.wc,
+          wrapSafePageScript(`return (${buildSnapshotScript({ selector, maxElements, maxTextChars })});`),
         );
         let shot;
         if (body.screenshot === true) {
@@ -1578,7 +1745,7 @@ function startBrowserBridge(app, options = {}) {
         if (action === 'eval') {
           const script = String(body.script || '');
           if (!script.trim()) return sendJson(res, 400, { error: 'eval 缺少 script 参数' });
-          const result = await view.wc.executeJavaScript(`(async () => { ${script} })()`, true);
+          const result = await execSafePageScript(view.wc, buildEvalScript(script));
           let safeResult = result;
           try {
             const serialized = JSON.stringify(result);
@@ -1604,14 +1771,14 @@ function startBrowserBridge(app, options = {}) {
           const combo = parseKeyCombo(key);
           // 先聚焦目标元素（若传了 ref/selector）
           if (ref !== null || selector) {
-            await view.wc.executeJavaScript(`(() => {
+            await execSafePageScript(view.wc, wrapSafePageScript(`
               ${DOM_TRAVERSAL_HELPER}
               const hit = findTarget(${JSON.stringify(ref)}, ${JSON.stringify(selector)});
               if (!hit) throw new Error('找不到目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
               hit.el.scrollIntoView({ block: 'center', inline: 'center' });
               hit.el.focus?.();
               return true;
-            })()`, true);
+            `));
           }
           // 优先通过 CDP Input.dispatchKeyEvent 触发真实浏览器键盘行为（如 Enter 提交、Escape 关闭弹窗、组合键）
           if (ensureDebuggerAttached(view)) {
@@ -1655,7 +1822,7 @@ function startBrowserBridge(app, options = {}) {
           return sendJson(res, 200, { ...outcome, url: view.wc.getURL() });
         }
 
-        const js = `(() => {
+        const js = `
           ${DOM_TRAVERSAL_HELPER}
           const ref = ${JSON.stringify(ref)};
           const selector = ${JSON.stringify(selector)};
@@ -1698,7 +1865,11 @@ function startBrowserBridge(app, options = {}) {
           }
 
           const hit = findTarget(ref, selector);
-          if (!hit) throw new Error('找不到目标元素（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
+          if (!hit) {
+            const frameCount = collectRoots(document).filter((r) => Boolean(r.frame)).length;
+            const hint = frameCount > 0 ? ('（已穿透扫描 ' + frameCount + ' 个同源 iframe）') : '';
+            throw new Error('找不到目标元素' + hint + '：' + (ref !== null ? ('ref=' + ref) : (selector || 'activeElement')) + '（请先调 browser_snapshot 获取最新 ref 或检查 selector）');
+          }
           const el = hit.el;
           el.scrollIntoView({ block: 'center', inline: 'center' });
           const rect = el.getBoundingClientRect();
@@ -1767,8 +1938,8 @@ function startBrowserBridge(app, options = {}) {
             return { ok: true, tag: el.tagName.toLowerCase(), length: text.length, ...(pressEnter ? { submitted: true } : {}) };
           }
           throw new Error('不支持的 action：' + action);
-        })()`;
-        const outcome = await view.wc.executeJavaScript(js, true);
+        `;
+        const outcome = await execSafePageScript(view.wc, wrapSafePageScript(js));
         return sendJson(res, 200, { ...outcome, url: view.wc.getURL() });
       }
 
@@ -2239,4 +2410,7 @@ module.exports = {
   sanitizeHarHeaders,
   makeHarFilename,
   stepZoomFactor,
+  buildEvalScript,
+  wrapSafePageScript,
+  DOM_TRAVERSAL_HELPER,
 };

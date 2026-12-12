@@ -255,18 +255,18 @@ try {
 
   await run('回归：createOnly 模式下新增同名编码凭证不得静默覆盖已有凭证', () => {
     upsertCredential({
-      code: 'crmdev',
+      code: 'demo_pg',
       type: 'database',
-      name: 'CRM 开发库',
-      config: { engine: 'postgres', host: '127.0.0.1', port: 5432, database: 'crm' },
+      name: '示例开发库',
+      config: { engine: 'postgres', host: '127.0.0.1', port: 5432, database: 'demo' },
       secrets: { password: 'DbPassword!123' },
       createOnly: true,
     });
     assert.throws(
       () => upsertCredential({
-        code: 'crmdev',
+        code: 'demo_pg',
         type: 'custom',
-        name: 'CRM 业务系统',
+        name: '示例业务系统',
         config: { fields: { username: 'admin' } },
         secrets: { password: 'AppPassword!456' },
         createOnly: true,
@@ -274,7 +274,7 @@ try {
       /已被已有凭证/,
     );
     // 原数据库凭证及其密文必须完好无损
-    const kept = resolveCredential('crmdev');
+    const kept = resolveCredential('demo_pg');
     assert.equal(kept.meta.type, 'database');
     assert.equal(kept.secrets.password, 'DbPassword!123');
   });

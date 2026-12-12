@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { toolStepSummary } from '@paw/shared';
-import { executeTextCodec, executeTimestampConvert } from '../src/plugins/devtools.js';
+import { executeDiffFiles, executeJsonQuery, executeTextCodec, executeTimestampConvert } from '../src/plugins/devtools.js';
 import { executeTool } from '../src/tools/index.js';
 
 let pass = 0;
@@ -36,12 +39,12 @@ await test('Unicode ↔ 中文互转：支持 \\uXXXX、\\u{...} 扩展码点与
 });
 
 await test('URL 编解码与参数拆解', () => {
-  const enc = executeTextCodec({ action: 'url_encode', input: '算税 底稿&v=1' });
-  assert.equal(executeTextCodec({ action: 'url_decode', input: enc }), '算税 底稿&v=1');
+  const enc = executeTextCodec({ action: 'url_encode', input: '订单 明细&v=1' });
+  assert.equal(executeTextCodec({ action: 'url_decode', input: enc }), '订单 明细&v=1');
 
   const parsed = executeTextCodec({
     action: 'url_parse',
-    input: 'https://example.com/api/tax?name=%E5%BC%A0%E4%B8%89&year=2026#top',
+    input: 'https://example.com/api/orders?name=%E5%BC%A0%E4%B8%89&year=2026#top',
   });
   assert.match(parsed, /Origin\s*: https:\/\/example\.com/);
   assert.match(parsed, /name = 张三/);
@@ -116,6 +119,99 @@ await test('主路径验收：通过 executeTool 调用已注册的 text_codec /
 
   assert.equal(toolStepSummary('text_codec', { action: 'unicode_decode' }), 'Unicode 转中文');
   assert.equal(toolStepSummary('timestamp_convert', { value: '1700000000' }), '转换时间戳 1700000000');
+  assert.equal(toolStepSummary('text_codec', { action: 'gzip_decompress' }), 'Gzip 解压');
+  assert.equal(toolStepSummary('multi_edit', { path: '/tmp/foo.ts', edits: [{}, {}] }), '批量编辑 foo.ts（2 处）');
+  assert.equal(toolStepSummary('archive_search', { path: '/tmp/a.jar', pattern: 'SYNC_BATCH' }), '归档内搜索 SYNC_BATCH');
+  assert.equal(toolStepSummary('db_schema', { action: 'describe_table', table: 'app_orders' }), '查看表结构 app_orders');
+  assert.equal(toolStepSummary('json_query', { action: 'get', path: 'controls[0].id' }), 'JSON 提取 controls[0].id');
+  assert.equal(toolStepSummary('diff_files', { file_a: '/a/old.json', file_b: '/b/new.json' }), '对比文件 old.json ↔ new.json');
+  assert.equal(toolStepSummary('http_request', { method: 'POST', url: 'http://localhost:5200/api/orders?a=1' }), 'POST http://localhost:5200/api/orders?a=1');
+});
+
+await test('主路径：text_codec 支持 gzip_compress / gzip_decompress 往返编解码', () => {
+  const sample = JSON.stringify({ form: '订单表单', controls: [{ id: 'ORD_DATE', label: '下单日期' }] });
+  const compressed = executeTextCodec({ action: 'gzip_compress', input: sample });
+  assert.ok(compressed.length > 0 && !compressed.includes('ORD_DATE'));
+  const restored = executeTextCodec({ action: 'gzip_decompress', input: compressed });
+  assert.equal(restored, sample);
+});
+
+await test('主路径：json_query 支持 inspect/get/search/diff 与 base64+gunzip 透明解包', async () => {
+  const docA = {
+    meta: { version: 2, module: 'orders' },
+    controls: [
+      { id: 'ORD_DATE', label: '下单日期', visible: true },
+      { id: 'CUST_NAME', label: '客户名称', visible: true },
+    ],
+  };
+  const docB = {
+    meta: { version: 3, module: 'orders' },
+    controls: [
+      { id: 'ORD_DATE', label: '下单日期', visible: false },
+      { id: 'CUST_NAME', label: '客户名称', visible: true },
+    ],
+  };
+  const gzB64 = executeTextCodec({ action: 'gzip_compress', input: JSON.stringify(docA) });
+
+  const inspected = await executeJsonQuery({ action: 'inspect', input: gzB64, base64_decode: true, gunzip: true });
+  assert.match(inspected, /meta:/);
+  assert.match(inspected, /controls: Array\(2\)/);
+
+  const got = await executeJsonQuery({
+    action: 'get',
+    input: gzB64,
+    base64_decode: true,
+    gunzip: true,
+    path: 'controls[id=ORD_DATE].label',
+  });
+  assert.deepEqual(JSON.parse(got), ['下单日期']);
+
+  const ids = await executeJsonQuery({
+    action: 'get',
+    input: JSON.stringify(docA),
+    path: 'controls[*].id',
+  });
+  assert.deepEqual(JSON.parse(ids), ['ORD_DATE', 'CUST_NAME']);
+
+  const searched = await executeJsonQuery({ action: 'search', input: JSON.stringify(docA), query: '客户名称' });
+  assert.match(searched, /controls\[1\]\.label/);
+
+  const diffed = await executeTool('json_query', {
+    action: 'diff',
+    input: JSON.stringify(docA),
+    compare_input: JSON.stringify(docB),
+  }, 'jq-diff', {});
+  assert.equal(diffed.isError, false);
+  assert.match(diffed.content, /\$\.meta\.version/);
+  assert.match(diffed.content, /\$\.controls\[0\]\.visible/);
+});
+
+await test('主路径：diff_files 支持统一 diff、ignore_whitespace 与 format_json 对比压缩 JSON', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'paw-diff-files-'));
+  try {
+    const aPath = path.join(dir, 'a.json');
+    const bPath = path.join(dir, 'b.json');
+    await writeFile(aPath, '{"k":1,"name":"old","keep":true}', 'utf-8');
+    await writeFile(bPath, '{"k":1,"name":"new","keep":true}', 'utf-8');
+
+    const jsonDiff = await executeTool('diff_files', {
+      file_a: 'a.json',
+      file_b: 'b.json',
+      format_json: true,
+    }, 'df-1', { workspace: dir });
+    assert.equal(jsonDiff.isError, false);
+    assert.match(jsonDiff.content, /-\s+"name": "old"/);
+    assert.match(jsonDiff.content, /\+\s+"name": "new"/);
+
+    const wsA = path.join(dir, 'ws-a.txt');
+    const wsB = path.join(dir, 'ws-b.txt');
+    await writeFile(wsA, '  alpha\nbeta\n', 'utf-8');
+    await writeFile(wsB, 'alpha  \nbeta\n', 'utf-8');
+    const wsIgnored = await executeDiffFiles({ file_a: wsA, file_b: wsB, ignore_whitespace: true }, dir);
+    assert.match(wsIgnored, /完全一致/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 console.log(`\n${pass}/${total} 通过`);

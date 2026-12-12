@@ -44,10 +44,10 @@ test('成功拉到空列表 → 如实清空（除本次新建）', () => {
 
 test('并行子代理共用 tool_call id：外层 tool_done 不得覆盖对方卡片正文', () => {
   const blocks: ContentBlock[] = [
-    { type: 'tool-call', id: 'same-id', name: 'subagent', summary: '探 ManoHarness', subagent: { id: 'sub-a', name: '探 ManoHarness', agentName: 'code-explorer', status: 'running', steps: [] } },
-    { type: 'tool-call', id: 'same-id', name: 'subagent', summary: '探 crmdev', subagent: { id: 'sub-b', name: '探 crmdev', agentName: 'code-explorer', status: 'running', steps: [] } },
+    { type: 'tool-call', id: 'same-id', name: 'subagent', summary: '探模块 A', subagent: { id: 'sub-a', name: '探模块 A', agentName: 'code-explorer', status: 'running', steps: [] } },
+    { type: 'tool-call', id: 'same-id', name: 'subagent', summary: '探模块 B', subagent: { id: 'sub-b', name: '探模块 B', agentName: 'code-explorer', status: 'running', steps: [] } },
   ];
-  const next = applyToolDone(blocks, { type: 'tool_done', id: 'same-id', name: 'subagent', ok: true, output: 'crmdev 的结论（后完成）' });
+  const next = applyToolDone(blocks, { type: 'tool_done', id: 'same-id', name: 'subagent', ok: true, output: '模块 B 的结论（后完成）' });
   const a = next[0] as Extract<ContentBlock, { type: 'tool-call' }>;
   assert.equal(a.output, undefined, '第一张卡片正文不能被覆盖');
   assert.equal(a.ok, true, '状态仍要更新');

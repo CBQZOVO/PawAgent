@@ -141,9 +141,15 @@ function normWs(workspace: string | null | undefined): string {
 }
 
 /** Agent 工具层只允许修改当前工作区或通用记忆，防止模型跨项目误改 */
-function assertWorkspaceOwnership(id: string, ws: string): void {
+function assertWorkspaceOwnership(id: string, ws: string, candidateTitle?: string): void {
   const row = db.prepare('SELECT workspace FROM memories WHERE id=?').get(id) as { workspace: string } | undefined;
-  if (!row) throw new Error(`没有这条记忆: ${id}（不带 id 则新建）`);
+  if (!row) {
+    const byTitle = candidateTitle ? findMemoryByTitle(candidateTitle, ws) : undefined;
+    const hint = byTitle
+      ? `（发现同名记忆实际 id 为 "${byTitle.id}"，请改用该 id 更新，或省略 id 新建）`
+      : '（不带 id 则新建，或先用 memory_search 获取真实 id）';
+    throw new Error(`没有这条记忆: ${id}${hint}`);
+  }
   if (row.workspace && row.workspace !== ws) {
     throw new Error(`记忆 ${id} 属于工作区 ${row.workspace}，不能在当前工作区修改或删除`);
   }
@@ -163,7 +169,7 @@ function saveMemory(args: Record<string, unknown>, workspace?: string | null, so
   const now = Date.now();
   const id = typeof args.id === 'string' && args.id ? args.id : null;
   if (id) {
-    assertWorkspaceOwnership(id, ws);
+    assertWorkspaceOwnership(id, ws, title);
     const r = db.prepare(`UPDATE memories SET title=?, content=?, tags=?, updated_at=?,
       source_session_id=COALESCE(?, source_session_id), source_turn_id=COALESCE(?, source_turn_id) WHERE id=?`)
       .run(title, content, tags, now, source?.sessionId || null, source?.turnId || null, id);

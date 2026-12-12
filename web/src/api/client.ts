@@ -575,13 +575,25 @@ export async function switchSessionWorkspaceApi(
   return d;
 }
 
-export async function putSessions(sessions: Session[]): Promise<void> {
+export interface OffloadedAttachmentRef {
+  messageId: string;
+  index: number;
+  content: string;
+  localPath: string;
+}
+
+export async function putSessions(sessions: Session[]): Promise<{
+  ok: boolean;
+  count: number;
+  offloaded?: Record<string, OffloadedAttachmentRef[]>;
+}> {
   const r = await fetch('/api/sessions', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessions }),
   });
   if (!r.ok) throw new Error(`保存会话失败 HTTP ${r.status}`);
+  return r.json().catch(() => ({ ok: true, count: sessions.length }));
 }
 
 export async function delSession(id: string): Promise<{ worktreeKept?: string } | undefined> {

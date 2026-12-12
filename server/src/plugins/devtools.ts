@@ -1,12 +1,18 @@
-// 开发者常用离线编解码与时间戳工具插件：text_codec / timestamp_convert。
-// 纯内存只读计算、零副作用、零外部依赖，免去模型为简单 Base64/Unicode/时间戳/URL/JSON/JWT/哈希任务启 Python 进程。
+// 开发者常用离线工具插件：text_codec / timestamp_convert / json_query / diff_files。
+// 纯内存只读计算、零副作用、零外部依赖，免去模型为编解码、Gzip+Base64、JSON 查询/对比、文件 diff 反复启 Python/Shell。
 import { createHash, randomUUID } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { gunzipSync, gzipSync, inflateSync } from 'node:zlib';
 import type { PawPlugin, ToolSchema } from '@paw/kernel';
+import { resolveToolPath } from '../workspace.js';
+import { spillLargeOutput } from '../tools/output-guard.js';
 import type { ServerToolExecCtx } from './types.js';
 
 export type TextCodecAction =
   | 'base64_encode'
   | 'base64_decode'
+  | 'gzip_compress'
+  | 'gzip_decompress'
   | 'unicode_encode'
   | 'unicode_decode'
   | 'url_encode'
@@ -22,6 +28,7 @@ export type TextCodecAction =
 
 const TEXT_CODEC_ACTIONS: TextCodecAction[] = [
   'base64_encode', 'base64_decode',
+  'gzip_compress', 'gzip_decompress',
   'unicode_encode', 'unicode_decode',
   'url_encode', 'url_decode', 'url_parse',
   'json_format', 'json_minify', 'json_escape', 'json_unescape',
@@ -32,7 +39,7 @@ const HASH_ALGORITHMS = new Set(['md5', 'sha1', 'sha256', 'sha512']);
 
 export const TEXT_CODEC_SCHEMA: ToolSchema = {
   name: 'text_codec',
-  description: 'Offline developer codec & utility tool (read-only, instant, no Python needed). Supports Base64 encode/decode (UTF-8 & URL-Safe, auto-padding), Unicode ↔ Chinese (\\uXXXX / \\u{...} / HTML entities), URL encode/decode/query parse, JSON format/minify/escape/unescape, JWT header & payload decode (with exp/iat human-readable times), Hash (md5/sha1/sha256/sha512), and UUID v4 generation.',
+  description: 'Offline developer codec & utility tool (read-only, instant, no Python needed). Supports Base64 encode/decode (UTF-8 & URL-Safe, auto-padding), Gzip+Base64 compress/decompress, Unicode ↔ Chinese (\\uXXXX / \\u{...} / HTML entities), URL encode/decode/query parse, JSON format/minify/escape/unescape, JWT header & payload decode (with exp/iat human-readable times), Hash (md5/sha1/sha256/sha512), and UUID v4 generation.',
   parameters: {
     type: 'object',
     properties: {
@@ -233,6 +240,22 @@ export function executeTextCodec(args: Record<string, unknown>): string {
       return buf.toString('utf-8');
     }
 
+    case 'gzip_compress': {
+      return gzipSync(Buffer.from(input, 'utf-8')).toString('base64');
+    }
+
+    case 'gzip_decompress': {
+      const buf = decodeBase64Buffer(input);
+      if (!buf.length) return '';
+      try {
+        // 自动识别 Gzip (1f 8b) 与 Zlib (78 ..) 头
+        const raw = (buf[0] === 0x1f && buf[1] === 0x8b) ? gunzipSync(buf) : inflateSync(buf);
+        return raw.toString('utf-8');
+      } catch (e) {
+        throw new Error(`Gzip/Zlib 解压失败：${(e as Error).message}`);
+      }
+    }
+
     case 'unicode_encode': {
       const fmt = args.format === 'html_hex' || args.format === 'html_dec' ? args.format : 'escape';
       return encodeUnicode(input, fmt);
@@ -421,6 +444,460 @@ export function executeTimestampConvert(args: Record<string, unknown>): string {
   return lines.join('\n');
 }
 
+export const JSON_QUERY_SCHEMA: ToolSchema = {
+  name: 'json_query',
+  description: 'Structured JSON / Base64-JSON / Gzip-JSON inspector, path extractor, recursive searcher, and structural differ (read-only, instant, no Python needed). Reads inline `input` or a local `file` (optionally Base64-decoding and/or Gunzipping before JSON.parse). Actions: inspect (compact tree schema & sizes), get (path query like "data.rows[0].name", "items[*].id", "items[id=order_01].label"), search (find matching keys/values recursively), diff (structural diff against compare_input/compare_file).',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['inspect', 'get', 'search', 'diff'],
+        description: 'Operation: inspect (default) | get (requires path) | search (requires query) | diff (requires compare_input or compare_file)',
+      },
+      input: { type: 'string', description: 'Inline JSON string (or Base64/Gzip-Base64 text when base64_decode/gunzip is true)' },
+      file: { type: 'string', description: 'Local file path containing JSON (absolute or relative to workspace; alternative to input)' },
+      base64_decode: { type: 'boolean', description: 'Base64-decode input/file before parsing JSON (default false)' },
+      gunzip: { type: 'boolean', description: 'Gunzip (from Base64) before parsing JSON (default false)' },
+      path: { type: 'string', description: 'For get: dot/bracket path, e.g. "items[0].name", "items[*].id", "items[id=order_01]"' },
+      query: { type: 'string', description: 'For search: case-insensitive substring to match against keys or primitive values' },
+      compare_input: { type: 'string', description: 'For diff: second JSON string to compare against' },
+      compare_file: { type: 'string', description: 'For diff: second local JSON file to compare against' },
+      compare_base64_decode: { type: 'boolean', description: 'For diff: Base64-decode compare_input/compare_file (defaults to base64_decode)' },
+      compare_gunzip: { type: 'boolean', description: 'For diff: Gunzip compare_input/compare_file (defaults to gunzip)' },
+      max_depth: { type: 'number', description: 'For inspect: max tree depth (1-8, default 3)' },
+      max_results: { type: 'number', description: 'For search/diff: max items returned (1-200, default 60)' },
+      summary: { type: 'string', description: '用简体中文简述 JSON 查询目的，20字以内' },
+    },
+  },
+};
+
+export const DIFF_FILES_SCHEMA: ToolSchema = {
+  name: 'diff_files',
+  description: 'Compare any two local text or JSON files and output a clean unified diff with line numbers and +/- statistics (works outside Git repos, no shell diff or Python difflib needed). Set format_json=true to pretty-print both files before diffing minified JSON.',
+  parameters: {
+    type: 'object',
+    properties: {
+      file_a: { type: 'string', description: 'Path to first (old/left) file (absolute or relative to workspace)' },
+      file_b: { type: 'string', description: 'Path to second (new/right) file (absolute or relative to workspace)' },
+      context_lines: { type: 'number', description: 'Unchanged context lines around each change (0-10, default 3)' },
+      ignore_whitespace: { type: 'boolean', description: 'Ignore leading/trailing whitespace differences when comparing lines (default false)' },
+      format_json: { type: 'boolean', description: 'Pretty-print both files as JSON before diffing (handy for minified JSON configs; default false)' },
+      summary: { type: 'string', description: '用简体中文简述对比哪两个文件，20字以内' },
+    },
+    required: ['file_a', 'file_b'],
+  },
+};
+
+const MAX_DEVTOOL_FILE_BYTES = 8 * 1024 * 1024;
+
+async function loadJsonValue(
+  rawInput: unknown,
+  rawFile: unknown,
+  opts: { base64: boolean; gunzip: boolean; workspace?: string | null; label: string },
+): Promise<unknown> {
+  let text = '';
+  if (typeof rawFile === 'string' && rawFile.trim()) {
+    const abs = await resolveToolPath(rawFile.trim(), opts.workspace);
+    const st = await stat(abs).catch(() => null);
+    if (!st?.isFile()) throw new Error(`${opts.label} 文件不存在：${abs}`);
+    if (st.size > MAX_DEVTOOL_FILE_BYTES) throw new Error(`${opts.label} 文件超过 8MB 上限`);
+    text = await readFile(abs, 'utf-8');
+  } else if (typeof rawInput === 'string' && rawInput.trim()) {
+    text = rawInput;
+  } else {
+    throw new Error(`缺少 ${opts.label}：请提供 input 或 file`);
+  }
+
+  if (opts.gunzip) {
+    const buf = decodeBase64Buffer(text);
+    const raw = (buf[0] === 0x1f && buf[1] === 0x8b) ? gunzipSync(buf) : inflateSync(buf);
+    text = raw.toString('utf-8');
+  } else if (opts.base64) {
+    text = decodeBase64Buffer(text).toString('utf-8');
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${opts.label} JSON 解析失败：${(e as Error).message}`);
+  }
+}
+
+function summarizeJsonTree(val: unknown, depth: number, maxDepth: number, indent = ''): string {
+  if (val === null) return 'null';
+  if (typeof val === 'string') {
+    return val.length > 80 ? JSON.stringify(val.slice(0, 80) + `…(${val.length} chars)`) : JSON.stringify(val);
+  }
+  if (typeof val !== 'object') return String(val);
+  if (Array.isArray(val)) {
+    if (!val.length) return '[]';
+    if (depth >= maxDepth) return `Array(${val.length})`;
+    const sampleCount = Math.min(val.length, 3);
+    const lines = [`Array(${val.length}) [`];
+    for (let i = 0; i < sampleCount; i++) {
+      lines.push(`${indent}  [${i}]: ${summarizeJsonTree(val[i], depth + 1, maxDepth, indent + '  ')}`);
+    }
+    if (val.length > sampleCount) lines.push(`${indent}  … (+${val.length - sampleCount} items)`);
+    lines.push(`${indent}]`);
+    return lines.join('\n');
+  }
+  const keys = Object.keys(val as Record<string, unknown>);
+  if (!keys.length) return '{}';
+  if (depth >= maxDepth) return `Object(${keys.length} keys: ${keys.slice(0, 8).join(', ')}${keys.length > 8 ? ', …' : ''})`;
+  const shownKeys = keys.slice(0, 40);
+  const lines = [`Object(${keys.length} keys) {`];
+  for (const k of shownKeys) {
+    lines.push(`${indent}  ${k}: ${summarizeJsonTree((val as Record<string, unknown>)[k], depth + 1, maxDepth, indent + '  ')}`);
+  }
+  if (keys.length > shownKeys.length) lines.push(`${indent}  … (+${keys.length - shownKeys.length} keys)`);
+  lines.push(`${indent}}`);
+  return lines.join('\n');
+}
+
+type PathToken =
+  | { kind: 'key'; key: string }
+  | { kind: 'index'; index: number }
+  | { kind: 'wildcard' }
+  | { kind: 'filter'; field: string; expected: string };
+
+function parseJsonPath(raw: string): PathToken[] {
+  const s = raw.trim().replace(/^\$\.?/, '');
+  if (!s) return [];
+  const tokens: PathToken[] = [];
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '.') { i++; continue; }
+    if (s[i] === '[') {
+      const close = s.indexOf(']', i + 1);
+      if (close < 0) throw new Error(`路径括号未闭合：${raw}`);
+      const inner = s.slice(i + 1, close).trim();
+      if (inner === '*') {
+        tokens.push({ kind: 'wildcard' });
+      } else if (/^-?\d+$/.test(inner)) {
+        tokens.push({ kind: 'index', index: Number(inner) });
+      } else if (inner.includes('=')) {
+        const eq = inner.indexOf('=');
+        const field = inner.slice(0, eq).trim();
+        const expected = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+        tokens.push({ kind: 'filter', field, expected });
+      } else {
+        tokens.push({ kind: 'key', key: inner.replace(/^["']|["']$/g, '') });
+      }
+      i = close + 1;
+      continue;
+    }
+    let end = i;
+    while (end < s.length && s[end] !== '.' && s[end] !== '[') end++;
+    const key = s.slice(i, end).trim();
+    if (key) tokens.push({ kind: 'key', key });
+    i = end;
+  }
+  return tokens;
+}
+
+function evalJsonPath(root: unknown, rawPath: string): { matched: boolean; value: unknown } {
+  const tokens = parseJsonPath(rawPath);
+  if (!tokens.length) return { matched: true, value: root };
+
+  const apply = (cur: unknown, idx: number): { matched: boolean; value: unknown } => {
+    if (idx >= tokens.length) return { matched: true, value: cur };
+    if (cur === null || cur === undefined || typeof cur !== 'object') return { matched: false, value: undefined };
+    const tok = tokens[idx];
+    if (tok.kind === 'key') {
+      if (Array.isArray(cur)) return { matched: false, value: undefined };
+      const obj = cur as Record<string, unknown>;
+      if (!(tok.key in obj)) return { matched: false, value: undefined };
+      return apply(obj[tok.key], idx + 1);
+    }
+    if (tok.kind === 'index') {
+      if (!Array.isArray(cur)) return { matched: false, value: undefined };
+      const at = tok.index < 0 ? cur.length + tok.index : tok.index;
+      if (at < 0 || at >= cur.length) return { matched: false, value: undefined };
+      return apply(cur[at], idx + 1);
+    }
+    if (tok.kind === 'wildcard') {
+      const items = Array.isArray(cur) ? cur : Object.values(cur as Record<string, unknown>);
+      const out: unknown[] = [];
+      for (const item of items) {
+        const sub = apply(item, idx + 1);
+        if (sub.matched) out.push(sub.value);
+      }
+      return { matched: out.length > 0, value: out };
+    }
+    // filter: items[field=value]
+    if (!Array.isArray(cur)) return { matched: false, value: undefined };
+    const hits: unknown[] = [];
+    for (const item of cur) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const v = (item as Record<string, unknown>)[tok.field];
+      if (v !== undefined && String(v) === tok.expected) {
+        const sub = apply(item, idx + 1);
+        if (sub.matched) hits.push(sub.value);
+      }
+    }
+    return { matched: hits.length > 0, value: hits };
+  };
+
+  return apply(root, 0);
+}
+
+function searchJsonRecursive(val: unknown, needle: string, maxResults: number): string[] {
+  const hits: string[] = [];
+  const lowerNeedle = needle.toLowerCase();
+  const walk = (node: unknown, curPath: string) => {
+    if (hits.length >= maxResults) return;
+    if (node === null || node === undefined) return;
+    if (typeof node !== 'object') {
+      const s = String(node);
+      if (s.toLowerCase().includes(lowerNeedle)) {
+        const preview = s.length > 160 ? s.slice(0, 160) + '…' : s;
+        hits.push(`${curPath} = ${JSON.stringify(preview)}`);
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length && hits.length < maxResults; i++) {
+        walk(node[i], `${curPath}[${i}]`);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (hits.length >= maxResults) break;
+      const nextPath = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? `${curPath}.${k}` : `${curPath}[${JSON.stringify(k)}]`;
+      if (k.toLowerCase().includes(lowerNeedle)) {
+        const valPreview = v !== null && typeof v === 'object'
+          ? (Array.isArray(v) ? `Array(${v.length})` : `Object(${Object.keys(v).length} keys)`)
+          : JSON.stringify(typeof v === 'string' && v.length > 120 ? v.slice(0, 120) + '…' : v);
+        hits.push(`${nextPath} (key命中) = ${valPreview}`);
+      }
+      walk(v, nextPath);
+    }
+  };
+  walk(val, '$');
+  return hits;
+}
+
+function diffJsonValues(a: unknown, b: unknown, maxResults: number): string[] {
+  const diffs: string[] = [];
+  const fmt = (v: unknown): string => {
+    if (v === undefined) return 'undefined';
+    const s = JSON.stringify(v);
+    return s && s.length > 120 ? s.slice(0, 120) + '…' : String(s);
+  };
+  const walk = (left: unknown, right: unknown, curPath: string) => {
+    if (diffs.length >= maxResults) return;
+    if (Object.is(left, right)) return;
+    if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) {
+      diffs.push(`~ ${curPath}: ${fmt(left)}  →  ${fmt(right)}`);
+      return;
+    }
+    if (Array.isArray(left) && Array.isArray(right)) {
+      const len = Math.max(left.length, right.length);
+      for (let i = 0; i < len && diffs.length < maxResults; i++) {
+        if (i >= left.length) diffs.push(`+ ${curPath}[${i}]: ${fmt(right[i])}`);
+        else if (i >= right.length) diffs.push(`- ${curPath}[${i}]: ${fmt(left[i])}`);
+        else walk(left[i], right[i], `${curPath}[${i}]`);
+      }
+      return;
+    }
+    const lo = left as Record<string, unknown>;
+    const ro = right as Record<string, unknown>;
+    const keys = [...new Set([...Object.keys(lo), ...Object.keys(ro)])];
+    for (const k of keys) {
+      if (diffs.length >= maxResults) break;
+      const nextPath = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? `${curPath}.${k}` : `${curPath}[${JSON.stringify(k)}]`;
+      if (!(k in lo)) diffs.push(`+ ${nextPath}: ${fmt(ro[k])}`);
+      else if (!(k in ro)) diffs.push(`- ${nextPath}: ${fmt(lo[k])}`);
+      else walk(lo[k], ro[k], nextPath);
+    }
+  };
+  walk(a, b, '$');
+  return diffs;
+}
+
+export async function executeJsonQuery(args: Record<string, unknown>, workspace?: string | null): Promise<string> {
+  const action = String(args.action || 'inspect').trim();
+  if (!['inspect', 'get', 'search', 'diff'].includes(action)) {
+    throw new Error(`不支持的 action: ${action}（可选：inspect / get / search / diff）`);
+  }
+  const base64 = args.base64_decode === true;
+  const gunzip = args.gunzip === true;
+  const maxResults = Math.min(200, Math.max(1, Math.floor(Number(args.max_results) || 60)));
+
+  const data = await loadJsonValue(args.input, args.file, { base64, gunzip, workspace, label: 'JSON 输入' });
+
+  if (action === 'inspect') {
+    const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(args.max_depth) || 3)));
+    const out = summarizeJsonTree(data, 0, maxDepth);
+    return spillLargeOutput(out, { toolName: 'json_query', maxChars: 32_000 });
+  }
+  if (action === 'get') {
+    const qPath = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!qPath) throw new Error('action="get" 缺少 path 参数（如 "data.rows[0].name" 或 "items[id=order_01]"）');
+    const res = evalJsonPath(data, qPath);
+    if (!res.matched) return `未匹配到路径：${qPath}`;
+    const formatted = JSON.stringify(res.value, null, 2);
+    return spillLargeOutput(formatted, { toolName: 'json_query', maxChars: 32_000 });
+  }
+  if (action === 'search') {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) throw new Error('action="search" 缺少 query 参数');
+    const hits = searchJsonRecursive(data, query, maxResults);
+    if (!hits.length) return `未在 JSON 中找到包含「${query}」的键或值`;
+    const body = `命中 ${hits.length} 处${hits.length >= maxResults ? `（已达上限 ${maxResults}）` : ''}：\n${hits.join('\n')}`;
+    return spillLargeOutput(body, { toolName: 'json_query', maxChars: 32_000 });
+  }
+
+  // diff
+  const cmpBase64 = typeof args.compare_base64_decode === 'boolean' ? args.compare_base64_decode : base64;
+  const cmpGunzip = typeof args.compare_gunzip === 'boolean' ? args.compare_gunzip : gunzip;
+  const other = await loadJsonValue(args.compare_input, args.compare_file, {
+    base64: cmpBase64,
+    gunzip: cmpGunzip,
+    workspace,
+    label: '对比 JSON (compare_input / compare_file)',
+  });
+  const diffs = diffJsonValues(data, other, maxResults);
+  if (!diffs.length) return '两份 JSON 结构与值完全一致（无差异）';
+  const body = `共发现 ${diffs.length} 处差异${diffs.length >= maxResults ? `（已达上限 ${maxResults}）` : ''}：\n${diffs.join('\n')}`;
+  return spillLargeOutput(body, { toolName: 'json_query', maxChars: 32_000 });
+}
+
+interface DiffOp {
+  type: 'eq' | 'del' | 'add';
+  line: string;
+  aLine?: number;
+  bLine?: number;
+}
+
+/** 轻量 LCS 逐行 diff（带大文件退化保护，避免 O(N*M) 内存爆炸） */
+function computeUnifiedOps(aLines: string[], bLines: string[], ignoreWs: boolean): DiffOp[] {
+  const norm = (s: string) => (ignoreWs ? s.trim() : s);
+  // 剥离共同前后缀，大幅缩小 DP 矩阵
+  let prefix = 0;
+  const minLen = Math.min(aLines.length, bLines.length);
+  while (prefix < minLen && norm(aLines[prefix]) === norm(bLines[prefix])) prefix++;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix
+    && norm(aLines[aLines.length - 1 - suffix]) === norm(bLines[bLines.length - 1 - suffix])
+  ) suffix++;
+
+  const ops: DiffOp[] = [];
+  for (let i = 0; i < prefix; i++) ops.push({ type: 'eq', line: aLines[i], aLine: i + 1, bLine: i + 1 });
+
+  const midA = aLines.slice(prefix, aLines.length - suffix);
+  const midB = bLines.slice(prefix, bLines.length - suffix);
+
+  if (midA.length * midB.length <= 2_500_000) {
+    const m = midA.length;
+    const n = midB.length;
+    const dp = new Uint32Array((m + 1) * (n + 1));
+    const width = n + 1;
+    for (let i = m - 1; i >= 0; i--) {
+      const aNorm = norm(midA[i]);
+      for (let j = n - 1; j >= 0; j--) {
+        if (aNorm === norm(midB[j])) dp[i * width + j] = dp[(i + 1) * width + (j + 1)] + 1;
+        else dp[i * width + j] = Math.max(dp[(i + 1) * width + j], dp[i * width + (j + 1)]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (norm(midA[i]) === norm(midB[j])) {
+        ops.push({ type: 'eq', line: midA[i], aLine: prefix + i + 1, bLine: prefix + j + 1 });
+        i++; j++;
+      } else if (dp[(i + 1) * width + j] >= dp[i * width + (j + 1)]) {
+        ops.push({ type: 'del', line: midA[i], aLine: prefix + i + 1 });
+        i++;
+      } else {
+        ops.push({ type: 'add', line: midB[j], bLine: prefix + j + 1 });
+        j++;
+      }
+    }
+    while (i < m) { ops.push({ type: 'del', line: midA[i], aLine: prefix + i + 1 }); i++; }
+    while (j < n) { ops.push({ type: 'add', line: midB[j], bLine: prefix + j + 1 }); j++; }
+  } else {
+    // 极大差异块直接输出增删段，保证线性时间和内存
+    for (let i = 0; i < midA.length; i++) ops.push({ type: 'del', line: midA[i], aLine: prefix + i + 1 });
+    for (let j = 0; j < midB.length; j++) ops.push({ type: 'add', line: midB[j], bLine: prefix + j + 1 });
+  }
+
+  for (let i = 0; i < suffix; i++) {
+    const ai = aLines.length - suffix + i;
+    const bi = bLines.length - suffix + i;
+    ops.push({ type: 'eq', line: aLines[ai], aLine: ai + 1, bLine: bi + 1 });
+  }
+  return ops;
+}
+
+export async function executeDiffFiles(args: Record<string, unknown>, workspace?: string | null): Promise<string> {
+  const rawA = typeof args.file_a === 'string' ? args.file_a.trim() : '';
+  const rawB = typeof args.file_b === 'string' ? args.file_b.trim() : '';
+  if (!rawA || !rawB) throw new Error('缺少 file_a 或 file_b 参数');
+  const absA = await resolveToolPath(rawA, workspace);
+  const absB = await resolveToolPath(rawB, workspace);
+  const [stA, stB] = await Promise.all([stat(absA).catch(() => null), stat(absB).catch(() => null)]);
+  if (!stA?.isFile()) throw new Error(`文件不存在：${absA}`);
+  if (!stB?.isFile()) throw new Error(`文件不存在：${absB}`);
+  if (stA.size > MAX_DEVTOOL_FILE_BYTES || stB.size > MAX_DEVTOOL_FILE_BYTES) {
+    throw new Error('单文件超过 8MB 上限，请改用更小范围对比');
+  }
+
+  let textA = (await readFile(absA, 'utf-8')).replace(/\r\n/g, '\n');
+  let textB = (await readFile(absB, 'utf-8')).replace(/\r\n/g, '\n');
+  if (args.format_json === true) {
+    try { textA = JSON.stringify(JSON.parse(textA), null, 2); } catch (e) { throw new Error(`file_a JSON 格式化失败：${(e as Error).message}`); }
+    try { textB = JSON.stringify(JSON.parse(textB), null, 2); } catch (e) { throw new Error(`file_b JSON 格式化失败：${(e as Error).message}`); }
+  }
+
+  const ignoreWs = args.ignore_whitespace === true;
+  const ctx = Math.min(10, Math.max(0, Math.floor(Number(args.context_lines ?? 3))));
+  const ops = computeUnifiedOps(textA.split('\n'), textB.split('\n'), ignoreWs);
+
+  let added = 0;
+  let removed = 0;
+  const changeIndices: number[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].type === 'add') { added++; changeIndices.push(i); }
+    else if (ops[i].type === 'del') { removed++; changeIndices.push(i); }
+  }
+  if (!changeIndices.length) {
+    return `两文件内容完全一致（${absA} vs ${absB}）`;
+  }
+
+  // 按 context_lines 合并相邻 hunk
+  const hunks: Array<[number, number]> = [];
+  for (const idx of changeIndices) {
+    const start = Math.max(0, idx - ctx);
+    const end = Math.min(ops.length - 1, idx + ctx);
+    if (hunks.length && start <= hunks[hunks.length - 1][1] + 1) {
+      hunks[hunks.length - 1][1] = Math.max(hunks[hunks.length - 1][1], end);
+    } else {
+      hunks.push([start, end]);
+    }
+  }
+
+  const out: string[] = [
+    `--- ${absA}`,
+    `+++ ${absB}`,
+    `变更统计：+${added} 行 / -${removed} 行（${hunks.length} 个差异块）`,
+  ];
+  for (const [start, end] of hunks) {
+    const slice = ops.slice(start, end + 1);
+    const firstA = slice.find((o) => o.aLine !== undefined)?.aLine ?? 1;
+    const firstB = slice.find((o) => o.bLine !== undefined)?.bLine ?? 1;
+    const countA = slice.filter((o) => o.type !== 'add').length;
+    const countB = slice.filter((o) => o.type !== 'del').length;
+    out.push(`@@ -${firstA},${countA} +${firstB},${countB} @@`);
+    for (const op of slice) {
+      const prefix = op.type === 'add' ? '+' : op.type === 'del' ? '-' : ' ';
+      out.push(`${prefix}${op.line}`);
+    }
+  }
+  return spillLargeOutput(out.join('\n'), { toolName: 'diff_files', maxChars: 40_000 });
+}
+
 export const devtoolsPlugin: PawPlugin<ServerToolExecCtx> = {
   name: 'devtools',
   tools: [
@@ -433,6 +910,16 @@ export const devtoolsPlugin: PawPlugin<ServerToolExecCtx> = {
       schema: TIMESTAMP_CONVERT_SCHEMA,
       meta: { readOnly: true, prunable: true },
       execute: async (args) => executeTimestampConvert(args),
+    },
+    {
+      schema: JSON_QUERY_SCHEMA,
+      meta: { readOnly: true, prunable: true },
+      execute: async (args, _id, ctx) => executeJsonQuery(args, ctx.workspace),
+    },
+    {
+      schema: DIFF_FILES_SCHEMA,
+      meta: { readOnly: true, prunable: true },
+      execute: async (args, _id, ctx) => executeDiffFiles(args, ctx.workspace),
     },
   ],
 };

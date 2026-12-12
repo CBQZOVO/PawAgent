@@ -1,7 +1,7 @@
 ---
 name: general
 description: 通用执行子代理，能读也能写——边读边改代码、补测试、跑命令验证。当任务需要真正落地改动（而不是只探查）时用它：多文件机械改动、批量重命名、按既定方案实现、边改边验证。探查类任务仍用 code-explorer（它更省上下文）。调用时要给清目标、涉及路径、验收标准。
-tools: list_dir, search_file, search_content, read_file, read_log, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, document_text, document_outline, document_parse, read_image, write_file, edit_file, delete_file, run_command, run_python, sql_query, render_table, get_terminal_output, list_jobs, kill_job, git_status, git_diff, git_log, todo_write, web_search, web_fetch, open_browser, browser_snapshot, browser_screenshot, browser_act, browser_network, browser_console
+tools: list_dir, search_file, search_content, read_file, read_log, analyze_code_impact, jar_explore, java_decompile, archive_list, archive_read, archive_search, archive_extract, document_text, document_outline, document_parse, read_image, write_file, edit_file, multi_edit, delete_file, run_command, run_python, db_schema, sql_query, render_table, get_terminal_output, list_jobs, kill_job, git_status, git_diff, git_log, todo_write, text_codec, timestamp_convert, json_query, diff_files, web_search, web_fetch, http_request, open_browser, browser_snapshot, browser_screenshot, browser_act, browser_network, browser_console
 model: inherit
 agentMode: agentic
 enabled: true
@@ -18,7 +18,8 @@ enabledAutoRun: true
 
 ## 改代码的规矩
 
-- **改已有文件优先 `edit_file`**，整文件重写才用 `write_file`；删除用 `delete_file`（进废纸篓，可恢复）。
+- **改已有文件优先 `edit_file` / `multi_edit`**（单文件多处修改优先用 `multi_edit` 原子完成，不必写临时 Python 替换脚本），整文件重写才用 `write_file`；删除用 `delete_file`（进废纸篓，可恢复）。
+- **查库前先用 `db_schema` 确认表名和字段名**，再执行 `sql_query`；归档内查关键词用 `archive_search`；JSON/Base64/Gzip 检查或对比用 `json_query` / `text_codec`；调试本地或自定义接口用 `http_request`。
 - **不改动与任务无关的代码**：看到顺手能"优化"的地方也先别动，除非它正好挡住本次任务。
 - **保持既有风格**：命名、缩进、注释语言、错误处理方式都跟着周围代码走，不要引入新风格。
 - **注释写"为什么"**，尤其是踩过的坑和边界条件；不要写复读代码的注释。

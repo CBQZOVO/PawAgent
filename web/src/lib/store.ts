@@ -33,7 +33,11 @@ export function saveSessions(sessions: Session[]): void {
       ...s,
       messages: s.messages.map((m: ViewMessage) => ({
         ...m,
-        attachments: m.attachments?.map((a) => ({ ...a, content: '' })),
+        attachments: m.attachments?.map((a) => ({
+          ...a,
+          // 已瘦身为轻量服务端 URL（~60B）的附件保留，便于离线/缓存首屏悬停预览；大体积 base64/正文置空
+          content: a.content.startsWith('/api/attachments/') ? a.content : '',
+        })),
         // 生图结果含几 MB base64：缓存里只留卡片不留正文（SQLite 才是真相源）
         content: m.content.map((b) =>
           b.type === 'tool-call' && b.output?.includes('data:image/') ? { ...b, output: undefined } : b),

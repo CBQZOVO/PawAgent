@@ -51,7 +51,7 @@ export function attachmentKey(name: string, size: number) {
 }
 
 export function inlineMediaSrc(content: string, mime: string) {
-  if (content.startsWith('data:') || content.startsWith('blob:')) return content;
+  if (content.startsWith('data:') || content.startsWith('blob:') || content.startsWith('/api/attachments/')) return content;
   return `data:${mime};base64,${content}`;
 }
 
@@ -201,6 +201,14 @@ async function readOne(f: File): Promise<Attachment> {
   let content: string;
   let size = f.size;
 
+  // 先取本机路径：桌面端拖入的 PDF 已有 localPath，直接走磁盘路径预览与落盘，
+  // 绝不再把几十 MB PDF base64 编码成 70MB+ 字符串塞进内存和 SQLite。
+  const desktop = (window as unknown as {
+    pawDesktop?: { getPathForFile?: (file: File) => string | undefined };
+  }).pawDesktop;
+  const localPath = desktop?.getPathForFile?.(f) ?? (f as File & { path?: string }).path;
+  const isPdf = /\.pdf$/i.test(f.name) || mime === 'application/pdf';
+
   if (isSvg) {
     // 模型厂商不接受 SVG → canvas 渲染成 PNG（2x 缩放）
     try {
@@ -226,8 +234,10 @@ async function readOne(f: File): Promise<Attachment> {
       content = await f.text();
       return { name, content: content.slice(0, 200000), size, mime: 'text/plain', kind: 'file' as const };
     }
-  } else if (isImage || (/\.pdf$/i.test(f.name) && f.size <= 64 * 1024 * 1024)) {
-    // 图片给视觉模型；PDF 只用于右侧面板内联预览，composeChatMessages 不会把正文发给模型。
+  } else if (isPdf && localPath) {
+    content = `[二进制文件：${f.name}，${humanSize(f.size)}，无法作为文本读取]`;
+  } else if (isImage || (isPdf && f.size <= 64 * 1024 * 1024)) {
+    // 图片给视觉模型；纯 Web 端（无 localPath）的 PDF 才读为 data URL，服务端保存时会自动落盘为轻量 URL。
     content = await new Promise<string>((res, reject) => {
       const r = new FileReader();
       r.onload = () => res(String(r.result));
@@ -241,12 +251,6 @@ async function readOne(f: File): Promise<Attachment> {
       : asText;
   }
 
-  // Electron 33 移除了 File.path，桌面端改由 preload 暴露 webUtils.getPathForFile；
-  // 兼容旧版 Electron 的 File.path。纯浏览器没有本机路径，附件正文不再进模型：文件附件只给模型“文件名、类型、大小、路径”和工具提示；模型需要内容时调用 document_text / document_outline / read_file。文本附件不会再把几百 MB 内容塞进上下文。
-  const desktop = (window as unknown as {
-    pawDesktop?: { getPathForFile?: (file: File) => string | undefined };
-  }).pawDesktop;
-  const localPath = desktop?.getPathForFile?.(f) ?? (f as File & { path?: string }).path;
   return {
     name,
     content: isImage || content.startsWith('data:') ? content : content.slice(0, 200000), // 图片/PDF base64 绝不截断

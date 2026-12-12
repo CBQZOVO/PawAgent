@@ -188,19 +188,27 @@ function parseSessionMeta(raw: string | null): SessionMeta {
   } catch { return {}; }
 }
 
-/** 存量会话一次性迁移（模块加载时执行）：
+/** 存量会话一次性迁移（通过 PRAGMA user_version 门控，避免每次启动全量读取数百 MB 会话 JSON）：
  *  - 旧版本把错误拼在 content 里 → 提取到独立 error 字段并翻译成人话；
  *  - 老定时任务会话没有 source 标记 → 用「首条用户消息 ≈ 任务 prompt」补标记。
- *  写回后读路径不再解析消息正文（列表接口零消息解析），migrate/infer 逻辑只活在这里。 */
+ *  逐条按 id 读取，绝不一次性把全库大 JSON 读进内存；完成后标记 user_version=1。 */
+const SESSION_SCHEMA_VERSION = 1;
 function migrateSessionsOnce(): void {
+  const versionRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  if ((versionRow?.user_version ?? 0) >= SESSION_SCHEMA_VERSION) return;
+
   const tasks = (db.prepare('SELECT data FROM tasks').all() as { data: string }[])
     .map((r) => { try { return JSON.parse(r.data) as { id: string; prompt: string }; } catch { return null; } })
     .filter((t): t is { id: string; prompt: string } => !!t);
-  const rows = db.prepare('SELECT id, messages, meta FROM sessions').all() as { id: string; messages: string; meta: string | null }[];
-  for (const r of rows) {
+  const stubs = db.prepare('SELECT id, meta FROM sessions').all() as { id: string; meta: string | null }[];
+  const getMsgStmt = db.prepare('SELECT messages FROM sessions WHERE id=?');
+  const updStmt = db.prepare('UPDATE sessions SET messages=?, meta=? WHERE id=?');
+  for (const stub of stubs) {
+    const rawRow = getMsgStmt.get(stub.id) as { messages?: string } | undefined;
+    if (!rawRow?.messages) continue;
     let msgs: ViewMessage[];
-    try { msgs = JSON.parse(r.messages) as ViewMessage[]; } catch { continue; }
-    const meta = parseSessionMeta(r.meta);
+    try { msgs = JSON.parse(rawRow.messages) as ViewMessage[]; } catch { continue; }
+    const meta = parseSessionMeta(stub.meta);
     let changed = false;
     msgs = msgs.map((raw) => {
       // 数据模型升级：content 从 string + tools 数组升成块数组（见 shared 的 ContentBlock）。
@@ -232,9 +240,9 @@ function migrateSessionsOnce(): void {
       }
     }
     if (!changed) continue;
-    db.prepare('UPDATE sessions SET messages=?, meta=? WHERE id=?')
-      .run(JSON.stringify(msgs), serializeSessionMeta({ ...meta, workspace, source, taskId }), r.id);
+    updStmt.run(JSON.stringify(msgs), serializeSessionMeta({ ...meta, workspace, source, taskId }), stub.id);
   }
+  db.exec(`PRAGMA user_version = ${SESSION_SCHEMA_VERSION}`);
 }
 migrateSessionsOnce();
 
@@ -252,6 +260,10 @@ export function getSession(id: string): Session | null {
   } : null;
 }
 
+const selSearchIndexStmt = db.prepare(
+  'SELECT rowid, msg_idx, message_id, role, text FROM session_search_index WHERE session_id=? ORDER BY msg_idx ASC, rowid ASC',
+);
+const delSearchRowStmt = db.prepare('DELETE FROM session_search_index WHERE rowid=?');
 const delSearchIndexStmt = db.prepare('DELETE FROM session_search_index WHERE session_id=?');
 const insSearchIndexStmt = db.prepare(
   'INSERT INTO session_search_index(session_id, msg_idx, message_id, role, text, text_lower) VALUES(?,?,?,?,?,?)',
@@ -259,22 +271,72 @@ const insSearchIndexStmt = db.prepare(
 const upsertSearchMetaStmt = db.prepare(`INSERT INTO session_search_meta(session_id, updated_at) VALUES(?,?)
   ON CONFLICT(session_id) DO UPDATE SET updated_at=excluded.updated_at`);
 
-/** 重建单个会话的轻量文本索引（仅普通会话的 user/assistant 纯文本，忽略工具输出与 task/subagent） */
+/** 增量同步单个会话的轻量文本索引（仅对发生变化的 user/assistant 文本行做 FTS5 增删，避免流式期间反复全量重建） */
 function reindexSessionMessages(
   sessionId: string,
   updatedAt: number,
   source: Session['source'] | undefined,
   messages: readonly ViewMessage[],
 ): void {
-  delSearchIndexStmt.run(sessionId);
-  if (source !== 'task' && source !== 'subagent') {
-    for (let i = 0; i < messages.length; i++) {
-      const m = messages[i];
-      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
-      const flat = messageText(m).replace(/\s+/g, ' ').trim();
-      if (!flat) continue;
-      insSearchIndexStmt.run(sessionId, i, m.id, m.role, flat, flat.toLowerCase());
+  if (source === 'task' || source === 'subagent') {
+    delSearchIndexStmt.run(sessionId);
+    upsertSearchMetaStmt.run(sessionId, updatedAt);
+    return;
+  }
+
+  const desired: Array<{ msgIdx: number; messageId: string; role: string; text: string }> = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+    const flat = messageText(m).replace(/\s+/g, ' ').trim();
+    if (!flat) continue;
+    desired.push({ msgIdx: i, messageId: m.id, role: m.role, text: flat });
+  }
+
+  const existing = selSearchIndexStmt.all(sessionId) as Array<{
+    rowid: number; msg_idx: number; message_id: string; role: string; text: string;
+  }>;
+
+  // 快路径：内容完全一致时零 FTS5 写入（长会话流式工具调用或改标题时最常见）
+  if (
+    existing.length === desired.length
+    && existing.every((row, idx) => {
+      const d = desired[idx];
+      return row.msg_idx === d.msgIdx && row.message_id === d.messageId && row.role === d.role && row.text === d.text;
+    })
+  ) {
+    upsertSearchMetaStmt.run(sessionId, updatedAt);
+    return;
+  }
+
+  // 仅增量更新发生变化的行（通常只是最新 1 条流式 assistant 消息）
+  const existingByKey = new Map<string, typeof existing[number]>();
+  const staleRowIds: number[] = [];
+  for (const row of existing) {
+    const key = `${row.msg_idx}:${row.message_id}:${row.role}`;
+    if (existingByKey.has(key)) staleRowIds.push(row.rowid);
+    else existingByKey.set(key, row);
+  }
+
+  const toInsert: typeof desired = [];
+  for (const d of desired) {
+    const key = `${d.msgIdx}:${d.messageId}:${d.role}`;
+    const prev = existingByKey.get(key);
+    if (prev && prev.text === d.text) {
+      existingByKey.delete(key);
+      continue;
     }
+    if (prev) {
+      staleRowIds.push(prev.rowid);
+      existingByKey.delete(key);
+    }
+    toInsert.push(d);
+  }
+  for (const leftover of existingByKey.values()) staleRowIds.push(leftover.rowid);
+
+  for (const rowid of staleRowIds) delSearchRowStmt.run(rowid);
+  for (const d of toInsert) {
+    insSearchIndexStmt.run(sessionId, d.msgIdx, d.messageId, d.role, d.text, d.text.toLowerCase());
   }
   upsertSearchMetaStmt.run(sessionId, updatedAt);
 }

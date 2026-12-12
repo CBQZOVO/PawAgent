@@ -5,7 +5,7 @@
 - **修 bug**：必须在最近的现有测试文件里加一条 regression guard，命名用 `回归：<现象>`。这条用例在修复前应当是红的；只改代码不加回归测试不算完成。
 - **加功能**：必须补一条 happy-path acceptance test，证明用户主路径能跑通。
 - **跨进程 / 跨 surface 的场景**（桌面壳 ↔ server ↔ web、SSE、Electron IPC）才放进 E2E；纯逻辑变体放到能复现问题的最低一层单测里。
-- 新建 `.test.ts` 文件必须同时加入对应包的 `package.json` 的 `test` 脚本，否则 CI 不会执行。`pnpm check:tests` 会检查这件事。
+- 新建测试文件放在对应包的 `tests/` 目录并命名为 `*.test.ts`，`scripts/run-tests.mjs` 会自动发现并执行；`pnpm check:tests` 会校验命名与入口，避免漏跑。
 - 用户可见流程有变化时，同步更新 `README.md` 的场景/命令清单，并在 PR 描述里写手工验证步骤。
 
 ## 写代码

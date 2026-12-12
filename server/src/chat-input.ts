@@ -117,7 +117,7 @@ function fileAttachmentBlock(a: Attachment): string {
     : /\.(png|jpe?g|bmp|gif|webp)$/i.test(a.name)
       ? '需要看图片内容时调用 read_image 按路径读取。'
       : /\.(zip|jar|skill)$/i.test(a.name)
-        ? '这是归档文件（.skill 本质是 zip）：先用 archive_list 看条目、archive_read 读单个文本条目；需要落盘解压时调用 archive_extract，jar 里的 class 要看源码用 java_decompile。不要用 read_file 硬读。'
+        ? '这是归档文件（.skill 本质是 zip）：先用 archive_list 看条目、archive_read 读单个文本条目；需要落盘解压时调用 archive_extract，jar 里的 class 要看结构或源码优先用 jar_explore（没有该工具时用 java_decompile）。不要用 read_file 硬读。'
         : '需要内容时调用 read_file。';
   return `<file name="${a.name}" mime="${a.mime}" size="${a.size}"${path}>已附加，正文未注入对话。${tool}</file>`;
 }

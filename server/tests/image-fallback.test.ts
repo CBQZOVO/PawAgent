@@ -119,7 +119,7 @@ await test('来源文件不存在时跳过，不抛错；没有附件时什么�
 });
 
 // ---------- 回归：二进制占位文案被当成附件正文落盘 ----------
-// （2026-12-03 会话 vu8bovak 实锤：IDE「添加到对话」引用 docx，fs-api 返回的
+// （历史教训：IDE「添加到对话」引用 docx 时，fs-api 返回的
 //   「（二进制文件，无法预览）」被 persistAttachments 当正文写成 36 字节假 docx，
 //   模型随后 document_outline 报「不是有效的 zip（OOXML）文件」白跑一轮）
 await test('回归：二进制占位文案（两种括号写法）都不落盘，不会生成假文件', async () => {
@@ -127,7 +127,7 @@ await test('回归：二进制占位文案（两种括号写法）都不落盘�
   try {
     const refs: Attachment[] = [
       // fs-api.ts readWorkspaceFile 的写法（IDE「添加到对话」走这条）
-      { name: '乐企接口开发手册.docx', content: '（二进制文件，无法预览）', size: 4459526, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'file' },
+      { name: '接口开发手册.docx', content: '（二进制文件，无法预览）', size: 4459526, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'file' },
       { name: '预览.png', content: '（二进制文件，可在 IDE 中预览）', size: 1024, mime: 'image/png', kind: 'file' },
       // web/src/lib/attachments.ts 的写法（本来就该被拦住，锁住不退化）
       { name: '日志.log.gz', content: '[二进制文件：日志.log.gz，1KB，无法作为文本读取]', size: 1024, mime: 'application/gzip', kind: 'file' },
@@ -329,7 +329,7 @@ await test('streamChat：模型调过工具后（数组末尾是 tool 消息）�
 });
 
 // ---------- 回归：多图请求里图片 part 没有标注，模型对不上 @image#N 对应哪张 ----------
-// （2026-12-03 会话 vu8bovak 实锤：两张截图都发到了，模型却整轮猜测 image#1/image#2 是哪张）
+// （历史教训：两张截图都发到了，但未按顺序标注时模型会整轮猜测 image#1/image#2 是哪张）
 await test('回归：多图请求里每个图片 part 前带 [图片N] 标注，顺序与 @image#N 一致', async () => {
   const bodies: any[] = [];
   const sse = 'data: {"choices":[{"delta":{"content":"ok"},"index":0}]}\n\ndata: [DONE]\n\n';

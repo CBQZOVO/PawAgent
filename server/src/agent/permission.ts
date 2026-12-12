@@ -61,9 +61,9 @@ const FORCE_ASK_TOOLS = new Set([
   'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
 ]);
 /** 无法静态判定副作用的工具与 Git 推送/回滚不能进跨工作区全局白名单；按工作区放行请写入 workspace-permissions.json */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'sql_query', 'browser_act', 'call_api', 'git_push', 'git_revert']);
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'sql_query', 'browser_act', 'call_api', 'http_request', 'git_push', 'git_revert']);
 /** 这些工具不能通过 allow_session 整工具常驻放行，确认卡上提供按工作区细粒度规则放行或单次允许 */
-const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', 'browser_act', ...FORCE_ASK_TOOLS]);
+const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', 'http_request', 'browser_act', ...FORCE_ASK_TOOLS]);
 
 export function sanitizeGlobalAllow(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -412,17 +412,36 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
       detail: `git revert --no-edit ${target}（只新增反向提交，不改写历史）`,
     };
   }
-  if (name === 'write_file' || name === 'edit_file' || name === 'delete_file') {
-    const action = name === 'write_file' ? '写入文件' : name === 'edit_file' ? '修改文件' : '删除文件';
+  if (name === 'write_file' || name === 'edit_file' || name === 'multi_edit' || name === 'delete_file') {
+    const action = name === 'write_file'
+      ? '写入文件'
+      : name === 'multi_edit'
+        ? '批量修改文件'
+        : name === 'edit_file'
+          ? '修改文件'
+          : '删除文件';
     const targetPath = String(args.path || '(未指定路径)');
     const extra = name === 'write_file' && typeof args.content === 'string'
       ? `\n内容长度：${args.content.length} 字符`
-      : name === 'edit_file' && typeof args.old_text === 'string'
-        ? `\n替换片段：${args.old_text.slice(0, 160)}${args.old_text.length > 160 ? '…' : ''}`
-        : '';
+      : name === 'edit_file' && typeof args.old_string === 'string'
+        ? `\n替换片段：${args.old_string.slice(0, 160)}${args.old_string.length > 160 ? '…' : ''}`
+        : name === 'multi_edit' && Array.isArray(args.edits)
+          ? `\n修改处数：${args.edits.length} 处`
+          : '';
     return {
       title: `${action}：${targetPath}`,
       detail: `路径：${targetPath}${extra}`,
+    };
+  }
+  if (name === 'http_request') {
+    const method = String(args.method || 'GET').toUpperCase();
+    const url = String(args.url || '');
+    const bodyPreview = args.body !== undefined
+      ? `\nBody：${(typeof args.body === 'string' ? args.body : JSON.stringify(args.body)).slice(0, 400)}`
+      : '';
+    return {
+      title: `发起 HTTP 请求：${method} ${url.slice(0, 80)}`,
+      detail: `${method} ${url}${bodyPreview}`,
     };
   }
   if (name === 'call_api') {

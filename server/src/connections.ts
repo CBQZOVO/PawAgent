@@ -395,7 +395,9 @@ export interface CallOptions {
 
 const MAX_CHARS = 16000;
 
-function buildUrl(conn: Connection, p: string, query?: Record<string, unknown>): URL {
+const PAGE_FILE_BASE_RE = /\.(?:html?|jsp|aspx|php|do)$/i;
+
+export function buildUrl(conn: Connection, p: string, query?: Record<string, unknown>): URL {
   const raw = String(p ?? '/').trim();
   if (/^[a-z]+:\/\//i.test(raw)) throw new Error('path 必须是相对路径，不能带协议（目标地址已由连接固定）');
   if (raw.startsWith('//')) throw new Error('path 不能以 // 开头');
@@ -404,10 +406,32 @@ function buildUrl(conn: Connection, p: string, query?: Record<string, unknown>):
   const rest = raw.replace(/^\/+/, '');
 
   const prefix = basePath.slice(1);
-  const alreadyPrefixed = !!prefix && (rest === prefix || rest.startsWith(prefix + '/'));
-  const url = alreadyPrefixed
-    ? new URL('/' + rest, base.origin)
-    : new URL(basePath + '/' + rest, base.origin);
+  const alreadyPrefixed = !!prefix && (
+    rest === prefix
+    || rest.startsWith(prefix + '/')
+    || rest.startsWith(prefix + '#')
+    || rest.startsWith(prefix + '?')
+  );
+  // 回归修复：
+  // 当连接的 baseUrl 本身指向门户 HTML 页面（如 .../web/index.html#/main）时，
+  // 调用 API 传 `/api/...` 不应拼成 `.../index.html/api/...`，而应按同源根路径或所在目录解析；
+  // 传 `/` 或空路径时仍保留原页面路径（供 open_browser / SSO 直达首页）。
+  const isPageBase = PAGE_FILE_BASE_RE.test(basePath);
+  let url: URL;
+  if (!rest) {
+    url = new URL(basePath || '/', base.origin);
+  } else if (alreadyPrefixed) {
+    url = new URL('/' + rest, base.origin);
+  } else if (isPageBase) {
+    if (raw.startsWith('/')) {
+      url = new URL('/' + rest, base.origin);
+    } else {
+      const baseDir = path.posix.dirname(basePath).replace(/\/+$/, '');
+      url = new URL((baseDir === '/' ? '' : baseDir) + '/' + rest, base.origin);
+    }
+  } else {
+    url = new URL(basePath + '/' + rest, base.origin);
+  }
   if (url.origin !== base.origin) throw new Error('path 越出了连接配置的域名');
   // 不做路径前缀校验：连接的 baseUrl 常常本身就是某个具体页面（如 …/index.html#/main），
   // Agent 传完整地址时 path 正好等于 basePath，校验会把它判成越界，逼 Agent 自己改 URL。

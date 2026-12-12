@@ -8,6 +8,7 @@ import {
   chipLabel,
   clearAttachments,
   createPastedTextAttachment,
+  inlineMediaSrc,
   isPastedTextAttachment,
   MAX_ATTACHMENTS,
   removeAttachment,
@@ -99,8 +100,8 @@ test('越界删除(-1 / 99)不崩溃', () => {
 // 回归：IDE 右键「添加到 Paw 对话」的 chip 只显示文件名，不显示整条相对路径
 test('回归：chip 只显示文件名，不显示路径', () => {
   assert.equal(
-    chipLabel('tax-off-incomecalcalcdraft-api/src/main/java/com/inspur/gs/tax/incomecalcalc/draft/api/entity/TaxjssjgsresultEntity.java'),
-    'TaxjssjgsresultEntity.java');
+    chipLabel('order-billing-api/src/main/java/com/example/order/billing/api/entity/OrderSummaryEntity.java'),
+    'OrderSummaryEntity.java');
   // 代码片段：行号范围要保留
   assert.equal(chipLabel('src/main/java/com/foo/Bar.java:36-42'), 'Bar.java:36-42');
   // 文件夹：保留尾斜杠
@@ -133,8 +134,8 @@ test('长文本粘贴折叠：多行/超长文本自动封装为 [粘贴文本] 
 test('回归：队列展示文本剥离已渲染成 chip 的附件占位符，不再出现 @"image.png" 重复展示', () => {
   const atts = [img('image.png', 100), img('image.png', 200), img('image.png', 300)];
   assert.equal(
-    stripAttachmentPlaceholdersForDisplay('@"image.png"@"image.png"@"image.png"页面没生效，然后算税详情页', atts),
-    '页面没生效，然后算税详情页',
+    stripAttachmentPlaceholdersForDisplay('@"image.png"@"image.png"@"image.png"页面没生效，然后订单详情页', atts),
+    '页面没生效，然后订单详情页',
   );
   // 只有附件没有正文时返回空串，避免留出空白文本节点
   assert.equal(stripAttachmentPlaceholdersForDisplay('@"image.png"', [img('image.png', 100)]), '');
@@ -153,7 +154,7 @@ test('回归：粘贴图片或文件后切换会话再切回，附件与占位�
     attachments: [pastedImg, pastedFile],
     skillIds: ['paw-doc'],
     referencedSessions: [{ sessionId: 'session-ref', title: '参考会话' }],
-    connectionCode: 'crm',
+    connectionCode: 'demo_api',
   });
   assert.equal(toB.text, '');
   assert.deepEqual(toB.attachments, []);
@@ -167,7 +168,7 @@ test('回归：粘贴图片或文件后切换会话再切回，附件与占位�
   assert.deepEqual(names(backToA.attachments), ['image.png', 'SKILL.md']);
   assert.deepEqual(backToA.skillIds, ['paw-doc']);
   assert.deepEqual(backToA.referencedSessions, [{ sessionId: 'session-ref', title: '参考会话' }]);
-  assert.equal(backToA.connectionCode, 'crm');
+  assert.equal(backToA.connectionCode, 'demo_api');
   assert.equal(drafts.has('session-b'), false, '空草稿不留脏记录');
 
   // 3. 验证恢复后的文本 + 附件能被编辑器正确解析为 chip，而不是退化为纯文本 @"image.png"
@@ -175,6 +176,15 @@ test('回归：粘贴图片或文件后切换会话再切回，附件与占位�
   assert.ok(segs, '应成功匹配附件占位符');
   const attSegs = segs.filter((s) => s.kind === 'chip');
   assert.deepEqual(attSegs.map((s) => s.att.name), ['image.png', 'SKILL.md']);
+});
+
+test('回归：inlineMediaSrc 支持已落盘的 /api/attachments/... 轻量 URL', () => {
+  assert.equal(
+    inlineMediaSrc('/api/attachments/s1/abcdef123456-shot.png', 'image/png'),
+    '/api/attachments/s1/abcdef123456-shot.png',
+  );
+  assert.equal(inlineMediaSrc('data:image/png;base64,AAA', 'image/png'), 'data:image/png;base64,AAA');
+  assert.equal(inlineMediaSrc('AAAA', 'image/png'), 'data:image/png;base64,AAAA');
 });
 
 console.log(`\n${pass} 通过`);

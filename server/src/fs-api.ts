@@ -11,7 +11,7 @@ import { executeFsTool } from './tools/fs.js';
 import { templateForFile } from './tools/file-templates.js';
 import { buildShellEnv } from './tools/background.js';
 
-// IDE 文件树是按需懒加载单层目录，不隐藏 dist/build/out（补丁包与构建产物目录常需在树中直接查看）；
+// IDE 文件树是按需懒加载单层目录，不隐藏 dist/build/out（构建产物目录常需在树中直接查看）；
 // 仅跳过体量巨大或纯内部机制目录。
 const SKIP = new Set(['node_modules', '.git', '.next', '.nuxt',
   'coverage', '__pycache__', '.venv', 'venv', 'target', '.idea', '.gradle', '.paw-trash']);
@@ -32,7 +32,7 @@ export interface TreeResult {
   truncated: boolean;
   /** 该目录下的真实总项数（截断时前端据此提示「共 N 项」） */
   total: number;
-  /** Java 包连续单子目录折叠后的显示名，如 com.inspures.demo */
+  /** Java 包连续单子目录折叠后的显示名，如 com.example.demo */
   prefix?: string;
   /** 折叠后条目实际所在的目录（新建文件应以这里为父目录） */
   listedRoot?: string;
@@ -74,7 +74,7 @@ function isPackageSegment(name: string): boolean {
 }
 
 /**
- * 连续单子目录的 Java 包折叠：com/inspures/demo/api → 节点 com.inspures.demo，子项 api/core。
+ * 连续单子目录的 Java 包折叠：com/example/demo/api → 节点 com.example.demo，子项 api/core。
  * 只在“当前目录只有一个可见包子目录且没有其他可见项”时继续，遇到分叉或读取失败立即停。
  */
 async function collapseJavaPackage(root: string, dir: string, items: Dirent[]) {
@@ -103,7 +103,7 @@ async function collapseJavaPackage(root: string, dir: string, items: Dirent[]) {
 /**
  * 列目录单层。
  *
- * filter：大目录必须能搜。真实项目里存在 6300+ 子目录的扁平模块目录（CRM/igix），
+ * filter：大目录必须能搜。真实项目里存在数千子目录的扁平模块目录（超大型单体仓库），
  * 按字母截断到 400 等于 c 之后的模块永远点不到。有 filter 时先过滤再截断，
  * 用户输入几个字母就能定位到任意深处的模块。
  */

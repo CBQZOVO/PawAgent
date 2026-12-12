@@ -11,29 +11,29 @@ function test(name: string, fn: () => void) {
 test('Java 类文件输出完整路径、相对工作区、相对源码根、包路径、完整类名与 import', () => {
   const f = buildEntryPathFormats(
     '/ws/erp',
-    '/ws/erp/erp-order/src/main/java/com/inspures/erp/OrderService.java',
+    '/ws/erp/erp-order/src/main/java/com/example/erp/OrderService.java',
     false,
   );
-  assert.equal(f.absolute, '/ws/erp/erp-order/src/main/java/com/inspures/erp/OrderService.java');
-  assert.equal(f.relative, 'erp-order/src/main/java/com/inspures/erp/OrderService.java');
-  assert.equal(f.sourceRootRelative, 'com/inspures/erp/OrderService.java');
-  assert.equal(f.javaPackage, 'com.inspures.erp');
-  assert.equal(f.javaFqn, 'com.inspures.erp.OrderService');
-  assert.equal(f.javaImport, 'import com.inspures.erp.OrderService;');
+  assert.equal(f.absolute, '/ws/erp/erp-order/src/main/java/com/example/erp/OrderService.java');
+  assert.equal(f.relative, 'erp-order/src/main/java/com/example/erp/OrderService.java');
+  assert.equal(f.sourceRootRelative, 'com/example/erp/OrderService.java');
+  assert.equal(f.javaPackage, 'com.example.erp');
+  assert.equal(f.javaFqn, 'com.example.erp.OrderService');
+  assert.equal(f.javaImport, 'import com.example.erp.OrderService;');
   assert.equal(f.name, 'OrderService.java');
   assert.equal(f.stem, 'OrderService');
-  assert.equal(f.fileUri, 'file:///ws/erp/erp-order/src/main/java/com/inspures/erp/OrderService.java');
+  assert.equal(f.fileUri, 'file:///ws/erp/erp-order/src/main/java/com/example/erp/OrderService.java');
 });
 
 test('Java 包目录输出包路径（不含类名和 import）', () => {
   const f = buildEntryPathFormats(
     '/ws/erp',
-    '/ws/erp/src/test/java/com/inspures/demo',
+    '/ws/erp/src/test/java/com/example/demo',
     true,
   );
-  assert.equal(f.relative, 'src/test/java/com/inspures/demo');
-  assert.equal(f.sourceRootRelative, 'com/inspures/demo');
-  assert.equal(f.javaPackage, 'com.inspures.demo');
+  assert.equal(f.relative, 'src/test/java/com/example/demo');
+  assert.equal(f.sourceRootRelative, 'com/example/demo');
+  assert.equal(f.javaPackage, 'com.example.demo');
   assert.equal(f.javaFqn, undefined);
   assert.equal(f.javaImport, undefined);
   assert.equal(f.name, 'demo');

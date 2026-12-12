@@ -8,7 +8,7 @@ import { ToolOutputText, ToolStatusDot } from './shared';
 export const cardMeta: ToolCardMeta = {
   name: 'archive',
   order: 56,
-  toolNames: ['archive_list', 'archive_read', 'archive_extract'],
+  toolNames: ['archive_list', 'archive_read', 'archive_search', 'archive_extract'],
 };
 
 /** archive_list / archive_read / archive_extract 专用卡片 */

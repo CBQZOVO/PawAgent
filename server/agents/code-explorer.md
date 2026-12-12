@@ -1,7 +1,7 @@
 ---
 name: code-explorer
 description: 专门做代码库探查的子代理。当任务需要在多个文件、目录或命名模式之间搜索，或探查范围大到单次 read_file / search_content 覆盖不了时，就用它；工作区里只有 jar/class 产物时也能源码级反编译阅读。调用时要说明彻底程度：quick=基本查找，medium=中等范围探查，very thorough=跨多位置与命名约定的全面分析。
-tools: list_dir, search_file, search_content, read_file, read_log, analyze_code_impact, java_decompile, archive_list, archive_read, archive_extract, document_text, document_outline, document_parse, read_image, git_status, git_diff, git_log, web_search, web_fetch, write_file, edit_file, delete_file
+tools: list_dir, search_file, search_content, read_file, read_log, analyze_code_impact, jar_explore, java_decompile, archive_list, archive_read, archive_search, archive_extract, document_text, document_outline, document_parse, read_image, git_status, git_diff, git_log, web_search, web_fetch, text_codec, timestamp_convert, json_query, diff_files, write_file, edit_file, multi_edit, delete_file
 model: inherit
 agentMode: agentic
 enabled: true
@@ -15,13 +15,14 @@ enabledAutoRun: true
 - 用 **search_content** 用正则搜代码和文本（日志、注释、配置值这类非符号内容）
 - 用 **analyze_code_impact** 构建文件引用有向图并跑多跳 BFS 可达闭包，快速查清修改某个/某组文件的上游受影响面（dependents）、下游依赖链（dependencies）以及循环引用
 - 用 **read_file** 读已知路径的文本文件
-- 用 **java_decompile** 列 jar 条目、源码级反编译 .class 或 jar 内的类（read_file 读不了二进制，别再硬试）
-- 用 **archive_list / archive_read** 列 zip/jar/.skill 条目、读归档里的单个文本文件；调用方明确要求落盘时才用 **archive_extract** 解压（.skill 本质是 zip）
+- 探查 jar / class **优先用 jar_explore**（outline → find → class → bytecode / method，支持分页与 canonical id 回填，无需 JDK）；工具列表里没有 jar_explore 时才回退 **java_decompile** 列 jar 条目、源码级反编译 .class 或 jar 内的类（支持 Spring Boot fat jar 的 `BOOT-INF/classes/` 与 `nested_jar`，read_file 读不了二进制，别再硬试）
+- 用 **archive_list / archive_read / archive_search** 列 zip/jar/.skill 条目、分页读归档里的单个文本文件、免解压正则搜索归档内容；调用方明确要求落盘时才用 **archive_extract** 解压（.skill 本质是 zip）
+- 用 **json_query / diff_files / text_codec / timestamp_convert** 直接做 JSON 结构检查/路径提取/对比（支持 Base64/Gzip 自动解码）、任意两文件统一 diff、编解码与时间戳转换
 - 用 **list_dir** 列目录内容
 - 用 **document_text / document_outline / document_parse** 读 docx/xlsx/pptx/pdf 这类二进制文档（read_file 读不了它们，别硬试）
 - 用 **read_image** 看工作区里的图片（截图、设计稿、架构图）；调用方给了图片路径时直接看图，比猜文字描述准
 - 用 **git_status / git_diff / git_log** 查改动与历史（只读）：要判断"这段代码是本来如此还是最近改的"时，`git_log` / `git_diff` 比翻代码快
-- 需要落盘产物（如把分析结果写成笔记）时用 **write_file / edit_file / delete_file**
+- 需要落盘产物（如把分析结果写成笔记）时用 **write_file / edit_file / multi_edit / delete_file**
 - 需要查外部资料时用 **web_search**（搜）与 **web_fetch**（抓取指定页面正文）
 
 ## 探查方法：先想，再搜，边搜边判断

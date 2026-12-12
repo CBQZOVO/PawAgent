@@ -15,13 +15,13 @@ const test = (label: string, fn: () => void) => {
 
 test('回归：search_content 带上下文输出按文件分组并折叠重复绝对路径', () => {
   const raw = [
-    '/Users/bollo/.paw/skill/idp-dev-kit/SKILL.md-13- ',
-    '/Users/bollo/.paw/skill/idp-dev-kit/SKILL.md:14: ## 执行约定',
-    '/Users/bollo/.paw/skill/idp-dev-kit/SKILL.md-15- ',
+    '/Users/dev/.paw/skill/demo-kit/SKILL.md-13- ',
+    '/Users/dev/.paw/skill/demo-kit/SKILL.md:14: ## 执行约定',
+    '/Users/dev/.paw/skill/demo-kit/SKILL.md-15- ',
     '--',
-    '/Users/bollo/.paw/skill/idp-dev-kit/SKILL.md-22- ',
-    '/Users/bollo/.paw/skill/idp-dev-kit/SKILL.md:23: ## 0. 目录结构',
-    '/Users/bollo/.paw/skill/idp-dev-kit/SKILL.md-24- ',
+    '/Users/dev/.paw/skill/demo-kit/SKILL.md-22- ',
+    '/Users/dev/.paw/skill/demo-kit/SKILL.md:23: ## 0. 目录结构',
+    '/Users/dev/.paw/skill/demo-kit/SKILL.md-24- ',
   ].join('\n');
 
   const res = parseSearchContentOutput(raw);
@@ -29,7 +29,7 @@ test('回归：search_content 带上下文输出按文件分组并折叠重复�
   assert.equal(res.files.length, 1);
   assert.equal(res.totalMatches, 2);
   assert.equal(res.files[0].fileName, 'SKILL.md');
-  assert.equal(res.files[0].dirDisplay, '~/.paw/skill/idp-dev-kit');
+  assert.equal(res.files[0].dirDisplay, '~/.paw/skill/demo-kit');
   assert.equal(res.files[0].hunks.length, 2);
   assert.equal(res.files[0].hunks[0][1].lineNo, 14);
   assert.equal(res.files[0].hunks[0][1].isMatch, true);
@@ -39,12 +39,12 @@ test('回归：search_content 带上下文输出按文件分组并折叠重复�
 
 test('多文件命中时自动去掉公共根目录并保留相对路径', () => {
   const raw = [
-    '/Users/bollo/proj/src/a/foo.ts:10: const x = 1;',
-    '/Users/bollo/proj/src/b/bar.ts:20: const y = 2;',
+    '/Users/dev/proj/src/a/foo.ts:10: const x = 1;',
+    '/Users/dev/proj/src/b/bar.ts:20: const y = 2;',
     '… 命中超过 200 条，已截断（缩小范围）',
   ].join('\n');
 
-  const res = parseSearchContentOutput(raw, '/Users/bollo/proj');
+  const res = parseSearchContentOutput(raw, '/Users/dev/proj');
   assert.ok(res);
   assert.equal(res.files.length, 2);
   assert.equal(res.files[0].dirDisplay, 'src/a');
@@ -85,11 +85,11 @@ test('回归：splitMatchHighlights 在 fixedStrings=true 时正确高亮含正�
 
 test('parseSearchContentOutput 支持 files_with_matches 与 count 输出模式', () => {
   const filesOut = [
-    '/Users/bollo/proj/src/a.ts',
-    '/Users/bollo/proj/src/sub/b.ts',
+    '/Users/dev/proj/src/a.ts',
+    '/Users/dev/proj/src/sub/b.ts',
     '… 命中文件超过 200 个，已截断（缩小 path 或加 glob 过滤）',
   ].join('\n');
-  const resFiles = parseSearchContentOutput(filesOut, '/Users/bollo/proj', 'files_with_matches');
+  const resFiles = parseSearchContentOutput(filesOut, '/Users/dev/proj', 'files_with_matches');
   assert.ok(resFiles);
   assert.equal(resFiles.mode, 'files_with_matches');
   assert.equal(resFiles.files.length, 2);
@@ -99,10 +99,10 @@ test('parseSearchContentOutput 支持 files_with_matches 与 count 输出模式'
   assert.ok(resFiles.truncatedNote?.includes('200'));
 
   const countOut = [
-    '/Users/bollo/proj/src/a.ts: 12',
-    '/Users/bollo/proj/src/b.ts: 3',
+    '/Users/dev/proj/src/a.ts: 12',
+    '/Users/dev/proj/src/b.ts: 3',
   ].join('\n');
-  const resCount = parseSearchContentOutput(countOut, '/Users/bollo/proj', 'count');
+  const resCount = parseSearchContentOutput(countOut, '/Users/dev/proj', 'count');
   assert.ok(resCount);
   assert.equal(resCount.mode, 'count');
   assert.equal(resCount.totalMatches, 15);

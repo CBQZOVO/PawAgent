@@ -118,17 +118,17 @@ await test('主路径：open_browser 命中已配置 SSO 的系统 URL 时自动
   ]);
 
   try {
-    const matched = matchConnectionByUrl('http://127.0.0.1:19876/apps/fastdweb/card?id=42');
+    const matched = matchConnectionByUrl('http://127.0.0.1:19876/apps/demo-app/card?id=42');
     assert.ok(matched);
     assert.equal(matched.conn.code, connCode);
     assert.equal(matched.hasSso, true);
-    assert.equal(matched.path, '/apps/fastdweb/card');
+    assert.equal(matched.path, '/apps/demo-app/card');
     assert.equal(matched.query.id, '42');
 
     const openTool = webPlugin.tools.find((t) => t.schema.name === 'open_browser')!;
     const emitted: unknown[] = [];
     const out = await openTool.execute(
-      { url: 'http://127.0.0.1:19876/apps/fastdweb/card?id=42' },
+      { url: 'http://127.0.0.1:19876/apps/demo-app/card?id=42' },
       'call-1',
       {
         workspace: process.cwd(),
@@ -238,7 +238,7 @@ await test('主路径：browser_screenshot 在视觉模型下直接附带截图�
   const jsonOutput = JSON.stringify({
     tabId: 2,
     url: 'http://localhost:5200/#/main',
-    title: '企业数字化云平台',
+    title: '示例管理后台',
     screenshotPath: fakePngPath,
     width: 1280,
     height: 800,
@@ -525,7 +525,7 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
         method: 'POST',
         url: 'https://app.test/api/calc?year=2026',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer topsecret' },
-        postData: '{"tax":100}',
+        postData: '{"amount":100}',
       },
     });
     dbg1.emit('message', {}, 'Network.responseReceived', {
@@ -559,7 +559,7 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
     const apiEntry = harJson.log.entries[2];
     assert.equal(apiEntry.request.method, 'POST');
     assert.deepEqual(apiEntry.request.queryString, [{ name: 'year', value: '2026' }]);
-    assert.equal(apiEntry.request.postData.text, '{"tax":100}');
+    assert.equal(apiEntry.request.postData.text, '{"amount":100}');
     assert.equal(
       apiEntry.request.headers.find((h: { name: string }) => h.name === 'Authorization')?.value,
       '[redacted]',
@@ -573,7 +573,7 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
 
     // 7. 抓包改包主路径：规则 Mock / 规则改响应（JSON Patch + 剥离压缩头）/ 手动断点拦截与放行 / 重放列表与详情
     const interceptUtils = createRequire(import.meta.url)(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../desktop/src/intercept-utils.cjs'));
-    assert.equal(interceptUtils.matchesUrlFilter('/api/tax/*', 'https://app.test/api/tax/calc?id=1'), true);
+    assert.equal(interceptUtils.matchesUrlFilter('/api/orders/*', 'https://app.test/api/orders/calc?id=1'), true);
     assert.equal(
       interceptUtils.applyBodyModification('{"a":1,"nested":{"x":1,"y":2}}', 'json_patch', '{"nested":{"x":99}}'),
       '{"a":1,"nested":{"x":99,"y":2}}',
@@ -660,7 +660,7 @@ await test('主路径：startBrowserBridge 完整串联 network 脱敏/过滤、
     assert.equal(recent.items.length, 1);
     const detail = await handle.getRequestDetail(10, 'api-1');
     assert.equal(detail.method, 'POST');
-    assert.equal(detail.body, '{"tax":100}');
+    assert.equal(detail.body, '{"amount":100}');
     assert.ok(detail.headersText.includes('Authorization: Bearer topsecret'));
 
     // 8. 回归：browser_act(viewport) 与 browser_screenshot(width/height/mobile) 原生支持 CDP 视口模拟，无需外部脚本
@@ -987,6 +987,206 @@ await test('主路径：listConsole 读取控制台日志并支持级别过滤�
     assert.deepEqual(handle.listConsole(9999).items, []);
   } finally {
     handle.stop();
+  }
+});
+
+// 回归：2026-12-09 会话实锤，Angular 页面内 browser_act(action="eval") 返回 ZoneAwarePromise 会被序列化成
+// {"__zone_symbol__state": null}，不写 return 拿不到结果，页面异常也被吞成笼统的 Script failed to execute。
+await test('回归：browser_act eval 自动解包类 Angular ZoneAwarePromise thenable、支持无 return 单表达式并透传真实异常消息', async () => {
+  // 1) 无 return 单表达式自动求值返回
+  const exprRes = await (0, eval)(bridgeMod.buildEvalScript('10 + 32'));
+  assert.deepEqual(exprRes, { __pawOk: true, value: 42 });
+
+  // 2) 类 Angular ZoneAwarePromise 自定义 thenable 自动解包为真实解析值
+  const zoneScript = bridgeMod.buildEvalScript(`
+    const zoneLike = {
+      __zone_symbol__state: null,
+      then(resolve) { setTimeout(() => resolve({ ok: true, rows: [1, 2] }), 5); }
+    };
+    return zoneLike;
+  `);
+  const zoneRes = await (0, eval)(zoneScript);
+  assert.deepEqual(zoneRes, { __pawOk: true, value: { ok: true, rows: [1, 2] } });
+
+  // 3) 页面内异常透传真实错误消息
+  const errRes = await (0, eval)(bridgeMod.buildEvalScript('throw new Error("页面表单校验失败")'));
+  assert.equal(errRes.__pawOk, false);
+  assert.equal(errRes.error, '页面表单校验失败');
+
+  // 4) wrapSafePageScript 同样透传同步异常消息
+  const safeErr = (0, eval)(bridgeMod.wrapSafePageScript('throw new Error("未找到节点 ref=9")'));
+  assert.deepEqual(safeErr, { __pawOk: false, error: '未找到节点 ref=9' });
+});
+
+await test('回归：DOM_TRAVERSAL_HELPER 支持 :has-text(...) 与 text=... 伪选择器且正则转义正确', () => {
+  type MockEl = {
+    nodeType: number;
+    tag: string;
+    innerText: string;
+    textContent: string;
+    children: MockEl[];
+    getAttribute: (k: string) => string | null;
+    getBoundingClientRect: () => { width: number; height: number };
+    ownerDocument?: { defaultView: { getComputedStyle: () => { display: string; visibility: string; opacity: string } } };
+  };
+  const win = { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) };
+  const makeEl = (tag: string, text: string, children: MockEl[] = []): MockEl => ({
+    nodeType: 1,
+    tag,
+    innerText: text,
+    textContent: text,
+    children,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ width: 80, height: 32 }),
+    ownerDocument: { defaultView: win },
+  });
+  const btnSave = makeEl('button', '保存   草稿');
+  const btnSubmit = makeEl('button', '确认提交');
+  const wrapper = makeEl('div', '保存 草稿 确认提交', [btnSave, btnSubmit]);
+  const mockRoot = {
+    querySelectorAll: (sel: string) => {
+      if (sel === '*') return [wrapper, btnSave, btnSubmit];
+      if (sel === 'button') return [btnSave, btnSubmit];
+      if (sel === 'div') return [wrapper];
+      return [];
+    },
+    querySelector: (sel: string) => (sel === '#save' ? btnSave : null),
+  };
+
+  const runner = new Function('document', 'window', `${bridgeMod.DOM_TRAVERSAL_HELPER}; return { queryWithPseudo };`);
+  const { queryWithPseudo } = runner(mockRoot, win) as { queryWithPseudo: (r: unknown, s: string) => MockEl | null };
+
+  assert.equal(queryWithPseudo(mockRoot, 'button:has-text("保存 草稿")'), btnSave, ':has-text 应归一化空白并命中');
+  assert.equal(queryWithPseudo(mockRoot, 'span:has-text("不存在"), button:has-text("确认提交")'), btnSubmit, '多候选逗号分隔应命中后者');
+  assert.equal(queryWithPseudo(mockRoot, 'text=确认提交'), btnSubmit, 'text=... 应优先命中叶子元素而非外层 wrapper');
+  assert.equal(queryWithPseudo(mockRoot, '#save'), btnSave, '标准 CSS 选择器仍正常');
+});
+
+await test('回归：Retina 屏默认视口截图超过 1600px 宽时自动等比缩放，避免发送 3700px 超大 PNG 拖慢视觉模型', async () => {
+  const mockApp = new EventEmitter();
+  const tmpBridgeFile = path.join(dataDir, 'test-bridge-retina.json');
+  const tmpHarDir = path.join(dataDir, 'har-retina');
+  let resizedWidth: number | null = null;
+
+  const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async () => ({});
+  wc.id = 88;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://app.test/retina';
+  wc.getTitle = () => 'Retina 页';
+  wc.capturePage = async () => ({
+    getSize: () => ({ width: 3730, height: 2533 }),
+    resize: (opts: { width: number }) => {
+      resizedWidth = opts.width;
+      return {
+        getSize: () => ({ width: opts.width, height: 1087 }),
+        toPNG: () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      };
+    },
+    toPNG: () => Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+  });
+
+  const handle = bridgeMod.startBrowserBridge(mockApp, { bridgeFile: tmpBridgeFile, harDir: tmpHarDir });
+  const info = await handle.ready;
+  mockApp.emit('web-contents-created', {}, wc);
+
+  try {
+    const shot = JSON.parse(await executeBrowserControl('browser_screenshot', { tab_id: 88 }, undefined, info));
+    assert.equal(resizedWidth, 1600, '宽于 1600px 的默认视口截图应自动缩放到 1600px');
+    assert.equal(shot.width, 1600);
+    assert.equal(shot.height, 1087);
+    assert.ok(existsSync(shot.screenshotPath));
+    rmSync(shot.screenshotPath, { force: true });
+  } finally {
+    handle.stop();
+  }
+});
+
+await test('主路径：http_request 支持 GET/POST JSON、跨源重定向剥离敏感头，且受权限系统保护', async () => {
+  const { executeHttpRequest } = await import('../src/tools/http-request.js');
+  const httpTool = webPlugin.tools.find((t) => t.schema.name === 'http_request');
+  assert.ok(httpTool, 'webPlugin 应注册 http_request');
+  assert.equal(typeof httpTool!.meta?.mutating, 'function');
+  const isMut = httpTool!.meta!.mutating as (args: Record<string, unknown>) => boolean;
+  assert.equal(isMut({ method: 'GET' }), false);
+  assert.equal(isMut({ method: 'HEAD' }), false);
+  assert.equal(isMut({ method: 'POST' }), true);
+  assert.deepEqual(sanitizeGlobalAllow(['read_file', 'http_request']), ['read_file']);
+  const prompt = formatApprovalPrompt('http_request', { method: 'POST', url: 'http://localhost:5200/api/orders', body: { id: 1 } });
+  assert.match(prompt.title, /POST/);
+  assert.match(prompt.detail, /localhost:5200\/api\/orders/);
+
+  let targetHeaders: Record<string, string | string[] | undefined> = {};
+  const srvTarget = http.createServer((req, res) => {
+    targetHeaders = req.headers;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ redirected: true, url: req.url }));
+  });
+  await new Promise<void>((resolve) => srvTarget.listen(0, '127.0.0.1', resolve));
+  const targetPort = (srvTarget.address() as { port: number }).port;
+
+  const srvMain = http.createServer((req, res) => {
+    if (req.url?.startsWith('/echo')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.from(c)));
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-Trace-Id': 'tr-http' });
+        res.end(JSON.stringify({
+          method: req.method,
+          url: req.url,
+          contentType: req.headers['content-type'],
+          custom: req.headers['x-demo'],
+          body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf-8')) : null,
+        }));
+      });
+      return;
+    }
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${targetPort}/landed` });
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise<void>((resolve) => srvMain.listen(0, '127.0.0.1', resolve));
+  const mainPort = (srvMain.address() as { port: number }).port;
+
+  try {
+    const getOut = await executeHttpRequest({
+      url: `http://127.0.0.1:${mainPort}/echo`,
+      query: { page: 2, tag: 'demo' },
+      headers: { 'X-Demo': 'paw' },
+    });
+    assert.match(getOut, /GET .*200/);
+    assert.match(getOut, /"page=2&tag=demo"|"url": "\/echo\?page=2&tag=demo"/);
+    assert.match(getOut, /"custom": "paw"/);
+    assert.match(getOut, /x-trace-id: tr-http/);
+
+    const postOut = await executeHttpRequest({
+      url: `http://127.0.0.1:${mainPort}/echo`,
+      method: 'POST',
+      body: { amount: 100 },
+    });
+    assert.match(postOut, /"contentType": "application\/json"/);
+    assert.match(postOut, /"amount": 100/);
+
+    const redirOut = await executeHttpRequest({
+      url: `http://127.0.0.1:${mainPort}/redirect`,
+      headers: { Authorization: 'Bearer secret', Cookie: 'sid=1', 'X-Keep': 'ok' },
+    });
+    assert.match(redirOut, /"redirected": true/);
+    assert.equal(targetHeaders.authorization, undefined, '跨源重定向必须剥离 Authorization');
+    assert.equal(targetHeaders.cookie, undefined, '跨源重定向必须剥离 Cookie');
+    assert.equal(targetHeaders['x-keep'], 'ok');
+  } finally {
+    await new Promise<void>((resolve) => srvMain.close(() => resolve()));
+    await new Promise<void>((resolve) => srvTarget.close(() => resolve()));
   }
 });
 

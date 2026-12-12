@@ -22,6 +22,7 @@ export function friendlyGatewayError(status: number, raw: string): string {
   if (/405|Method Not Allowed/i.test(msg)) return '上游服务暂时不可用（方法不被允许），换个模型或稍后再试就好 🐾';
   if (/429|rate.?limit|too many requests/i.test(msg)) return '请求太频繁啦，等一会儿再发就好 🐾';
   if (/timeout|超时|timed out/i.test(msg)) return '模型响应超时了，稍后重试或换个模型试试 🐾';
+  if (/terminated|fetch failed|econnreset|etimedout|socket hang up|und_err_/i.test(msg)) return '与模型网关的连接中途断开了，稍后重试就好 🐾';
   if (/401|403|unauthorized|forbidden|invalid api key/i.test(msg)) return '网关密钥可能失效了，检查一下配置 🐾';
   if (/404|no upstream|not found/i.test(msg)) return '这个模型暂时没有可用线路，换个模型试试 🐾';
   if (/500|502|503|上游|upstream|所有候选|候选条目都失败/i.test(msg)) return '上游服务开小差了，换个模型或稍后重试就好 🐾';
@@ -70,8 +71,8 @@ function extractVisionCapability(item: Record<string, unknown>): boolean | null 
 /**
  * 解析 /v1/models 返回：
  * - 标准 OpenAI：{ data: [{ id, ... }] }
- * - 海岳：{ data: { models: [{ name, info: { data: [{ id, ... }] } }] } }
- * 海岳部分模型的 info 是鉴权错误对象（无 data），直接跳过。
+ * - 嵌套多模型网关：{ data: { models: [{ name, info: { data: [{ id, ... }] } }] } }
+ * 部分嵌套网关的模型 info 是鉴权错误对象（无 data），直接跳过。
  */
 export function parseModelList(json: unknown): ModelInfoLite[] {
   const root = json as { data?: unknown } | null;
@@ -113,9 +114,9 @@ export interface StreamDelta {
   usage?: { prompt: number; completion: number }; // stream_options.include_usage 的末尾 chunk
 }
 
-/** 首包前值得再试一次的状态码：限流、网关瞬断 */
+/** 首包前值得重试的状态码：限流、网关瞬断（最多重试 2 次，退避 1s / 2s） */
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
-const RETRY_DELAY_MS = 1000;
+const RETRY_DELAYS_MS = [1000, 2000];
 
 async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -133,22 +134,22 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * 只重试「响应头都还没拿到 / 没吐过任何内容」的瞬时失败，且只重试一次。
- * 为什么需要：一轮多轮的工具上下文都在内存里，网关抖一下就直接报错，整轮白跑、
- * 用户只能重新发。已经拿到响应头之后的流式读取不重试（增量已经发给前端了）。
+ * 只重试「响应头都还没拿到 / 没吐过任何内容」的瞬时失败（最多重试 2 次，退避 1s → 2s）。
+ * 为什么需要：一轮多轮的工具上下文都在内存里，网关抖一下（502 / fetch failed / ECONNRESET）就直接报错，
+ * 整轮白跑、用户只能重新发。已经拿到响应头之后的流式读取不重试（增量已经发给前端了）。
  * 不重试：超时（AbortError）、用户主动停止、4xx 这类确定性错误。
  */
 async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     try {
       const resp = await fetch(url, init);
-      if (resp.ok || attempt || !RETRY_STATUS.has(resp.status)) return resp;
+      if (resp.ok || attempt >= RETRY_DELAYS_MS.length || !RETRY_STATUS.has(resp.status)) return resp;
       // 释放错误响应体，避免连接池里的底层 socket 被未消费流占住
       await resp.body?.cancel().catch(() => {});
     } catch (e) {
-      if (attempt || signal?.aborted || (e as Error).name === 'AbortError') throw e;
+      if (attempt >= RETRY_DELAYS_MS.length || signal?.aborted || (e as Error).name === 'AbortError') throw e;
     }
-    await sleepAbortable(RETRY_DELAY_MS, signal);
+    await sleepAbortable(RETRY_DELAYS_MS[attempt], signal);
   }
 }
 

@@ -99,11 +99,47 @@ export function useSessions() {
         .filter((s): s is Session => !!s);
       if (!payload.length) return;
       void putSessions(payload)
-        .then(() => {
+        .then((res) => {
+          const offloaded = res?.offloaded;
           for (const s of payload) {
             snapshotRef.current.set(s.id, s);
             // 推送期间没有新变更才清除标记，否则留给下一轮
             if (sessionsRef.current.find((x) => x.id === s.id) === s) dirtyRef.current.delete(s.id);
+          }
+          // 服务端已把大 base64 附件落盘为轻量 /api/attachments/... URL：同步替换内存副本，
+          // 防止后续每 800ms 自动保存反复序列化并上传几十 MB base64，同时更新 snapshotRef 不再触发 dirty。
+          if (offloaded && Object.keys(offloaded).length > 0) {
+            setSessions((prev) => prev.map((cur) => {
+              const refs = offloaded[cur.id];
+              if (!refs?.length) return cur;
+              const byMsg = new Map<string, typeof refs>();
+              for (const r of refs) {
+                const list = byMsg.get(r.messageId);
+                if (list) list.push(r);
+                else byMsg.set(r.messageId, [r]);
+              }
+              let changed = false;
+              const nextMsgs = cur.messages.map((m) => {
+                const mRefs = byMsg.get(m.id);
+                if (!mRefs?.length || !m.attachments?.length) return m;
+                const nextAtts = [...m.attachments];
+                let attChanged = false;
+                for (const r of mRefs) {
+                  const target = nextAtts[r.index];
+                  if (target && target.content.startsWith('data:')) {
+                    nextAtts[r.index] = { ...target, content: r.content, localPath: r.localPath };
+                    attChanged = true;
+                  }
+                }
+                if (!attChanged) return m;
+                changed = true;
+                return { ...m, attachments: nextAtts };
+              });
+              if (!changed) return cur;
+              const next = { ...cur, messages: nextMsgs };
+              if (!dirtyRef.current.has(cur.id)) snapshotRef.current.set(cur.id, next);
+              return next;
+            }));
           }
         })
         .catch(() => { /* 推送失败保留 dirty */ });
