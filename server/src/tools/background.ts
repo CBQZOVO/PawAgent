@@ -2,10 +2,11 @@
 // get_terminal_output 轮询输出，kill_job 终止。对标 Qoder Bash 后台 + dsh job_*。
 // 解决痛点：pnpm dev / 长测试以前 30s 超时被杀，Agent 没法跑长任务。
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ToolProgress, ToolSchema } from '@paw/shared';
+import { DATA_DIR } from '../paths.js';
 import { buildWindowsPowerShellSpawn, decodeProcessOutput, withWindowsUtf8Env } from './win-shell.js';
 
 const EXTRA_PATH_DIRS = [
@@ -163,22 +164,39 @@ interface Job {
   startedAt: number;
   endedAt?: number;
   readCursor: number;     // get_terminal_output 增量读取游标（分片下标）
+  logPath?: string;       // 完整输出落盘路径，便于任务结束后回看报错而不重跑
+  logStream?: WriteStream;
 }
 
 const MAX_JOBS = 20;               // 同时保留的 job 上限（超出清理最老的已结束 job）
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024; // 每个 job 输出上限 2MB，超出丢最老的
+const MAX_BG_RETURN_CHARS = 16_000;       // 单次 get_terminal_output 返回文本上限，避免撑爆上下文
 const jobs = new Map<string, Job>();
 let seq = 0;
+
+function openJobLog(id: string): { logPath?: string; logStream?: WriteStream } {
+  try {
+    const dir = path.join(DATA_DIR, 'logs', 'bg-jobs');
+    mkdirSync(dir, { recursive: true });
+    const logPath = path.join(dir, `${id}.log`);
+    const logStream = createWriteStream(logPath, { flags: 'a', encoding: 'utf-8' });
+    logStream.on('error', () => { /* 磁盘异常时不阻塞后台任务执行 */ });
+    return { logPath, logStream };
+  } catch {
+    return {};
+  }
+}
 
 export const BG_TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: 'get_terminal_output',
-    description: 'Read output of a background command started by run_command(background=true). Returns new output since last read plus job status. Wait with wait_seconds (max 8) instead of adding sleep to the command. Do not claim completion until status is exited with a success code; on failure read the error and change approach instead of re-running the same command.',
+    description: 'Read output of a background command started by run_command(background=true). Returns new output since last read plus job status. Wait with wait_seconds (max 30; returns immediately once new output arrives or the job exits) instead of adding sleep or polling in short 5-8s loops. Pass tail_lines (e.g. 80) to re-read the last N lines of a job even after it has exited, instead of re-running the same slow build/test command. Do not claim completion until status is exited with a success code; on failure read the error (or the saved logPath) and change approach.',
     parameters: {
       type: 'object',
       properties: {
         job_id: { type: 'string', description: 'Job id returned by run_command' },
-        wait_seconds: { type: 'number', description: 'Optional: wait up to N seconds (max 8) for new output before returning. Default 0' },
+        wait_seconds: { type: 'number', description: 'Optional: wait up to N seconds (max 30) for new output or job exit before returning. Default 0' },
+        tail_lines: { type: 'number', description: 'Optional: return the last N lines of the full job output (1-500), useful for inspecting errors after a job exits without re-running it' },
         summary: { type: 'string', description: '用简体中文简述目的，20字以内' },
       },
       required: ['job_id'],
@@ -208,6 +226,7 @@ export const BG_TOOL_NAMES = new Set(['get_terminal_output', 'kill_job', 'list_j
 function pushChunk(job: Job, text: string) {
   job.chunks.push(text);
   job.bytes += Buffer.byteLength(text);
+  job.logStream?.write(text);
   while (job.bytes > MAX_OUTPUT_BYTES && job.chunks.length > 1) {
     job.bytes -= Buffer.byteLength(job.chunks.shift()!);
     if (job.readCursor > 0) job.readCursor--;
@@ -253,9 +272,11 @@ export function startBackgroundJob(
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+  const { logPath, logStream } = openJobLog(id);
   const job: Job = {
     id, cmd, cwd, proc, daemon, chunks: [], bytes: 0,
     status: 'running', exitCode: null, startedAt: Date.now(), readCursor: 0,
+    logPath, logStream,
   };
   proc.stdout?.on('data', (d: Buffer) => pushChunk(job, decodeProcessOutput(d)));
   proc.stderr?.on('data', (d: Buffer) => pushChunk(job, '[stderr] ' + decodeProcessOutput(d)));
@@ -263,10 +284,14 @@ export function startBackgroundJob(
     job.status = job.status === 'killed' ? 'killed' : 'exited';
     job.exitCode = code;
     job.endedAt = Date.now();
+    job.logStream?.end();
+    job.logStream = undefined;
   });
   proc.on('error', (e) => {
     pushChunk(job, `[spawn error] ${e.message}`);
     job.status = 'exited'; job.exitCode = -1; job.endedAt = Date.now();
+    job.logStream?.end();
+    job.logStream = undefined;
   });
   jobs.set(id, job);
   // 普通批处理后台任务：用户在对话里点停止 → 本轮 signal abort 时跟着终止。
@@ -283,7 +308,8 @@ export function startBackgroundJob(
   }
   const pidInfo = proc.pid ? ` (pid=${proc.pid})` : '';
   const modeLabel = daemon ? '常驻服务已启动' : '后台任务已启动';
-  return `${modeLabel}: ${id}${pidInfo}\ncmd: ${cmd}\ncwd: ${cwd}\n用 get_terminal_output(job_id="${id}") 查看输出，kill_job(job_id="${id}") 终止。`;
+  const logInfo = logPath ? `\nlog: ${logPath}` : '';
+  return `${modeLabel}: ${id}${pidInfo}\ncmd: ${cmd}\ncwd: ${cwd}${logInfo}\n用 get_terminal_output(job_id="${id}", wait_seconds=20) 查看输出，kill_job(job_id="${id}") 终止。`;
 }
 
 function jobHeader(j: Job): string {
@@ -309,7 +335,16 @@ function killTree(proc: ChildProcess, sig: NodeJS.Signals): void {
   killProcessTree(proc.pid, sig);
 }
 
-const MAX_WAIT_SECONDS = 8;
+export const MAX_WAIT_SECONDS = 30;
+const MAX_TAIL_LINES = 500;
+
+function trimBgOutput(text: string, logPath?: string): string {
+  if (text.length <= MAX_BG_RETURN_CHARS) return text;
+  const head = text.slice(0, 3000);
+  const tail = text.slice(-11000);
+  const logHint = logPath ? `完整日志已保存：${logPath}（可用 read_log / read_file 或 get_terminal_output(tail_lines=...) 查看）` : '可用 get_terminal_output(tail_lines=...) 查看尾部';
+  return `${head}\n\n…[中间省略 ${text.length - 14000} 字；${logHint}]…\n\n${tail}`;
+}
 
 async function getOutput(
   args: Record<string, unknown>,
@@ -318,6 +353,20 @@ async function getOutput(
 ): Promise<string> {
   const j = jobs.get(String(args.job_id));
   if (!j) return `没有这个 job（可能已被清理）。用 list_jobs 看现存任务。`;
+  const rawTail = Number(args.tail_lines);
+  const tailLines = Number.isFinite(rawTail) && rawTail > 0 ? Math.min(MAX_TAIL_LINES, Math.floor(rawTail)) : 0;
+
+  if (tailLines > 0) {
+    const full = j.chunks.join('');
+    if (!full) {
+      return `${jobHeader(j)}\n（该任务尚无任何输出${j.logPath ? `；日志路径：${j.logPath}` : ''}）`;
+    }
+    const lines = full.split(/\r?\n/);
+    const sliced = lines.slice(-tailLines).join('\n');
+    const logNote = j.logPath ? `\n[完整日志：${j.logPath}]` : '';
+    return `${jobHeader(j)}\n${trimBgOutput(sliced, j.logPath)}${logNote}`;
+  }
+
   const wait = Math.min(MAX_WAIT_SECONDS, Math.max(0, Number(args.wait_seconds) || 0));
   let waited = 0;
   if (wait > 0 && j.readCursor >= j.chunks.length && j.status === 'running') {
@@ -336,8 +385,18 @@ async function getOutput(
   }
   const fresh = j.chunks.slice(j.readCursor).join('');
   j.readCursor = j.chunks.length;
-  const idleHint = !fresh && waited > 0 ? `（等待 ${waited}s 后仍无新输出，可稍后再查）` : '（自上次读取后无新输出）';
-  return `${jobHeader(j)}\n${fresh || idleHint}`;
+  if (fresh) {
+    const logNote = j.status !== 'running' && j.logPath ? `\n[完整日志：${j.logPath}]` : '';
+    return `${jobHeader(j)}\n${trimBgOutput(fresh, j.logPath)}${logNote}`;
+  }
+  if (j.status !== 'running') {
+    const replayHint = j.chunks.length > 0
+      ? `（任务已结束，自上次读取后无新输出。可用 get_terminal_output(job_id="${j.id}", tail_lines=80) 回看历史输出${j.logPath ? `，或读完整日志：${j.logPath}` : ''}，无需重跑命令）`
+      : `（任务已结束且无输出${j.logPath ? `；日志路径：${j.logPath}` : ''}）`;
+    return `${jobHeader(j)}\n${replayHint}`;
+  }
+  const idleHint = waited > 0 ? `（等待 ${waited}s 后仍无新输出，可稍后再查）` : '（自上次读取后无新输出）';
+  return `${jobHeader(j)}\n${idleHint}`;
 }
 
 async function killJob(args: Record<string, unknown>): Promise<string> {

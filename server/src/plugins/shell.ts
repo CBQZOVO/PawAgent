@@ -131,9 +131,17 @@ export function runCli(argv: string[], opts: RunOptions): Promise<{ stdout: stri
   return runProcess(argv[0], argv.slice(1), opts);
 }
 
+/** 拦截无界全盘根目录扫描（如 `find / -path ...`），避免必超时的无效全盘遍历 */
+export function checkUnsafeRootScan(cmd: string): string | null {
+  const s = cmd.trim();
+  if (!/(?:^|[;&|\n]\s*)find\s+\/(?:\s|$)/.test(s)) return null;
+  if (/-maxdepth\s+[1-3]\b/.test(s)) return null;
+  return '禁止用 `find /` 全盘扫描根目录（极易 30s 超时且拖慢系统）；请缩小到具体目录（如工作区、`~/.m2/repository`）或使用 search_file / jar_explore。';
+}
+
 export const RUN_COMMAND_SCHEMA: ToolSchema = {
   name: 'run_command',
-  description: 'Run a shell command in the current workspace directory. Use only for real shell commands (git/build/test/system). For file discovery or reading use list_dir/search_file/search_content/read_file instead of ls/find/grep/cat; for Python scripts use run_python; for database queries (psql/mysql/sqlite3, local or in Docker) use sql_query instead. Default timeout 30s (max 300s via timeout_ms). For batch commands >30s (builds, downloads, scans), set background=true and poll with get_terminal_output(wait_seconds); do not put sleep loops in a foreground command. For persistent servers/services (uvicorn, pnpm dev, mock APIs), set daemon=true (survives turn stop; do NOT use nohup ... & in foreground) and stop with kill_job(job_id). Never kill PIDs from `lsof -ti:<port>` without `-sTCP:LISTEN` (it includes client connections and will kill callers!). Multi-line scripts should be written to a file with write_file, not crammed into shell quotes.',
+  description: 'Run a shell command in the current workspace directory. Use only for real shell commands (git/build/test/system). For file discovery or reading use list_dir/search_file/search_content/read_file instead of ls/find/grep/cat (NEVER run `find /`); for Python scripts use run_python; for database queries (psql/mysql/sqlite3, local or in Docker) use sql_query/db_schema instead. Default timeout 30s (max 300s via timeout_ms). For batch commands >30s (mvn/gradle/builds/tests/downloads), set background=true and poll with get_terminal_output(wait_seconds=20..30) — do NOT pipe builds through `| tail` or `| grep | head` (it buffers output, hides real errors, and masks non-zero exit codes as 0); use get_terminal_output(tail_lines=80) or the saved log file to inspect errors without re-running. For persistent servers/services (uvicorn, pnpm dev, mock APIs), set daemon=true (survives turn stop; do NOT use nohup ... & in foreground) and stop with kill_job(job_id). Never kill PIDs from `lsof -ti:<port>` without `-sTCP:LISTEN` (it includes client connections and will kill callers!). Multi-line scripts should be written to a file with write_file, not crammed into shell quotes.',
   parameters: {
     type: 'object',
     properties: {
@@ -160,6 +168,9 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
       meta: { mutating: true, prunable: true },
       execute: async (args, id, ctx) => {
         const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
+        const cmdStr = String(args.cmd);
+        const rootScanErr = checkUnsafeRootScan(cmdStr);
+        if (rootScanErr) throw new Error(rootScanErr);
         const credCodes = Array.isArray(args.credentials)
           ? args.credentials.filter((v): v is string => typeof v === 'string' && !!v.trim())
           : [];
@@ -167,10 +178,9 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
           if (credCodes.length > 0) {
             throw new Error('携带 credentials 注入时不支持 background/daemon 后台模式，请在前台执行');
           }
-          return startBackgroundJob(String(args.cmd), wsRoot || homedir(), ctx.signal, { daemon: args.daemon === true });
+          return startBackgroundJob(cmdStr, wsRoot || homedir(), ctx.signal, { daemon: args.daemon === true });
         }
         const timeout = Math.min(300000, Math.max(1000, Number(args.timeout_ms) || 30000));
-        const cmdStr = String(args.cmd);
         if (/<omitted(?:\s+\d+\s+(?:chars|items))?>|…\s*\[已省略\s*\d+\s*字\]/.test(cmdStr)) {
           throw new Error('cmd 中包含历史压缩占位符（<omitted ...> / … [已省略]），不能原样复制执行，请写出完整的 shell 命令');
         }
@@ -200,7 +210,10 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
           const logHint = /\b(tail|head)\b[^\n]*\.(log|out)\b/i.test(cmdStr)
             ? '\n[提示：查看服务日志请优先用 read_log（支持尾部高效读取、级别/正则/时间过滤与多行异常堆栈聚合）]'
             : '';
-          const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint + sqlHint + logHint;
+          const buildPipeHint = /\b(mvn|mvnw|gradle|gradlew|pnpm|npm|pytest|cargo|go\s+test)\b[\s\S]*\|\s*(tail|head|grep)\b/i.test(cmdStr)
+            ? '\n[提示：构建/测试命令请勿套 `| tail` / `| grep | head`，否则会吞掉非零退出码并截断报错上下文；长构建请用 background=true 跑原命令后用 get_terminal_output(wait_seconds=25, tail_lines=80) 查看]'
+            : '';
+          const rawOut = stdout + (stderr ? '\n[stderr]\n' + stderr : '') + daemonHint + sqlHint + logHint + buildPipeHint;
           const safeOut = secretsToRedact.length > 0 ? redactSecrets(rawOut, secretsToRedact) : rawOut;
           return spillLargeOutput(safeOut, { toolName: 'run_command' });
         });

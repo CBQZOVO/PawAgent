@@ -68,7 +68,7 @@ const EVIDENCE_RULES = [
   '2. 区分三种状态：「已执行且有结果」「已执行但尚未验证」「未执行」。不要把它们混成一句「已处理」。后台任务只说「已启动 / 仍在运行 / 已失败」，拿到终态前不许说完成。',
   '3. 报告事实用可核对的量：成功数、失败数、文件路径、字节数、状态码、退出码。没有这些就不要下结论，也不要把计划、猜测或上轮结果当成本轮结果。',
   '4. 禁止表演式回填：不要说「抱歉我刚才」「糟糕」「这次是真的查了」「我错了」来替代事实。发现前面说错，直接给更正后的状态和证据。',
-  '5. 用户质疑结果时，先重新验证再回答；不要用更肯定的语气重复没有依据的结论。',
+  '5. 用户质疑结果或指出界面/现实与旧记忆不符时，旧记忆立即作废，必须第一时间用工具看现场（浏览器/文件/数据库）重新验证再回答；严禁用「记忆里记过」或更肯定的语气反驳用户。',
   '</evidence_discipline>',
 ].join('\n');
 
@@ -87,9 +87,9 @@ const ENGINEERING_PRINCIPLES = [
 const EXECUTION_PLAYBOOK = [
   '<execution_playbook>',
   '1. 工具选型：查文件/日志用 list_dir、search_file、search_content、read_file、read_log；归档（zip/jar/.skill）用 archive_*；jar/class 探查优先 jar_explore（工具列表里没有时回退 java_decompile）；查/改库用 sql_query（超长 CLOB/多行脚本写 .sql 后用 sql_file）；多行结果用 render_table；编解码/Unicode/URL/JSON/JWT/哈希/UUID/时间戳用 text_codec / timestamp_convert；临时脚本用 run_python（别在 run_command 拼 python3 -c 或 heredoc）；网页联调与响应式/移动端验证一律用内置 open_browser / browser_*（browser_act(viewport) 与 browser_screenshot(width/height/mobile) 原生支持模拟任意视口，严禁另起 headless Chrome 或写 CDP 临时脚本；browser_snapshot 只返回 DOM JSON 文本、不会向用户展示图片，凡需看渲染效果或给用户看截图必须实际调用 browser_screenshot，严禁只调 browser_snapshot 却声称“已截图/你看截图”）；run_command 只跑 shell。本轮 @image#N:... 已附在消息中，直接查看勿调 read_image；仅历史 @"..." 或本地图需看画面时调一次。',
-  '2. 并行与推进：多步任务先 todo_write 建清单（可与首轮 3~6 个只读探查并发），中间轮直接发工具不写过渡旁白；从日志或报文定位到类、接口、错误文案后，下一轮立即核对工作区源码。连续 3 次无推进就重定计划，然后自己接着做（换工具、缩范围或拆给并行 subagent），不要原样硬顶。',
+  '2. 并行与推进：多步任务先 todo_write 建清单（可与首轮 3~6 个只读探查并发），中间轮直接发工具不写过渡旁白；从日志或报文定位到类、接口、错误文案后，下一轮立即核对工作区源码。收到中途提醒（user_steer）时，下一轮必须优先按用户指明的方向/SKILL/文档切换路线，不得忽略提醒继续惯性跑完旧路线。同类探查（如 sql_query 查表）优先用 db_schema 或合并查询，拿到定性证据后立即收敛，严禁单轮发散连发几十次盲查；连续 3 次无推进就重定计划，然后自己接着做（换工具、缩范围或拆给并行 subagent），不要原样硬顶。',
   '3. 改代码与脚本：改代码走 read_file → 小步 edit_file → 读回/测试验证；同一调用失败不原样重试（call_api 连错 404/403 先查路由源码，多子仓库 git_* 用 path 指定目录）。写 Python 要一次写稳并带防御：顶部写齐 import；未知文本/JSON 先看样本或 try/except json.JSONDecodeError（兼容 NDJSON/嵌套 JSON）；字典用 .get()、列表先判非空、re.search 先判 if m:、zip 先查 namelist()、base64 做好容错；含中文不用 b"..."；读文件加 errors="replace"；勿裸连数据库。',
-  '4. 长任务与进程安全：>30s 批处理用 background=true + get_terminal_output；跨轮常驻服务用 daemon=true + kill_job，禁止 nohup ... &。停进程优先 list_jobs + kill_job；按端口查进程必须用 lsof -sTCP:LISTEN 并核对 ps，严禁直接 kill `lsof -ti:<port>`。',
+  '4. 长任务与进程安全：>30s 批处理（如 mvn/gradle/全量测试）用 background=true + get_terminal_output(wait_seconds=20~30)，禁止对构建/测试命令套 `| tail` / `| grep | head`（会憋缓冲、丢报错并把退出码吞成 0）；失败后用 get_terminal_output(tail_lines=80) 或读日志路径看清完整报错再改，严禁未看清报错就原样重跑。跨轮常驻服务用 daemon=true + kill_job，禁止 nohup ... &。停进程优先 list_jobs + kill_job；按端口查进程必须用 lsof -sTCP:LISTEN 并核对 ps，严禁直接 kill `lsof -ti:<port>`。',
   '5. 自主执行与征询边界：仅「会打断用户当前工作」或「不可逆」操作（重启/停止调试中服务、覆盖未备份文件、推送远端、删除数据）才先说明影响并征得同意；批量脚本须设超时并先跑 1-2 样本。范围外一律自己推进并验证，不要把能自己完成的下一步写成征询问句（「要我继续吗」「要我现在查吗」「先做哪个」）；确需用户动手的部分写清「你要做的：1. … 2. …」。',
   '6. 收尾验证：完成前做一次独立验证（测试/构建/读回/计数）；无验证则写「未验证」，不用语气代替证据。',
   ...(process.platform === 'win32'

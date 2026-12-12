@@ -553,6 +553,54 @@ await atest('run_command 前台含后台子进程持有管道时不卡满 30s �
   assert.ok(Date.now() - t0 < 3000, '应在 3s 内返回');
 });
 
+await atest('回归：后台任务结束后支持 tail_lines 回读历史输出且完整日志落盘，wait_seconds 上限提升至 30s', async () => {
+  const { MAX_WAIT_SECONDS } = await import('../src/tools/background.js');
+  const { existsSync, readFileSync } = await import('node:fs');
+  assert.ok(MAX_WAIT_SECONDS >= 30, 'wait_seconds 上限应至少 30s，避免 50s 构建频繁短轮询');
+
+  const r = await executeTool('run_command', { cmd: 'echo line-1; echo line-2; echo "[ERROR] missing method getFoo()"', background: true }, 'bg-tail-1', { workspace: tmp });
+  assert.equal(r.isError, false);
+  const jobId = r.content.match(/job-[\w-]+/)?.[0];
+  const logPath = r.content.match(/log:\s*(.+)/)?.[1]?.trim();
+  assert.ok(jobId, '应返回 job_id');
+  assert.ok(logPath, '应返回落盘日志路径');
+
+  // 第一次读完所有增量输出，游标到末尾
+  const first = await executeTool('get_terminal_output', { job_id: jobId, wait_seconds: 3 }, 'bg-tail-2', {});
+  assert.match(first.content, /exited \(exit=0\)/);
+  assert.match(first.content, /missing method getFoo/);
+
+  // 再次不带 tail_lines 读取时，应提示可用 tail_lines 回看或读日志文件，不逼模型重跑
+  const second = await executeTool('get_terminal_output', { job_id: jobId }, 'bg-tail-3', {});
+  assert.match(second.content, /tail_lines=80/);
+  assert.match(second.content, new RegExp(logPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // 带 tail_lines=2 可直接回读最后两行历史报错，无需重跑命令
+  const replayed = await executeTool('get_terminal_output', { job_id: jobId, tail_lines: 2 }, 'bg-tail-4', {});
+  assert.match(replayed.content, /missing method getFoo/);
+  assert.ok(existsSync(logPath), '完整日志文件必须落盘存在');
+  assert.match(readFileSync(logPath, 'utf-8'), /missing method getFoo/);
+});
+
+await atest('回归：run_command 拦截无界 find / 全盘扫描，但放行指定目录或带 -maxdepth 的 find', async () => {
+  const { checkUnsafeRootScan } = await import('../src/plugins/shell.js');
+  assert.ok(checkUnsafeRootScan("find / -path '*com/inspur/*' 2>/dev/null"), '必须拦截全盘 find /');
+  assert.equal(checkUnsafeRootScan('find / -maxdepth 2 -name foo'), null, '带 -maxdepth <=3 放行');
+  assert.equal(checkUnsafeRootScan('find ./src -name "*.java"'), null, '指定目录放行');
+
+  const blocked = await executeTool('run_command', { cmd: "find / -name '*.jar'" }, 'root-scan-1', { workspace: tmp });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.content, /禁止用 `find \/`/);
+});
+
+await atest('回归：系统提示明确用户纠正优先于旧记忆、优先响应 user_steer 且构建禁套管道吞报错', async () => {
+  const { loadPersonaPrompt } = await import('../src/persona.js');
+  const prompt = await loadPersonaPrompt(tmp);
+  assert.match(prompt, /旧记忆立即作废/);
+  assert.match(prompt, /user_steer/);
+  assert.match(prompt, /禁止对构建\/测试命令套/);
+});
+
 test('assistantHistoryText：保留脚本路径、daemon job_id、中断与未复述的子代理摘要', () => {
   const plain = assistantHistoryText({ content: [{ type: 'text', text: '普通回答' }] });
   assert.equal(plain, '普通回答');
