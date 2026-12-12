@@ -1,8 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Plus, RotateCw, ShieldCheck, SlidersHorizontal, Square, Terminal, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Plus, RotateCw, ShieldCheck, SlidersHorizontal, Square, Star, Terminal, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
 import { CONNECTIONS_CHANGED, CREDENTIALS_CHANGED, PLUGINS_CHANGED, getConnectionsCatalog, resolveBusinessPage } from '../api/client';
 import { selectBrowserConnectionShortcuts, upsertShortcutTab, type BrowserConnectionShortcut } from '../lib/browser-shortcuts';
+import {
+  bookmarkHost,
+  findBookmarkByUrl,
+  loadBrowserBookmarks,
+  normalizeBookmarkUrl,
+  openBookmarkTab,
+  removeBrowserBookmark,
+  saveBrowserBookmarks,
+  updateBrowserBookmark,
+  upsertBrowserBookmark,
+  type BrowserBookmark,
+} from '../lib/browser-bookmarks';
 import BrowserInterceptDrawer, { type InterceptDesktopApi, type InterceptState } from './BrowserInterceptDrawer';
 import BrowserConsoleDrawer, { type ConsoleDesktopApi, type ConsoleListResult } from './BrowserConsoleDrawer';
 
@@ -152,6 +164,10 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const [interceptState, setInterceptState] = useState<InterceptState>(EMPTY_INTERCEPT_STATE);
   const [shortcuts, setShortcuts] = useState<BrowserConnectionShortcut[]>([]);
   const [openingCode, setOpeningCode] = useState<string | null>(null);
+  const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
+  const [bmEditor, setBmEditor] = useState<{ id: string; title: string; url: string; justAdded: boolean } | null>(null);
+  const bmPopoverRef = useRef<HTMLDivElement | null>(null);
+  const bmTitleInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const harNoticeTimer = useRef<number | null>(null);
   const harRecRef = useRef(harRec);
@@ -163,8 +179,36 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const webRefs = useRef(new Map<string, WebviewElement>());
   const listeners = useRef(new Map<string, [string, EventListener][]>());
   const active = tabs.find((t) => t.id === activeId);
+  const activeBookmark = findBookmarkByUrl(bookmarks, active?.url);
 
   useEffect(() => { setAddress(active?.url ?? ''); }, [activeId, active?.url]);
+
+  // 切换标签页或清空页面时收起书签编辑弹层
+  useEffect(() => { setBmEditor(null); }, [activeId]);
+
+  // 弹出书签编辑框时自动聚焦标题并全选，方便直接改名；点外部或按 Esc 收起
+  useEffect(() => {
+    if (!bmEditor) return;
+    const t = window.setTimeout(() => {
+      bmTitleInputRef.current?.focus();
+      bmTitleInputRef.current?.select();
+    }, 0);
+    const onPointerDown = (e: MouseEvent) => {
+      if (bmPopoverRef.current && !bmPopoverRef.current.contains(e.target as Node)) {
+        setBmEditor(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBmEditor(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [bmEditor?.id]);
 
   const releaseWebview = useCallback((id: string) => {
     const el = webRefs.current.get(id);
@@ -330,6 +374,61 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
     setHarNotice({ kind, text });
     if (harNoticeTimer.current !== null) window.clearTimeout(harNoticeTimer.current);
     harNoticeTimer.current = window.setTimeout(() => setHarNotice(null), 3200);
+  }, []);
+
+  const persistBookmarks = useCallback((next: BrowserBookmark[]) => {
+    setBookmarks(next);
+    saveBrowserBookmarks(next);
+  }, []);
+
+  /** 点击地址栏星标：未收藏则立即加入书签并弹出编辑框；已收藏则弹出编辑/移除框 */
+  const handleToggleBookmarkStar = useCallback(() => {
+    if (!active?.url) return;
+    const existing = findBookmarkByUrl(bookmarks, active.url);
+    if (existing) {
+      if (bmEditor?.id === existing.id) {
+        setBmEditor(null);
+      } else {
+        setBmEditor({ id: existing.id, title: existing.title, url: existing.url, justAdded: false });
+      }
+      return;
+    }
+    const res = upsertBrowserBookmark(bookmarks, {
+      url: active.url,
+      title: active.title || titleFromUrl(active.url),
+      partition: active.partition,
+    });
+    if (!res) {
+      flashHarNotice('err', '仅支持收藏 http / https 网页');
+      return;
+    }
+    persistBookmarks(res.bookmarks);
+    setBmEditor({ id: res.item.id, title: res.item.title, url: res.item.url, justAdded: true });
+  }, [active, bookmarks, bmEditor?.id, flashHarNotice, persistBookmarks]);
+
+  const handleSaveBookmarkEdit = useCallback(() => {
+    if (!bmEditor) return;
+    const res = updateBrowserBookmark(bookmarks, bmEditor.id, {
+      title: bmEditor.title,
+      url: bmEditor.url,
+    });
+    if (!res) {
+      flashHarNotice('err', '请输入有效的 http / https 网址');
+      return;
+    }
+    persistBookmarks(res.bookmarks);
+    setBmEditor(null);
+  }, [bmEditor, bookmarks, flashHarNotice, persistBookmarks]);
+
+  const handleRemoveBookmark = useCallback((id: string) => {
+    persistBookmarks(removeBrowserBookmark(bookmarks, id));
+    setBmEditor((cur) => (cur?.id === id ? null : cur));
+  }, [bookmarks, persistBookmarks]);
+
+  const handleOpenBookmark = useCallback((item: BrowserBookmark) => {
+    const next = openBookmarkTab(tabsRef.current, activeIdRef.current, item, uid());
+    setTabs(next.tabs);
+    setActiveId(next.activeId);
   }, []);
 
   /** 点击收藏夹/起始页的系统连接快捷方式：自动走后端换票并携带独立 partition 打开 */
@@ -573,49 +672,84 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const isShortcutActive = (item: BrowserConnectionShortcut) =>
     !!active && (active.dedupeKey === item.dedupeKey || active.partition === `persist:conn-${item.code}`);
 
+  const isBookmarkActive = (item: BrowserBookmark) => {
+    const cur = normalizeBookmarkUrl(active?.url);
+    return !!cur && cur === normalizeBookmarkUrl(item.url);
+  };
+
   const renderHomeShortcuts = () => (
-    shortcuts.length > 0 ? (
-      <div className="bp-home-shortcuts">
-        <div className="bp-shortcut-head">
-          <Bookmark size={12} />
-          <span>系统连接 · 一键 SSO 直达</span>
-          {onManageConnections && (
-            <button type="button" className="bp-shortcut-manage" onClick={onManageConnections}>管理连接</button>
-          )}
-        </div>
-        <div className="bp-shortcut-grid">
-          {shortcuts.map((item) => {
-            const busy = openingCode === item.code;
-            return (
-              <button
-                key={item.code}
-                type="button"
-                className={'bp-shortcut-card' + (busy ? ' busy' : '')}
-                title={shortcutTooltip(item)}
-                disabled={busy}
-                onClick={() => void openConnectionShortcut(item)}
-              >
+    <>
+      {bookmarks.length > 0 && (
+        <div className="bp-home-shortcuts">
+          <div className="bp-shortcut-head">
+            <Star size={12} />
+            <span>我的书签</span>
+          </div>
+          <div className="bp-shortcut-grid">
+            {bookmarks.map((item) => (
+              <div key={item.id} className="bp-shortcut-card bp-bm-card" role="button" tabIndex={0}
+                title={`${item.title}\n${item.url}`}
+                onClick={() => handleOpenBookmark(item)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenBookmark(item); } }}>
                 <div className="bp-shortcut-top">
-                  <span className="bp-shortcut-icon">
-                    {busy ? <Loader2 size={13} className="spin" /> : item.hasCredential ? <KeyRound size={13} /> : <ShieldCheck size={13} />}
-                  </span>
-                  <span className="bp-shortcut-name">{item.name}</span>
-                  <span className="bp-bm-sso">SSO</span>
+                  <span className="bp-shortcut-icon bm"><Star size={13} fill="currentColor" /></span>
+                  <span className="bp-shortcut-name">{item.title}</span>
+                  <button type="button" className="bp-bm-card-del" title="移除书签" aria-label={`移除书签 ${item.title}`}
+                    onClick={(e) => { e.stopPropagation(); handleRemoveBookmark(item.id); }}>
+                    <X size={11} />
+                  </button>
                 </div>
                 <div className="bp-shortcut-meta">
-                  <span className="bp-shortcut-host">{item.host}</span>
-                  {item.credentialCode && <span className="bp-shortcut-cred">{item.credentialCode}</span>}
+                  <span className="bp-shortcut-host">{bookmarkHost(item.url)}</span>
                 </div>
-              </button>
-            );
-          })}
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
-    ) : onManageConnections ? (
-      <button type="button" className="bp-home-manage" onClick={onManageConnections}>
-        <Link2 size={12} /> 配置带 SSO 的系统连接，即可在此一键直达
-      </button>
-    ) : null
+      )}
+      {shortcuts.length > 0 ? (
+        <div className="bp-home-shortcuts">
+          <div className="bp-shortcut-head">
+            <Bookmark size={12} />
+            <span>系统连接 · 一键 SSO 直达</span>
+            {onManageConnections && (
+              <button type="button" className="bp-shortcut-manage" onClick={onManageConnections}>管理连接</button>
+            )}
+          </div>
+          <div className="bp-shortcut-grid">
+            {shortcuts.map((item) => {
+              const busy = openingCode === item.code;
+              return (
+                <button
+                  key={item.code}
+                  type="button"
+                  className={'bp-shortcut-card' + (busy ? ' busy' : '')}
+                  title={shortcutTooltip(item)}
+                  disabled={busy}
+                  onClick={() => void openConnectionShortcut(item)}
+                >
+                  <div className="bp-shortcut-top">
+                    <span className="bp-shortcut-icon">
+                      {busy ? <Loader2 size={13} className="spin" /> : item.hasCredential ? <KeyRound size={13} /> : <ShieldCheck size={13} />}
+                    </span>
+                    <span className="bp-shortcut-name">{item.name}</span>
+                    <span className="bp-bm-sso">SSO</span>
+                  </div>
+                  <div className="bp-shortcut-meta">
+                    <span className="bp-shortcut-host">{item.host}</span>
+                    {item.credentialCode && <span className="bp-shortcut-cred">{item.credentialCode}</span>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : onManageConnections ? (
+        <button type="button" className="bp-home-manage" onClick={onManageConnections}>
+          <Link2 size={12} /> 配置带 SSO 的系统连接，即可在此一键直达
+        </button>
+      ) : null}
+    </>
   );
 
   return (
@@ -652,8 +786,55 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
             if (isDesktop) webRefs.current.get(active.id)?.reload();
             else setReloadSeq((prev) => ({ ...prev, [active.id]: (prev[active.id] || 0) + 1 }));
           }}><RotateCw size={13} /></button>
-        <input className="bp-address" value={address} onChange={(e) => setAddress(e.target.value)}
-          placeholder="输入网址，或点击回答里的链接" aria-label="地址栏" spellCheck={false} />
+        <div className="bp-address-wrap" ref={bmPopoverRef}>
+          <input className="bp-address" value={address} onChange={(e) => setAddress(e.target.value)}
+            placeholder="输入网址，或点击回答里的链接" aria-label="地址栏" spellCheck={false} />
+          {active?.url && (
+            <button
+              type="button"
+              className={'bp-star-btn' + (activeBookmark ? ' saved' : '')}
+              title={activeBookmark ? '已收藏书签（点击编辑或移除）' : '将此页加入书签'}
+              aria-label={activeBookmark ? '编辑或移除书签' : '将此页加入书签'}
+              aria-pressed={!!activeBookmark}
+              onClick={handleToggleBookmarkStar}
+            >
+              <Star size={13} fill={activeBookmark ? 'currentColor' : 'none'} />
+            </button>
+          )}
+          {bmEditor && (
+            <div className="bp-bm-popover" role="dialog" aria-label={bmEditor.justAdded ? '已添加书签' : '编辑书签'}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); handleSaveBookmarkEdit(); }
+              }}>
+              <div className="bp-bm-pop-head">
+                <Star size={13} className="bp-bm-pop-star" fill="currentColor" />
+                <span>{bmEditor.justAdded ? '已添加书签' : '编辑书签'}</span>
+                <button type="button" className="bp-bm-pop-close" title="关闭" aria-label="关闭" onClick={() => setBmEditor(null)}>
+                  <X size={12} />
+                </button>
+              </div>
+              <label className="bp-bm-field">
+                <span>名称</span>
+                <input ref={bmTitleInputRef} value={bmEditor.title}
+                  onChange={(e) => setBmEditor((cur) => (cur ? { ...cur, title: e.target.value } : null))}
+                  placeholder="书签名称" />
+              </label>
+              <label className="bp-bm-field">
+                <span>网址</span>
+                <input value={bmEditor.url}
+                  onChange={(e) => setBmEditor((cur) => (cur ? { ...cur, url: e.target.value } : null))}
+                  placeholder="https://..." spellCheck={false} />
+              </label>
+              <div className="bp-bm-pop-actions">
+                <button type="button" className="bp-bm-pop-del" onClick={() => handleRemoveBookmark(bmEditor.id)}>
+                  <Trash2 size={12} />
+                  <span>移除</span>
+                </button>
+                <button type="button" className="bp-bm-pop-save" onClick={handleSaveBookmarkEdit}>完成</button>
+              </div>
+            </div>
+          )}
+        </div>
         {canRecordHar && (
           harRec ? (
             <div className="bp-har-group">
@@ -719,10 +900,33 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
           disabled={!active?.url} onClick={openExternal}><ExternalLink size={13} /></button>
       </form>
-      {shortcuts.length > 0 && (
-        <div className="bp-bookmarks" role="toolbar" aria-label="系统连接快捷收藏夹">
+      {(bookmarks.length > 0 || shortcuts.length > 0) && (
+        <div className="bp-bookmarks" role="toolbar" aria-label="浏览器书签与系统连接收藏夹">
           <Bookmark size={12} className="bp-bm-lead" aria-hidden="true" />
           <div className="bp-bm-list">
+            {bookmarks.map((item) => (
+              <div key={item.id} className={'bp-bm-chip' + (isBookmarkActive(item) ? ' active' : '')}>
+                <button
+                  type="button"
+                  className="bp-bm-item bp-bm-page"
+                  title={`${item.title}\n${item.url}`}
+                  onClick={() => handleOpenBookmark(item)}
+                >
+                  <Star size={11} className="bp-bm-star" fill="currentColor" />
+                  <span className="bp-bm-name">{item.title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="bp-bm-del"
+                  title="移除书签"
+                  aria-label={`移除书签 ${item.title}`}
+                  onClick={() => handleRemoveBookmark(item.id)}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))}
+            {bookmarks.length > 0 && shortcuts.length > 0 && <span className="bp-bm-sep" aria-hidden="true" />}
             {shortcuts.map((item) => {
               const busy = openingCode === item.code;
               return (

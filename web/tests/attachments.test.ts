@@ -1,7 +1,16 @@
 // 附件增删状态管理测试——覆盖粘贴/上传图片的删除、多文件删除、混合增删。
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
+import {
+  clearComposerClipboardForTest,
+  collectSelectedAttachments,
+  PAW_COMPOSER_CLIPBOARD_MIME,
+  resolveComposerClipboard,
+  saveComposerClipboard,
+} from '../src/lib/composer-clipboard.js';
 import {
   addAttachments,
   attachmentRefs,
@@ -185,6 +194,48 @@ test('回归：inlineMediaSrc 支持已落盘的 /api/attachments/... 轻量 URL
   );
   assert.equal(inlineMediaSrc('data:image/png;base64,AAA', 'image/png'), 'data:image/png;base64,AAA');
   assert.equal(inlineMediaSrc('AAAA', 'image/png'), 'data:image/png;base64,AAAA');
+});
+
+test('回归：跨会话全选剪切/复制含同名图片与 HAR 附件的草稿，粘贴到新会话应还原为内联芯片而非退化成纯文本', () => {
+  clearComposerClipboardForTest();
+  const shot1: Attachment = { name: 'image.png', size: 1200, mime: 'image/png', content: 'data:image/png;base64,AAA', kind: 'image' };
+  const shot2: Attachment = { name: 'image.png', size: 2400, mime: 'image/png', content: 'data:image/png;base64,BBB', kind: 'image' };
+  const har1: Attachment = { name: '20261212-202459-localhost.har', size: 4100, mime: 'application/json', content: '{"log":{}}', kind: 'file' };
+  const har2: Attachment = { name: '20261212-202526-localhost.har', size: 5200, mime: 'application/json', content: '{"log":{"v":2}}', kind: 'file' };
+  const draft = '还有@"image.png"@"image.png"两个页面问题。@"20261212-202459-localhost.har"\n@"20261212-202526-localhost.har"';
+
+  // 1. 选区提取：同名图片按 size 精准区分，顺序不串台
+  const picked = collectSelectedAttachments(
+    [
+      { name: 'image.png', size: 1200 },
+      { name: 'image.png', size: 2400 },
+      { name: '20261212-202459-localhost.har', size: 4100 },
+      { name: '20261212-202526-localhost.har', size: 5200 },
+    ],
+    [shot1, shot2, har1, har2],
+  );
+  assert.deepEqual(picked.map((a) => a.content), [shot1.content, shot2.content, har1.content, har2.content]);
+
+  // 2. 写入模块级剪贴板快照并在新会话（无现有附件）通过自定义 MIME ID 还原
+  const clipId = saveComposerClipboard(draft, picked);
+  const byId = resolveComposerClipboard(clipId, draft);
+  assert.equal(byId.length, 4);
+  const segs = splitAttachmentPlaceholders(draft, byId);
+  assert.ok(segs, '跨会话粘贴应完整解析出全部内联附件芯片');
+  const chips = segs.filter((s) => s.kind === 'chip').map((s) => s.att);
+  assert.deepEqual(chips.map((a) => a.content), [shot1.content, shot2.content, har1.content, har2.content]);
+
+  // 3. 若自定义 MIME 被剥离，文本完全一致时也能兜底还原；但外部复制的无关文本绝不误带入旧附件
+  assert.equal(resolveComposerClipboard('', draft).length, 4);
+  assert.equal(resolveComposerClipboard('', '在外部复制的普通文本 @"image.png"').length, 0);
+
+  // 4. UI 接线校验：ComposerEditor 必须处理 copy/cut/paste 并读写自定义剪贴板 MIME
+  const editorSrc = readFileSync(fileURLToPath(new URL('../src/components/composer/ComposerEditor.tsx', import.meta.url)), 'utf-8');
+  assert.match(editorSrc, /\bcopy\(v,\s*e\)/);
+  assert.match(editorSrc, /\bcut\(v,\s*e\)/);
+  assert.match(editorSrc, /PAW_COMPOSER_CLIPBOARD_MIME/);
+  assert.ok(PAW_COMPOSER_CLIPBOARD_MIME);
+  clearComposerClipboardForTest();
 });
 
 console.log(`\n${pass} 通过`);

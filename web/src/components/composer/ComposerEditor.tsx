@@ -36,6 +36,12 @@ function highlight(text: string, query: string): ReactNode {
   return <>{parts}</>;
 }
 import { attachmentKey, createPastedTextAttachment, shouldCollapsePastedText } from '../../lib/attachments';
+import {
+  collectSelectedAttachments,
+  PAW_COMPOSER_CLIPBOARD_MIME,
+  resolveComposerClipboard,
+  saveComposerClipboard,
+} from '../../lib/composer-clipboard';
 import { filesFromDataTransfer, hasDroppedFiles } from '../../lib/dnd-files';
 import AttachmentHoverArea from '../AttachmentHoverArea';
 import { attachmentNode, documentKeys, draftText, parseDraft, schema } from './attachmentDocument';
@@ -309,13 +315,57 @@ export default function ComposerEditor(props: ComposerEditorProps) {
           }
           return true;
         },
+        copy(v, e) {
+          if (!e.clipboardData || v.state.selection.empty) return false;
+          const { from, to } = v.state.selection;
+          const refs: { name: string; size: number }[] = [];
+          v.state.doc.nodesBetween(from, to, (node) => {
+            if (node.type === schema.nodes.attachment) {
+              refs.push({ name: String(node.attrs.name || ''), size: Number(node.attrs.size || 0) });
+            }
+          });
+          if (!refs.length) return false;
+          const selectedText = v.state.doc.textBetween(from, to, '');
+          const selectedAtts = collectSelectedAttachments(refs, latest.current.attachments);
+          e.clipboardData.setData('text/plain', selectedText);
+          if (selectedAtts.length) {
+            e.clipboardData.setData(PAW_COMPOSER_CLIPBOARD_MIME, saveComposerClipboard(selectedText, selectedAtts));
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        },
+        cut(v, e) {
+          if (!e.clipboardData || v.state.selection.empty) return false;
+          const { from, to } = v.state.selection;
+          const refs: { name: string; size: number }[] = [];
+          v.state.doc.nodesBetween(from, to, (node) => {
+            if (node.type === schema.nodes.attachment) {
+              refs.push({ name: String(node.attrs.name || ''), size: Number(node.attrs.size || 0) });
+            }
+          });
+          if (!refs.length) return false;
+          const selectedText = v.state.doc.textBetween(from, to, '');
+          const selectedAtts = collectSelectedAttachments(refs, latest.current.attachments);
+          e.clipboardData.setData('text/plain', selectedText);
+          if (selectedAtts.length) {
+            e.clipboardData.setData(PAW_COMPOSER_CLIPBOARD_MIME, saveComposerClipboard(selectedText, selectedAtts));
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          if (v.editable) v.dispatch(closeHistory(v.state.tr).deleteSelection().scrollIntoView());
+          return true;
+        },
         paste(v, e) {
           if (!e.clipboardData || !v.editable) return false;
           e.preventDefault();
           e.stopPropagation();
           if (e.clipboardData.files.length) latest.current.onDropFiles(Array.from(e.clipboardData.files));
           else {
-            let text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+            const rawText = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+            const clipId = e.clipboardData.getData(PAW_COMPOSER_CLIPBOARD_MIME);
+            const clipAtts = resolveComposerClipboard(clipId, rawText);
+            let text = rawText;
             if (latest.current.onSkillPaste) {
               const parsed = extractSkillRefs(text);
               if (parsed.skillIds.length) latest.current.onSkillPaste(parsed.skillIds);
@@ -328,8 +378,30 @@ export default function ComposerEditor(props: ComposerEditorProps) {
                 latest.current.onRestoreAttachment(pasted);
                 v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, attachmentNode(pasted)).scrollIntoView());
               } else {
-                const content = parseDraft(text, [...latest.current.attachments, ...[...removed.current.values()].flat()]).content;
-                v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, content).scrollIntoView());
+                const pool = [...clipAtts, ...latest.current.attachments, ...[...removed.current.values()].flat()];
+                const parsedDoc = parseDraft(text, pool);
+                if (clipAtts.length) {
+                  // 跨会话粘贴或复制后再粘贴时，目标会话的 removed.current 里没有来源附件；
+                  // 预先按 key 补足到 removed.current，让随后的 dispatchTransaction 统一调用 onRestoreAttachment。
+                  const needed = documentKeys(parsedDoc);
+                  const clipBuckets = new Map<string, Attachment[]>();
+                  for (const att of clipAtts) {
+                    const key = attachmentKey(att.name, att.size);
+                    const list = clipBuckets.get(key) || [];
+                    list.push(att);
+                    clipBuckets.set(key, list);
+                  }
+                  for (const [key, count] of needed) {
+                    const source = clipBuckets.get(key);
+                    if (!source?.length) continue;
+                    const existingBucket = removed.current.get(key) || [];
+                    while (existingBucket.length < count && source.length) {
+                      existingBucket.push(source.shift()!);
+                    }
+                    if (existingBucket.length) removed.current.set(key, existingBucket);
+                  }
+                }
+                v.dispatch(closeHistory(v.state.tr).replaceWith(from, to, parsedDoc.content).scrollIntoView());
               }
             }
           }
