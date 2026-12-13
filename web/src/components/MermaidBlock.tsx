@@ -1,8 +1,8 @@
 import { isValidElement, memo, useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Components } from 'react-markdown';
-import { Check, Code2, Copy, Eye, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
-import { detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, textFromChildren } from '../lib/markdown-mermaid';
+import { Check, Code2, Copy, Download, Eye, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { buildMermaidExportFilename, detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, parseSvgExportSize, textFromChildren } from '../lib/markdown-mermaid';
 
 /** mermaid 渲染时会往 body 挂临时节点，固定 id 在并发/双跑时会撞车，所以每次渲染递增 */
 let renderSeq = 0;
@@ -120,6 +120,8 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
   const [modalZoom, setModalZoom] = useState(1);
   const [modalPan, setModalPan] = useState({ x: 0, y: 0 });
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exported, setExported] = useState(false);
   const lightboxBodyRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; panX: number; panY: number } | null>(null);
 
@@ -266,6 +268,79 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
     }).catch(() => undefined);
   };
 
+  /** 把当前渲染出的 SVG 光栅化为 2x 高清白底 PNG 并触发浏览器/桌面端下载 */
+  const exportPng = async () => {
+    if (!svg || exporting) return;
+    setExporting(true);
+    try {
+      const liveSvg = hostRef.current?.querySelector('.mermaid-stage svg') as SVGSVGElement | null;
+      let width: number;
+      let height: number;
+      let serialized: string;
+      if (liveSvg) {
+        const clone = liveSvg.cloneNode(true) as SVGSVGElement;
+        const parsed = parseSvgExportSize(svg);
+        const rect = liveSvg.getBoundingClientRect();
+        width = parsed.width || Math.ceil(rect.width) || 800;
+        height = parsed.height || Math.ceil(rect.height) || 600;
+        clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+        clone.setAttribute('width', String(width));
+        clone.setAttribute('height', String(height));
+        clone.style.maxWidth = 'none';
+        serialized = new XMLSerializer().serializeToString(clone);
+      } else {
+        const parsed = parseSvgExportSize(svg);
+        width = parsed.width;
+        height = parsed.height;
+        serialized = svg.replace(
+          /<svg\b([^>]*)>/i,
+          (_m, attrs: string) => `<svg${attrs.includes('xmlns=') ? '' : ' xmlns="http://www.w3.org/2000/svg"'}${attrs.replace(/\b(?:width|height)\s*=\s*["'][^"']*["']/gi, '')} width="${width}" height="${height}">`,
+        );
+      }
+
+      // 用 base64 data URI 加载 SVG，避免 Chromium/Electron 对含 foreignObject 的 blob URL 触发 canvas 污染
+      const bytes = new TextEncoder().encode(serialized);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const dataUrl = `data:image/svg+xml;base64,${btoa(bin)}`;
+
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('SVG 加载失败'));
+        el.src = dataUrl;
+      });
+
+      const pad = 24;
+      const maxEdge = 8192;
+      const scale = Math.min(2, maxEdge / Math.max(width + pad * 2, height + pad * 2));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round((width + pad * 2) * scale);
+      canvas.height = Math.round((height + pad * 2) * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.scale(scale, scale);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width + pad * 2, height + pad * 2);
+      ctx.drawImage(img, pad, pad, width, height);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = buildMermaidExportFilename(label);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setExported(true);
+      setTimeout(() => setExported(false), 1600);
+    } catch {
+      // 兜底：若极少数图表触发浏览器限制则静默恢复按钮状态
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const label = detectMermaidLabel(code);
   const canShowDiagram = !!svg && !showSource;
 
@@ -317,15 +392,28 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
             </>
           )}
           {svg && (
-            <button
-              type="button"
-              className={'mermaid-tool-btn' + (showSource ? ' active' : '')}
-              title={showSource ? '切回图表' : '查看源码'}
-              onClick={() => setShowSource((v) => !v)}
-            >
-              {showSource ? <Eye size={13} /> : <Code2 size={13} />}
-              <span>{showSource ? '图表' : '源码'}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="mermaid-tool-btn"
+                title="导出高清 PNG 图片"
+                aria-label="导出 PNG 图片"
+                disabled={exporting}
+                onClick={() => void exportPng()}
+              >
+                {exported ? <Check size={13} /> : <Download size={13} />}
+                <span>{exported ? '已导出' : 'PNG'}</span>
+              </button>
+              <button
+                type="button"
+                className={'mermaid-tool-btn' + (showSource ? ' active' : '')}
+                title={showSource ? '切回图表' : '查看源码'}
+                onClick={() => setShowSource((v) => !v)}
+              >
+                {showSource ? <Eye size={13} /> : <Code2 size={13} />}
+                <span>{showSource ? '图表' : '源码'}</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -404,6 +492,18 @@ const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
                     <RotateCcw size={13} />
                   </button>
                 )}
+                <span className="mermaid-tool-sep" />
+                <button
+                  type="button"
+                  className="mermaid-tool-btn"
+                  title="导出高清 PNG 图片"
+                  aria-label="导出 PNG 图片"
+                  disabled={exporting}
+                  onClick={() => void exportPng()}
+                >
+                  {exported ? <Check size={13} /> : <Download size={13} />}
+                  <span>{exported ? '已导出' : '导出 PNG'}</span>
+                </button>
                 <span className="mermaid-tool-sep" />
                 <button
                   type="button"

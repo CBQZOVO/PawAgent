@@ -80,3 +80,36 @@ export function textFromChildren(node: unknown): string {
 export function extractCodeBlockText(node: unknown): string {
   return textFromChildren(node).replace(/\n$/, '');
 }
+
+/**
+ * 从 Mermaid SVG 字符串解析导出像素尺寸：
+ * 优先取 viewBox 的宽高（Mermaid 常把 width 设为 100% 导致直接读属性拿不到真实尺寸），
+ * 再回退到数值型 width/height 属性，最后兜底 800×600。
+ */
+export function parseSvgExportSize(svg: string): { width: number; height: number } {
+  const vb = svg.match(/\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+  if (vb) {
+    const w = Number(vb[1]);
+    const h = Number(vb[2]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { width: Math.ceil(w), height: Math.ceil(h) };
+    }
+  }
+  const openTag = svg.match(/<svg\b[^>]*>/i)?.[0] ?? '';
+  const wAttr = openTag.match(/\bwidth\s*=\s*["']([\d.]+)(?:px)?["']/i);
+  const hAttr = openTag.match(/\bheight\s*=\s*["']([\d.]+)(?:px)?["']/i);
+  const w = wAttr ? Number(wAttr[1]) : NaN;
+  const h = hAttr ? Number(hAttr[1]) : NaN;
+  if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+    return { width: Math.ceil(w), height: Math.ceil(h) };
+  }
+  return { width: 800, height: 600 };
+}
+
+/** 生成 Mermaid 导出 PNG 文件名（过滤路径敏感字符） */
+export function buildMermaidExportFilename(label: string, now: Date = new Date()): string {
+  const safeLabel = (label || 'mermaid').replace(/[^\w\u4e00-\u9fa5-]+/g, '-').replace(/^-+|-+$/g, '') || 'mermaid';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `mermaid-${safeLabel}-${stamp}.png`;
+}

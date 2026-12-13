@@ -5,7 +5,9 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import rehypeStringify from 'rehype-stringify';
-import { containsMermaidBlock, detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, textFromChildren } from '../src/lib/markdown-mermaid.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { buildMermaidExportFilename, containsMermaidBlock, detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, parseSvgExportSize, textFromChildren } from '../src/lib/markdown-mermaid.js';
 import { extractMessageDeliverables, formatFileSize } from '../src/lib/deliverables.js';
 
 let pass = 0;
@@ -92,6 +94,31 @@ test('extractMessageDeliverables 提取工具写入与正文绝对路径产物�
   assert.equal(list[1].source, 'tool');
   assert.equal(formatFileSize(3072), '3 KB');
   assert.equal(formatFileSize(2_900_000), '2.8 MB');
+});
+
+test('Mermaid 导出 PNG：正确解析 viewBox 尺寸、生成合法文件名且工具栏挂载导出按钮', () => {
+  assert.deepEqual(
+    parseSvgExportSize('<svg width="100%" viewBox="-8 -8 920.4 512.2"><g/></svg>'),
+    { width: 921, height: 513 },
+    'width=100% 时优先从 viewBox 提取真实尺寸',
+  );
+  assert.deepEqual(
+    parseSvgExportSize('<svg width="640px" height="360px"><g/></svg>'),
+    { width: 640, height: 360 },
+    '无 viewBox 时回退到数值型 width/height',
+  );
+  assert.deepEqual(
+    parseSvgExportSize('<svg width="100%"><g/></svg>'),
+    { width: 800, height: 600 },
+    '无有效尺寸时使用安全兜底',
+  );
+
+  const fn = buildMermaidExportFilename('ER 图 / 架构', new Date(2026, 11, 13, 18, 21, 5));
+  assert.equal(fn, 'mermaid-ER-图-架构-20261213-182105.png');
+
+  const src = readFileSync(fileURLToPath(new URL('../src/components/MermaidBlock.tsx', import.meta.url)), 'utf-8');
+  assert.match(src, /data:image\/svg\+xml;base64,/, '应通过 base64 data URI 避免 foreignObject 触发 canvas 污染');
+  assert.match(src, /title="导出高清 PNG 图片"/, '工具栏应提供导出 PNG 按钮');
 });
 
 console.log(`${pass}/${total} 通过`);
