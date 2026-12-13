@@ -229,3 +229,23 @@ export function visibleSubagentSteps(steps: SubagentStep[], summary: string, run
 export function resolveSubagentCardVisible(userOpen: boolean | null, running: boolean): boolean {
   return userOpen !== null ? userOpen : running;
 }
+
+/** 判断某个子代理会话是否仍在运行中（优先看父会话里对应工具块的状态，回退到父会话运行态） */
+export function isSubagentSessionRunning(
+  subagentId: string,
+  parentSession: Session | undefined,
+  parentRunning: boolean,
+): boolean {
+  if (!parentRunning) return false;
+  if (!parentSession) return true;
+  for (let i = parentSession.messages.length - 1; i >= 0; i--) {
+    const m = parentSession.messages[i];
+    if (m.role !== 'assistant') continue;
+    for (const blk of m.content) {
+      if (blk.type === 'tool-call' && blk.subagent?.id === subagentId) {
+        return blk.subagent.status === 'running';
+      }
+    }
+  }
+  return true;
+}

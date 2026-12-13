@@ -5,7 +5,7 @@ import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
-import { widgetBlockFromEvent } from './lib/session-sync';
+import { isSubagentSessionRunning, widgetBlockFromEvent } from './lib/session-sync';
 import { clearAttachments, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
@@ -2157,15 +2157,53 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const subagentReturnRef = useRef<Map<string, string>>(new Map());
   const openSubagentSession = async (id: string, parentId?: string) => {
     if (parentId) subagentReturnRef.current.set(id, parentId);
-    if (!sessions.some((s) => s.id === id)) {
-      const full = await getSession(id).catch(() => null);
-      if (!full) { setError('子会话不存在或已被清理'); return; }
-      setSessions((prev) => [full, ...prev]);
+    const full = await getSession(id).catch(() => null);
+    if (!full && !sessionsRef.current.some((s) => s.id === id)) {
+      setError('子会话不存在或已被清理');
+      return;
+    }
+    if (full) {
+      setSessions((prev) => prev.some((s) => s.id === id)
+        ? prev.map((s) => (s.id === id ? full : s))
+        : [full, ...prev]);
     }
     switchSession(id);
     setPage('chat');
-    void ensureLoaded(id);
   };
+
+  const subagentParentId = active && (active.source === 'subagent' || active.parentId)
+    ? (active.parentId || subagentReturnRef.current.get(active.id))
+    : undefined;
+  const subagentParent = subagentParentId ? sessions.find((s) => s.id === subagentParentId) : undefined;
+  const viewingRunningSubagent = !!(active && subagentParentId && isSubagentSessionRunning(
+    active.id,
+    subagentParent,
+    allRunningIds.has(subagentParentId),
+  ));
+
+  // 查看运行中的子代理会话时定时拉取最新快照；刚结束时再补拉一次最终结论
+  const prevViewingSubRef = useRef<{ id: string; live: boolean } | null>(null);
+  useEffect(() => {
+    const curId = active?.id || '';
+    const prev = prevViewingSubRef.current;
+    prevViewingSubRef.current = curId ? { id: curId, live: viewingRunningSubagent } : null;
+    if (prev && prev.id === curId && prev.live && !viewingRunningSubagent) {
+      void getSession(curId).then((full) => {
+        if (!full) return;
+        setSessions((list) => list.map((s) => (s.id === curId ? full : s)));
+      }).catch(() => {});
+    }
+    if (!viewingRunningSubagent || !curId) return;
+    let alive = true;
+    const pull = () => {
+      void getSession(curId).then((full) => {
+        if (!alive || !full) return;
+        setSessions((list) => list.map((s) => (s.id === curId ? full : s)));
+      }).catch(() => {});
+    };
+    const timer = window.setInterval(pull, 1200);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [active?.id, viewingRunningSubagent]);
 
   /** 从子代理会话返回来源主会话 */
   const returnFromSubagent = async () => {
@@ -2390,7 +2428,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             <span className="top-badge" title="这是定时任务自动运行时留下的会话，标题就是任务名">定时任务</span>
           )}
           {(active?.source === 'subagent' || active?.parentId) && (
-            <span className="top-badge subagent-badge" title="这是子代理会话，完整过程不会显示在左侧列表">子代理</span>
+            <span className="top-badge subagent-badge" title="这是子代理会话，完整过程不会显示在左侧列表">
+              {viewingRunningSubagent ? '子代理 · 运行中' : '子代理'}
+            </span>
           )}
           {active?.worktreeBranch && (
             <button

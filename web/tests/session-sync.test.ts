@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
-import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions, resolveSubagentCardVisible, visibleSubagentSteps } from '../src/lib/session-sync.js';
+import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, isSubagentSessionRunning, mergeSessions, resolveSubagentCardVisible, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
@@ -412,6 +412,29 @@ test('回归：子代理运行中点击头部可正常折叠与再展开', () =>
   const src = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/SubagentCard.tsx', import.meta.url)), 'utf-8');
   assert.match(src, /resolveSubagentCardVisible\(userOpen, running\)/, 'SubagentCard 必须使用 resolveSubagentCardVisible 决定展开态');
   assert.doesNotMatch(src, /open\s*\|\|\s*running/, '不能写死 open || running 阻断运行中折叠');
+});
+
+test('子代理运行中支持点开查看完整过程并识别实时运行态', () => {
+  const parent: Session = {
+    id: 'p1',
+    title: '主会话',
+    updatedAt: 1,
+    messages: [{
+      id: 'a1',
+      role: 'assistant',
+      ts: 1,
+      content: [
+        { type: 'tool-call', id: 'tc1', name: 'subagent', summary: '复核', subagent: { id: 'sub-run', name: '复核', agentName: 'code-review', status: 'running', steps: [] } },
+        { type: 'tool-call', id: 'tc2', name: 'subagent', summary: '完成', subagent: { id: 'sub-done', name: '完成', agentName: 'code-review', status: 'completed', steps: [] } },
+      ],
+    }],
+  };
+  assert.equal(isSubagentSessionRunning('sub-run', parent, true), true, '运行中的子代理应判定为 live');
+  assert.equal(isSubagentSessionRunning('sub-done', parent, true), false, '已完成的并行子代理不应误判为 live');
+  assert.equal(isSubagentSessionRunning('sub-run', parent, false), false, '父会话停止后子代理不再 live');
+
+  const cardSrc = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/SubagentCard.tsx', import.meta.url)), 'utf-8');
+  assert.match(cardSrc, /\{!summary && onOpenSession &&/, '运行中底部状态条也应显示查看完整过程按钮');
 });
 
 console.log(`\n${pass} 通过`);

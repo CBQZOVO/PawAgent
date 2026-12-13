@@ -487,6 +487,44 @@ assert.equal(rtRes.isError, false);
     '思考内容原样透传',
   );
   assert.ok(forwarded.some((e) => e.type === 'tool_start'), '工具事件仍正常透传');
+
+  // 验收：子代理启动即落初始子会话，运行过程中也同步中间快照（支持运行中点开查看实时详情）
+  const savedSnapshots: Array<{ msgCount: number; blocks: number; hasFinalText: boolean }> = [];
+  let sawInitialSaveBeforeTool = false;
+  let subRound3 = 0;
+  const subRes3 = await runSubagent(
+    { subagent_name: 'reviewer', description: '实时详情', prompt: '实时核对' },
+    'sub-tc-3',
+    {
+      loadDefs: () => [{ name: 'reviewer', description: 'review', tools: ['read_file'], prompt: 'review' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* () {
+          subRound3++;
+          if (subRound3 === 1) {
+            sawInitialSaveBeforeTool = savedSnapshots.length >= 1;
+            yield { toolCalls: [{ index: 0, id: 't1', name: 'read_file', arguments: '{}' }] };
+            return;
+          }
+          yield { content: '实时核对完成。' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'ok' }),
+      },
+      onSessionSave: (rec) => {
+        const last = rec.messages[rec.messages.length - 1];
+        const blocks = last?.content.length ?? 0;
+        const hasFinalText = last?.content.some((b) => b.type === 'text' && b.text.includes('实时核对完成')) ?? false;
+        savedSnapshots.push({ msgCount: rec.messages.length, blocks, hasFinalText });
+      },
+    },
+  );
+  assert.equal(subRes3.isError, false);
+  assert.equal(sawInitialSaveBeforeTool, true, '子代理启动后在首轮模型调用前就应落盘初始子会话');
+  assert.ok(savedSnapshots.length >= 2, '至少应有初始快照与结束最终快照');
+  assert.equal(savedSnapshots[savedSnapshots.length - 1].hasFinalText, true, '最终快照应包含完整结论');
 }
 
 // 7. 完成性声明护栏：无写入/验证证据时强制重述，有证据或将来时不误伤

@@ -160,10 +160,41 @@ export async function runSubagent(
   let structuredData: unknown = undefined;
   let structuredError = '';
   const usage = { prompt: 0, completion: 0 };
+  const assistant: ViewMessage = { id: uid(), role: 'assistant', content: [], ts: Date.now(), model };
   const viewMessages: ViewMessage[] = [
     { id: uid(), role: 'user', content: [{ type: 'text', text: prompt }], ts: Date.now() },
+    assistant,
   ];
-  const assistant: ViewMessage = { id: uid(), role: 'assistant', content: [], ts: Date.now(), model };
+  const persistSnapshot = () => {
+    try {
+      opts.onSessionSave?.({
+        id: runId,
+        title: `${def.name} · ${shortName}`,
+        messages: viewMessages,
+        updatedAt: Date.now(),
+        source: 'subagent',
+        parentId: opts.parentSessionId,
+      });
+    } catch { /* 落库失败不影响结果回传 */ }
+  };
+  // 启动即落盘初始子会话，并按 600ms 节流同步中间步骤，确保子代理运行中即可点开查看实时详情
+  let lastSavedAt = Date.now();
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleSave = () => {
+    const now = Date.now();
+    if (now - lastSavedAt >= 600) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      lastSavedAt = now;
+      persistSnapshot();
+    } else if (!saveTimer) {
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        lastSavedAt = Date.now();
+        persistSnapshot();
+      }, 600 - (now - lastSavedAt));
+    }
+  };
+  persistSnapshot();
 
   try {
     for await (const ev of runAgent({
@@ -203,7 +234,10 @@ export async function runSubagent(
         setToolResult(assistant, ev.id, ev.ok, ev.output);
       }
       else if (ev.type === 'done' && ev.usage) { usage.prompt += ev.usage.prompt; usage.completion += ev.usage.completion; }
-      if (forward) emit({ type: 'subagent_event', id: runId, event: forward });
+      if (forward) {
+        emit({ type: 'subagent_event', id: runId, event: forward });
+        scheduleSave();
+      }
       else if (ev.type === 'error') {
         if (ev.message.startsWith('__LIMIT__')) {
           if (status === 'completed') status = 'limit';
@@ -221,6 +255,7 @@ export async function runSubagent(
     assistant.error = (e as Error).message;
   } finally {
     clearTimeout(timer);
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     opts.parentSignal?.removeEventListener('abort', onParentAbort);
   }
 
@@ -232,18 +267,7 @@ export async function runSubagent(
     }
   }
   if (status === 'aborted' || status === 'timeout') assistant.stopped = true;
-  viewMessages.push(assistant);
-
-  try {
-    opts.onSessionSave?.({
-      id: runId,
-      title: `${def.name} · ${shortName}`,
-      messages: viewMessages,
-      updatedAt: Date.now(),
-      source: 'subagent',
-      parentId: opts.parentSessionId,
-    });
-  } catch { /* 落库失败不影响结果回传 */ }
+  persistSnapshot();
 
   const statusText: Record<SubagentStatus, string> = {
     running: '运行中', completed: '完成', error: '失败',

@@ -1646,7 +1646,7 @@ button { font-family: inherit; cursor: pointer; }
   display: flex; align-items: center; gap: 10px;
   padding: 6px 12px 7px; border-top: 1px solid var(--line-light); background: var(--soft);
 }
-.subagent-footer .subagent-open-session { margin-top: 0; }
+.subagent-footer .subagent-open-session { margin-top: 0; margin-left: auto; }
 .sa-tool-desc {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text-regular);
