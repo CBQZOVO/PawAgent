@@ -1200,6 +1200,7 @@ button { font-family: inherit; cursor: pointer; }
   display: flex; flex-direction: column; gap: 8px; background: #f8fafd;
 }
 .je-method-block {
+  flex: 0 0 auto;
   border: 1px solid var(--line-light); border-radius: 8px; background: #fff;
   overflow: hidden; box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
 }

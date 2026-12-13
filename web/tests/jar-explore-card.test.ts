@@ -122,6 +122,7 @@ test('UI 接线与摘要：JarExploreCard 自动注册且 toolStepSummary / Mess
   assert.match(cardSrc, /je-evidence-toggle/);
   assert.match(cssSrc, /\.je-pkg-bar\s*\{/);
   assert.match(cssSrc, /\.je-find-row\s*\{/);
+  assert.match(cssSrc, /\.je-method-block\s*\{[^}]*flex:\s*0 0 auto/, '回归：纵向 flex 滚动容器中的 .je-method-block 必须禁止压缩，避免多方法被压扁成细线');
   assert.match(rowSrc, /'jar_explore'/);
 });
 
