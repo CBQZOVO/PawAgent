@@ -1030,6 +1030,9 @@ button { font-family: inherit; cursor: pointer; }
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 7px 12px; background: #f6f8fc; border-bottom: 1px solid var(--line-light);
 }
+.je-meta-actions {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+}
 .je-chips {
   flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
 }
@@ -1191,7 +1194,42 @@ button { font-family: inherit; cursor: pointer; }
   white-space: pre-wrap; word-break: break-all;
 }
 
-/* 底部页脚 + 默认折叠的证据 JSON */
+/* method 分段方法块 */
+.je-method-list {
+  flex: 1; min-height: 0; overflow: auto; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 8px; background: #f8fafd;
+}
+.je-method-block {
+  border: 1px solid var(--line-light); border-radius: 8px; background: #fff;
+  overflow: hidden; box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+}
+.je-method-head {
+  width: 100%; display: flex; align-items: center; gap: 7px; padding: 6px 10px;
+  border: 0; background: #f4f7fb; text-align: left; cursor: pointer;
+  transition: background .14s;
+}
+.je-method-head:hover { background: #edf3fb; }
+.je-method-block.is-open .je-method-head { border-bottom: 1px solid var(--line-light); }
+.je-method-chev { flex: 0 0 auto; color: var(--text-placeholder); }
+.je-method-sig {
+  flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; font-weight: 500;
+  color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.je-method-tags { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
+.je-fid-pill {
+  font-size: 10.5px; font-weight: 500; padding: 0 6px; border-radius: 999px; line-height: 17px;
+}
+.je-fid-pill.is-ok { color: #15803d; background: #dcfce7; }
+.je-fid-pill.is-warn { color: #b45309; background: #fef3c7; }
+.je-method-lines {
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--text-placeholder);
+}
+.je-method-code {
+  overflow-x: auto; padding: 6px 0; background: #fff;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--ink);
+}
+
+/* 底部页脚 + 默认折叠的还原提示与证据 JSON */
 .je-footer {
   flex: 0 0 auto; border-top: 1px solid var(--line-light); background: var(--soft);
 }
@@ -1199,7 +1237,23 @@ button { font-family: inherit; cursor: pointer; }
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 5px 12px; font-size: 11.5px; color: var(--text-secondary);
 }
+.je-footer-actions { display: inline-flex; align-items: center; gap: 6px; }
 .je-page-info { font-size: 11.5px; color: var(--text-placeholder); }
+.je-warn-toggle {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid rgb(217 119 6 / 30%);
+  background: #fffbeb; color: #b45309; font: inherit; font-size: 11px; font-weight: 500;
+  padding: 1px 7px; border-radius: 5px; cursor: pointer; transition: background .14s, border-color .14s;
+}
+.je-warn-toggle:hover, .je-warn-toggle.is-open { background: #fef3c7; border-color: rgb(217 119 6 / 50%); }
+.je-warn-list {
+  padding: 6px 12px 8px; border-top: 1px solid var(--line-light);
+  background: #fffdf5; max-height: 130px; overflow: auto;
+  display: flex; flex-direction: column; gap: 3px;
+}
+.je-warn-item {
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: #92400e;
+  word-break: break-all;
+}
 .je-evidence-toggle {
   display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line);
   background: #fff; color: var(--text-secondary); font: inherit; font-size: 11px;

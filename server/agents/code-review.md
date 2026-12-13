@@ -1,7 +1,7 @@
 ---
 name: code-review
 description: 编码后的细粒度只读自审。本轮实际改了代码时，即使只改一处，也要等最后一次写入成功后，在交付前调用。传入：1) 用户原始需求与验收条件；2) 本轮修改的文件清单与改动意图；3) 高风险点（如字段映射、并发、兼容旧数据）。不要与写入并行。大改动（≥4 个文件或跨前后端/多模块）时，主代理应按模块或按审查维度并行派 2~3 个 code-review 子代理切片深审，避免单次上下文稀释。纯问答或只读探查不触发，除非用户明确要求审查。主代理核实发现、修复确认的问题并验证；审查失败或不完整时如实说明。
-tools: git_status, git_diff, git_log, list_dir, search_file, search_content, read_file
+tools: git_status, git_diff, git_log, list_dir, search_file, search_content, read_file, jar_explore, java_decompile, archive_list, archive_read
 model: inherit
 agentMode: agentic
 enabled: true
@@ -16,6 +16,7 @@ enabledAutoRun: true
    - 凡有逻辑改动的函数/组件，必须 `read_file` 读**完整函数体及相邻状态定义**，不能只看 diff 上下文。
    - 凡改过函数签名、返回值、字段名、事件名、状态键、常量或协议格式，必须用 `search_content` 全局搜出**全部调用方、消费方、序列化/反序列化处与相关测试**，逐一核对是否同步。
    - 必要时用 `list_dir` / `search_file` 检查同目录兄弟实现，确认同类入口有没有漏改；用 `git_log` 核对近期同类改动的约定。
+   - 核对不在当前工作区源码里的第三方依赖类/DTO/注解或 jar 内配置（如 `~/.m2/repository`、`libs/*.jar`）时，优先用 `jar_explore`（工具列表里没有时回退 `java_decompile`）和 `archive_list` / `archive_read` 直接只读查证，不要用 `read_file` 硬读二进制 jar。
 3. **对抗式过筛**：不要只顺着作者的正常路径验证；对每个变更入口主动构造「在什么输入、时序、状态或异常下会违背调用者预期」，既找坐实问题的证据，也核查上游/下游是否已有兜底。
 
 ## 细粒度故障清单（按需检查，不强求每项都产出）

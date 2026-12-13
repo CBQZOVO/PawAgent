@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Boxes,
   Check,
@@ -49,6 +50,9 @@ function JavaInlineCode({ text }: { text: string }) {
 export default function JarExploreCard({ tool, busy, stopped }: CardProps) {
   const [open, setOpen] = useState(false);
   const [showEvidence, setShowEvidence] = useState(false);
+  const [showWarnings, setShowWarnings] = useState(false);
+  const [methodOpenMap, setMethodOpenMap] = useState<Record<number, boolean>>({});
+  const [allMethodsExpanded, setAllMethodsExpanded] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
 
   const done = tool.ok !== undefined;
@@ -59,6 +63,22 @@ export default function JarExploreCard({ tool, busy, stopped }: CardProps) {
     () => (tool.output ? parseJarExploreOutput(tool.output, tool.args) : null),
     [tool.output, tool.args],
   );
+
+  const methodCount = parsed?.methodBlocks?.length ?? 0;
+  const isMethodOpen = (idx: number) => {
+    if (methodOpenMap[idx] !== undefined) return methodOpenMap[idx];
+    if (allMethodsExpanded !== null) return allMethodsExpanded;
+    // 方法不多时全展开；方法很多（如 28 个）时默认展开前 2 个，避免一屏炸出 600 行
+    return methodCount <= 4 || idx < 2;
+  };
+  const toggleMethod = (idx: number) => {
+    setMethodOpenMap((prev) => ({ ...prev, [idx]: !isMethodOpen(idx) }));
+  };
+  const toggleAllMethods = () => {
+    const anyCollapsed = Array.from({ length: methodCount }, (_, i) => isMethodOpen(i)).some((v) => !v);
+    setAllMethodsExpanded(anyCollapsed);
+    setMethodOpenMap({});
+  };
 
   const maxPkgClasses = useMemo(() => {
     if (!parsed?.outlinePackages?.length) return 1;
@@ -106,10 +126,17 @@ export default function JarExploreCard({ tool, busy, stopped }: CardProps) {
                   <span className="je-headline-fallback" title={parsed.headline}>{parsed.headline}</span>
                 )}
               </div>
-              <button type="button" className="tc-mini-btn" onClick={copyAll}>
-                {copied ? <Check size={11} /> : <Copy size={11} />}
-                {copied ? '已复制' : '复制'}
-              </button>
+              <div className="je-meta-actions">
+                {methodCount > 1 && (
+                  <button type="button" className="tc-mini-btn" onClick={toggleAllMethods}>
+                    {Array.from({ length: methodCount }, (_, i) => isMethodOpen(i)).every(Boolean) ? '收起全部' : '展开全部'}
+                  </button>
+                )}
+                <button type="button" className="tc-mini-btn" onClick={copyAll}>
+                  {copied ? <Check size={11} /> : <Copy size={11} />}
+                  {copied ? '已复制' : '复制'}
+                </button>
+              </div>
             </div>
 
             {/* 1. outline：包结构 + 类数占比条 */}
@@ -180,7 +207,49 @@ export default function JarExploreCard({ tool, busy, stopped }: CardProps) {
               </div>
             )}
 
-            {/* 4. method / bytecode：带行号的 Java / 字节码滚动代码区 */}
+            {/* 4a. method：按方法分段卡片（人类可读签名 + 还原度徽章 + 独立折叠与行号） */}
+            {parsed.methodBlocks && (
+              <div className="je-method-list">
+                {parsed.methodBlocks.map((mb, idx) => {
+                  const expanded = isMethodOpen(idx);
+                  return (
+                    <div className={'je-method-block' + (expanded ? ' is-open' : '')} key={idx}>
+                      <button
+                        type="button"
+                        className="je-method-head"
+                        title={mb.rawHeader}
+                        onClick={() => toggleMethod(idx)}
+                      >
+                        {expanded ? <ChevronDown size={12} className="je-method-chev" /> : <ChevronRight size={12} className="je-method-chev" />}
+                        <code className="je-method-sig"><JavaInlineCode text={mb.displaySig} /></code>
+                        <div className="je-method-tags">
+                          {mb.fidelityLabel && (
+                            <span className={'je-fid-pill' + (mb.fidelity === 'goto-fallback' ? ' is-warn' : ' is-ok')}>
+                              {mb.fidelityLabel}
+                            </span>
+                          )}
+                          <span className="je-method-lines">{mb.lines.length} 行</span>
+                        </div>
+                      </button>
+                      {expanded && (
+                        <div className="je-method-code">
+                          <div className="jd-code-table">
+                            {mb.lines.map((line, i) => (
+                              <div className="jd-code-line" key={i}>
+                                <span className="jd-ln">{i + 1}</span>
+                                <span className="jd-code-text"><JavaInlineCode text={line} /></span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 4b. bytecode 或兜底代码：带行号的横向滚动代码区 */}
             {parsed.codeLines && (
               <div className="jd-code-scroll">
                 <div className="jd-code-table">
@@ -270,22 +339,42 @@ export default function JarExploreCard({ tool, busy, stopped }: CardProps) {
               </div>
             )}
 
-            {/* 页脚：分页提示 + 默认折叠的证据 JSON */}
-            {(parsed.pagination || parsed.evidencePretty) && (
+            {/* 页脚：分页提示 + 默认折叠的还原提示与证据 JSON */}
+            {(parsed.pagination || parsed.evidencePretty || (parsed.warnings && parsed.warnings.length > 0)) && (
               <div className="je-footer">
                 <div className="je-footer-bar">
                   {parsed.pagination ? <span className="je-page-info">{parsed.pagination}</span> : <span />}
-                  {parsed.evidencePretty && (
-                    <button
-                      type="button"
-                      className="je-evidence-toggle"
-                      onClick={() => setShowEvidence((v) => !v)}
-                    >
-                      {showEvidence ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                      <span>{showEvidence ? '收起元信息' : '查看元信息'}</span>
-                    </button>
-                  )}
+                  <div className="je-footer-actions">
+                    {parsed.warnings && parsed.warnings.length > 0 && (
+                      <button
+                        type="button"
+                        className={'je-warn-toggle' + (showWarnings ? ' is-open' : '')}
+                        onClick={() => setShowWarnings((v) => !v)}
+                      >
+                        <AlertTriangle size={11} />
+                        <span>{parsed.warnings.length} 条还原提示</span>
+                        {showWarnings ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      </button>
+                    )}
+                    {parsed.evidencePretty && (
+                      <button
+                        type="button"
+                        className="je-evidence-toggle"
+                        onClick={() => setShowEvidence((v) => !v)}
+                      >
+                        {showEvidence ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                        <span>{showEvidence ? '收起元信息' : '查看元信息'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {showWarnings && parsed.warnings && parsed.warnings.length > 0 && (
+                  <div className="je-warn-list">
+                    {parsed.warnings.map((w, i) => (
+                      <div className="je-warn-item" key={i}>{w}</div>
+                    ))}
+                  </div>
+                )}
                 {showEvidence && parsed.evidencePretty && (
                   <pre className="je-evidence-json">{parsed.evidencePretty}</pre>
                 )}

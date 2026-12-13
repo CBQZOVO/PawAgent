@@ -5,7 +5,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { toolStepSummary } from '@paw/shared';
-import { parseCanonicalSymbol, parseJarExploreOutput } from '../src/lib/jar-explore.js';
+import {
+  formatJvmMethodDescriptor,
+  parseCanonicalSymbol,
+  parseJarExploreOutput,
+  summarizeFidelity,
+} from '../src/lib/jar-explore.js';
 
 let pass = 0;
 let total = 0;
@@ -118,6 +123,48 @@ test('UI 接线与摘要：JarExploreCard 自动注册且 toolStepSummary / Mess
   assert.match(cssSrc, /\.je-pkg-bar\s*\{/);
   assert.match(cssSrc, /\.je-find-row\s*\{/);
   assert.match(rowSrc, /'jar_explore'/);
+});
+
+test('回归：method 多方法输出应汇总 fidelity、拆成独立方法块，并把尾部分页/证据/[warning]彻底剥离出代码区', () => {
+  const sample = [
+    'method：com.example.LeqiUtils（fidelity=structured,structured,goto-fallback）',
+    '// <init>(Ljava/util/List;)V',
+    '// 结构化源码（控制流已还原为 if/while/switch）',
+    '    this.<init>();',
+    '    return;',
+    '// invoke(Lcom/example/Arg;)Lcom/example/Resp;',
+    '// 部分结构化：不可规约区域保留 label/goto',
+    '    return null;',
+    '（共 2 条，显示 0-1）',
+    '证据：{"container":"demo.jar","entry":"com/example/LeqiUtils.class"}',
+    '[warning] 方法引用 com.example.LeqiUtils::lambda$1 因带捕获变量展开为显式调用',
+    '[warning] 方法引用 com.example.LeqiUtils::lambda$2 因带捕获变量展开为显式调用',
+  ].join('\n');
+
+  const parsed = parseJarExploreOutput(sample, { action: 'method' });
+  assert.ok(parsed);
+  assert.equal(summarizeFidelity('structured,structured,structured'), '全部结构化 (3)');
+  assert.equal(summarizeFidelity('structured,structured,goto-fallback'), '结构化 2 · goto 回退 1');
+  assert.ok(parsed.chips.some((c) => c.label === '还原' && c.value === '结构化 2 · goto 回退 1'));
+
+  assert.equal(parsed.methodBlocks?.length, 2);
+  assert.equal(parsed.methodBlocks?.[0].displaySig, '<init>(List)');
+  assert.equal(parsed.methodBlocks?.[0].fidelity, 'structured');
+  assert.deepEqual(parsed.methodBlocks?.[0].lines, ['    this.<init>();', '    return;']);
+  assert.equal(parsed.methodBlocks?.[1].displaySig, 'Resp invoke(Arg)');
+  assert.equal(parsed.methodBlocks?.[1].fidelity, 'goto-fallback');
+  assert.deepEqual(parsed.methodBlocks?.[1].lines, ['    return null;']);
+
+  // 分页、证据与 [warning] 必须彻底从代码行剥离
+  assert.equal(parsed.pagination, '共 2 条，显示 0-1');
+  assert.ok(parsed.evidencePretty?.includes('"demo.jar"'));
+  assert.equal(parsed.warnings?.length, 2);
+  assert.match(parsed.warnings![0], /lambda\$1/);
+
+  assert.deepEqual(formatJvmMethodDescriptor('main([Ljava/lang/String;)V'), {
+    name: 'main',
+    displaySig: 'void main(String[])',
+  });
 });
 
 console.log(`\n${pass}/${total} 通过`);

@@ -322,7 +322,8 @@ await atest('内置 code-review 使用主模型，权限仅限只读代码、目
   assert.ok(reviewer);
   assert.equal(reviewer.model, undefined);
   assert.deepEqual([...reviewer.tools].sort(), [
-    'git_diff', 'git_log', 'git_status', 'list_dir', 'read_file', 'search_content', 'search_file',
+    'archive_list', 'archive_read', 'git_diff', 'git_log', 'git_status',
+    'jar_explore', 'java_decompile', 'list_dir', 'read_file', 'search_content', 'search_file',
   ]);
   assert.ok(!reviewer.tools.includes('write_file'));
   assert.ok(!reviewer.tools.includes('edit_file'));

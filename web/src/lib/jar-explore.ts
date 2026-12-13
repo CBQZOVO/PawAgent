@@ -75,6 +75,15 @@ export interface ResourceItem {
   raw: string;
 }
 
+export interface MethodSourceBlock {
+  name: string;
+  displaySig: string;
+  rawHeader: string;
+  fidelity?: 'structured' | 'goto-fallback' | 'other';
+  fidelityLabel?: string;
+  lines: string[];
+}
+
 export interface ParsedJarExplore {
   action: JarExploreAction;
   actionLabel: string;
@@ -84,6 +93,7 @@ export interface ParsedJarExplore {
   pagination?: string;
   evidenceRaw?: string;
   evidencePretty?: string;
+  warnings?: string[];
   outlinePackages?: OutlinePkgItem[];
   findHits?: FindHitItem[];
   classHeader?: {
@@ -94,6 +104,7 @@ export interface ParsedJarExplore {
     stats?: string;
   };
   classMembers?: ClassMemberItem[];
+  methodBlocks?: MethodSourceBlock[];
   codeLines?: string[];
   stringHits?: StringHitItem[];
   refEdges?: RefEdgeItem[];
@@ -175,32 +186,146 @@ function extractFooter(lines: string[]): {
   pagination?: string;
   evidenceRaw?: string;
   evidencePretty?: string;
+  warnings?: string[];
 } {
   let end = lines.length;
   let evidenceRaw: string | undefined;
   let evidencePretty: string | undefined;
   let pagination: string | undefined;
+  const warnings: string[] = [];
 
-  while (end > 0 && !lines[end - 1].trim()) end--;
-
-  if (end > 0 && /^证据[：:]\s*/.test(lines[end - 1].trim())) {
-    const raw = lines[end - 1].trim().replace(/^证据[：:]\s*/, '');
-    evidenceRaw = raw;
-    try {
-      evidencePretty = JSON.stringify(JSON.parse(raw), null, 2);
-    } catch {
-      evidencePretty = raw;
-    }
-    end--;
+  // 尾部可能依次出现：分页行 → 证据 JSON → 若干 [warning] 行（顺序也可能微调），循环剥离干净
+  let changed = true;
+  while (changed && end > 0) {
+    changed = false;
     while (end > 0 && !lines[end - 1].trim()) end--;
+    if (end <= 0) break;
+    const last = lines[end - 1].trim();
+    if (/^\[warning\]\s*/i.test(last)) {
+      warnings.unshift(last.replace(/^\[warning\]\s*/i, '').trim());
+      end--;
+      changed = true;
+    } else if (!evidenceRaw && /^证据[：:]\s*/.test(last)) {
+      const raw = last.replace(/^证据[：:]\s*/, '');
+      evidenceRaw = raw;
+      try {
+        evidencePretty = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {
+        evidencePretty = raw;
+      }
+      end--;
+      changed = true;
+    } else if (!pagination && /^[（(]共\s*\d+\s*条/.test(last)) {
+      pagination = last.replace(/^[（(]/, '').replace(/[）)]$/, '');
+      end--;
+      changed = true;
+    }
   }
 
-  if (end > 0 && /^[（(]共\s*\d+\s*条/.test(lines[end - 1].trim())) {
-    pagination = lines[end - 1].trim().replace(/^[（(]/, '').replace(/[）)]$/, '');
-    end--;
-  }
+  return {
+    bodyLines: lines.slice(0, end),
+    pagination,
+    evidenceRaw,
+    evidencePretty,
+    ...(warnings.length ? { warnings } : {}),
+  };
+}
 
-  return { bodyLines: lines.slice(0, end), pagination, evidenceRaw, evidencePretty };
+/** 把单个 JVM 类型描述符转成简短 Java 类型名，如 `[Ljava/lang/String;` → `String[]` */
+function decodeJvmType(desc: string, start: number): { type: string; next: number } {
+  let i = start;
+  let dims = 0;
+  while (desc[i] === '[') { dims++; i++; }
+  const suffix = '[]'.repeat(dims);
+  const ch = desc[i];
+  const primitives: Record<string, string> = {
+    V: 'void', Z: 'boolean', B: 'byte', C: 'char', S: 'short', I: 'int', J: 'long', F: 'float', D: 'double',
+  };
+  if (ch && ch in primitives) return { type: primitives[ch] + suffix, next: i + 1 };
+  if (ch === 'L') {
+    const semi = desc.indexOf(';', i + 1);
+    if (semi > i) {
+      const full = desc.slice(i + 1, semi);
+      const simple = full.slice(full.lastIndexOf('/') + 1);
+      return { type: simple + suffix, next: semi + 1 };
+    }
+  }
+  return { type: desc.slice(start), next: desc.length };
+}
+
+/** 把 `invoke(Lcom/a/Foo;I)Lcom/b/Bar;` 格式化为可读签名 `Bar invoke(Foo, int)` */
+export function formatJvmMethodDescriptor(raw: string): { name: string; displaySig: string } | null {
+  const m = /^([^\s(]+)\(([^)]*)\)(.+)$/.exec(raw.trim());
+  if (!m) return null;
+  const [, name, paramsRaw, retRaw] = m;
+  const params: string[] = [];
+  let idx = 0;
+  while (idx < paramsRaw.length) {
+    const decoded = decodeJvmType(paramsRaw, idx);
+    params.push(decoded.type);
+    if (decoded.next <= idx) break;
+    idx = decoded.next;
+  }
+  const ret = decodeJvmType(retRaw, 0).type;
+  const displaySig = name === '<init>' || name === '<clinit>'
+    ? `${name}(${params.join(', ')})`
+    : `${ret} ${name}(${params.join(', ')})`;
+  return { name, displaySig };
+}
+
+/** 汇总逗号分隔的 fidelity 列表，如 `structured,structured,goto-fallback` → `结构化 2 · goto 1` */
+export function summarizeFidelity(raw: string): string {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return raw;
+  const counts = new Map<string, number>();
+  for (const p of parts) counts.set(p, (counts.get(p) || 0) + 1);
+  const labelOf = (k: string) => (k === 'structured' ? '结构化' : k === 'goto-fallback' ? 'goto 回退' : k);
+  if (counts.size === 1) {
+    const [[only, n]] = [...counts.entries()];
+    return n > 1 ? `全部${labelOf(only)} (${n})` : labelOf(only);
+  }
+  return [...counts.entries()].map(([k, n]) => `${labelOf(k)} ${n}`).join(' · ');
+}
+
+function parseMethodBlocks(bodyLines: string[]): MethodSourceBlock[] | null {
+  const blocks: MethodSourceBlock[] = [];
+  let cur: MethodSourceBlock | null = null;
+  for (const line of bodyLines) {
+    const trimmed = line.trim();
+    const hdrM = /^\/\/\s*([^\s(]+\([^)]*\)\S*)\s*$/.exec(trimmed);
+    if (hdrM) {
+      const formatted = formatJvmMethodDescriptor(hdrM[1]);
+      if (formatted) {
+        cur = {
+          name: formatted.name,
+          displaySig: formatted.displaySig,
+          rawHeader: hdrM[1],
+          lines: [],
+        };
+        blocks.push(cur);
+        continue;
+      }
+    }
+    if (cur && cur.lines.length === 0 && !cur.fidelity) {
+      if (/^\/\/\s*结构化源码/.test(trimmed)) {
+        cur.fidelity = 'structured';
+        cur.fidelityLabel = '结构化';
+        continue;
+      }
+      if (/^\/\/\s*部分结构化/.test(trimmed)) {
+        cur.fidelity = 'goto-fallback';
+        cur.fidelityLabel = 'goto 回退';
+        continue;
+      }
+    }
+    if (cur) {
+      cur.lines.push(line);
+    } else if (trimmed) {
+      // 前置无方法头的内容，放弃拆分回退整段代码
+      return null;
+    }
+  }
+  return blocks.length > 0 ? blocks : null;
 }
 
 function parseOutlineHeader(header: string): { chips: JarExploreMetaChip[]; countBadge?: string } {
@@ -259,7 +384,7 @@ export function parseJarExploreOutput(
   const action = detectAction(header, args);
   if (action === 'unknown') return null;
 
-  const { bodyLines, pagination, evidenceRaw, evidencePretty } = extractFooter(rawLines.slice(1));
+  const { bodyLines, pagination, evidenceRaw, evidencePretty, warnings } = extractFooter(rawLines.slice(1));
   const actionLabel = ACTION_LABELS[action];
 
   if (action === 'outline') {
@@ -352,13 +477,18 @@ export function parseJarExploreOutput(
       if (sym.pkg) chips.push({ label: '包', value: sym.pkg, tone: 'muted' });
     }
     const fidM = /fidelity=([^)）\s]+)/.exec(header);
-    if (fidM) chips.push({ label: '还原', value: fidM[1], tone: 'muted' });
+    if (fidM) chips.push({ label: '还原', value: summarizeFidelity(fidM[1]), tone: 'muted' });
+    const methodBlocks = action === 'method' ? parseMethodBlocks(bodyLines) : null;
     const cntM = /共\s*(\d+)\s*个方法/.exec(header);
-    const countBadge = cntM ? `${cntM[1]} 个方法` : undefined;
+    const countBadge = cntM
+      ? `${cntM[1]} 个方法`
+      : methodBlocks && methodBlocks.length > 0
+        ? `${methodBlocks.length} 个方法`
+        : undefined;
     return {
       action, actionLabel, headline: header, countBadge, chips,
-      pagination, evidenceRaw, evidencePretty,
-      codeLines: bodyLines,
+      pagination, evidenceRaw, evidencePretty, warnings,
+      ...(methodBlocks ? { methodBlocks } : { codeLines: bodyLines }),
     };
   }
 
