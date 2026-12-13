@@ -23,7 +23,7 @@ const PROBE_TOOLS = new Set([
   'git_status', 'git_diff', 'git_log',
   'memory_search', 'search_parent_session',
   'archive_list', 'archive_read', 'archive_search',
-  'java_decompile', 'read_log', 'db_schema',
+  'java_decompile', 'jar_explore', 'read_log', 'db_schema',
   'json_query', 'diff_files', 'text_codec', 'timestamp_convert',
   'browser_snapshot', 'browser_network', 'browser_console',
 ]);
@@ -55,6 +55,7 @@ function foldLabel(group: ToolCallBlock[]): string {
     case 'archive_read': return `读取归档 ${group.length} 次`;
     case 'archive_search': return `搜索归档 ${group.length} 次`;
     case 'java_decompile': return `反编译 ${group.length} 个类`;
+    case 'jar_explore': return `探查 JAR ${group.length} 次`;
     case 'db_schema': return `查看表结构 ${group.length} 次`;
     case 'json_query': return `查询 JSON ${group.length} 次`;
     default: return `执行 ${group.length} 步`;

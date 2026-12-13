@@ -122,6 +122,22 @@ export function toolStepSummary(
       const shortCls = cls ? cls.replace(/\.class$/i, '').split(/[./\\]/).filter(Boolean).pop() || cls : '';
       return shortCls ? `反编译 ${shortCls}` : (path ? `查看 ${fileLabel(path) || path}` : 'Java 反编译');
     }
+    case 'jar_explore': {
+      const act = one(a.action);
+      const q = one(a.query);
+      const tgt = one(a.target);
+      const shortTgt = tgt ? tgt.replace(/^(?:jar|res):\/\/[^!]+!\//, '').split(/[./\\]/).pop() || tgt : '';
+      if (act === 'outline') return '查看 JAR 包结构';
+      if (act === 'find') return q ? `搜索 JAR 符号 ${q}` : '搜索 JAR 符号';
+      if (act === 'class') return shortTgt ? `查看类签名 ${shortTgt}` : '查看类签名';
+      if (act === 'method') return shortTgt ? `反编译方法 ${shortTgt}` : '反编译方法';
+      if (act === 'bytecode') return shortTgt ? `查看字节码 ${shortTgt}` : '查看字节码';
+      if (act === 'strings') return q ? `检索字面量 ${q}` : '检索字面量';
+      if (act === 'refs') return shortTgt ? `分析引用 ${shortTgt}` : '分析引用关系';
+      if (act === 'hierarchy') return shortTgt ? `查看继承树 ${shortTgt}` : '查看继承树';
+      if (act === 'resource') return '查看 JAR 资源';
+      return '探查 JAR 结构';
+    }
     case 'web_fetch': return one(a.url) ? `读取网页 ${one(a.url)}` : '读取网页';
     case 'http_request': {
       const method = one(a.method).toUpperCase() || 'GET';
