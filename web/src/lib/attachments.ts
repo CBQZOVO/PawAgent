@@ -3,11 +3,43 @@ import { splitAttachmentPlaceholders, type Attachment, type SessionRef } from '@
 
 export const MAX_ATTACHMENTS = 10;
 export const PASTE_TEXT_MIME = 'text/x-pasted';
+export const DB_CONTEXT_MIME = 'text/x-db-context';
 export const PASTE_COLLAPSE_MIN_LINES = 6;
 export const PASTE_COLLAPSE_MIN_CHARS = 300;
 
 export function isPastedTextAttachment(a: Pick<Attachment, 'mime'>): boolean {
   return a.mime === PASTE_TEXT_MIME;
+}
+
+export function isDbContextAttachment(a: Pick<Attachment, 'mime'>): boolean {
+  return a.mime === DB_CONTEXT_MIME;
+}
+
+/** 把数据库浏览器的 SQL / 查询结果 / 表结构封装为专用数据库 chip 附件 */
+export function createDbContextAttachment(
+  opts: { label: string; content: string },
+  existing: Attachment[] = [],
+): Attachment {
+  // 去掉斜杠和双引号，避免被 chipLabel 当路径截断或破坏 @"name" 占位符语法
+  const base = (opts.label || '数据库查询')
+    .replace(/[\\/"\r\n]+/g, '·')
+    .trim()
+    .slice(0, 64) || '数据库查询';
+  const usedNames = new Set(existing.map((a) => a.name));
+  let name = base;
+  let seq = 2;
+  while (usedNames.has(name)) {
+    name = `${base} #${seq}`;
+    seq++;
+  }
+  const size = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(opts.content).length : opts.content.length;
+  return {
+    name,
+    content: opts.content,
+    size,
+    mime: DB_CONTEXT_MIME,
+    kind: 'file',
+  };
 }
 
 /** 判断粘贴的纯文本是否应压缩为 [粘贴文本] chip（多行堆栈/长文本折叠，短文本与带附件引用的草稿保持原样） */

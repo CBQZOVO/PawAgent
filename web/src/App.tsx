@@ -6,7 +6,7 @@ import {
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { isSubagentSessionRunning, widgetBlockFromEvent } from './lib/session-sync';
-import { clearAttachments, switchSessionDraft, type SessionDraft } from './lib/attachments';
+import { clearAttachments, createDbContextAttachment, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
@@ -2349,8 +2349,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
          page === 'memory' ? <MemoryPage /> :
          page === 'database' ? <DatabasePage
            onManageCredentials={() => { setToolsTab('credentials'); setPage('tools'); }}
-           onSendToChat={(prompt) => {
-             setInput((prev) => (prev.trim() ? `${prev}\n${prompt}` : prompt));
+           onSendToChat={({ label, content, prompt }) => {
+             const att = createDbContextAttachment({ label, content }, attachments);
+             addRefs([att]);
+             const token = `@"${att.name}"`;
+             const snippet = prompt ? `${token} ${prompt}` : token;
+             setInput((prev) => (prev.trim() ? `${prev}\n${snippet}` : snippet));
              setPage('chat');
              window.setTimeout(() => focusRef.current?.focus(), 0);
            }}

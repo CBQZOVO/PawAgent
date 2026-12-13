@@ -1,11 +1,11 @@
 import { memo, useEffect, useState } from 'react';
-import { Activity, ArrowRightLeft, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
+import { Activity, ArrowRightLeft, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
 import { extractSkillRefs } from '../lib/skill-refs';
 import { interleavePermissionAsks } from '../lib/session-sync';
-import { attachmentKey, chipLabel, isPastedTextAttachment } from '../lib/attachments';
+import { attachmentKey, chipLabel, isDbContextAttachment, isPastedTextAttachment } from '../lib/attachments';
 import { buildUserMessageCopyPayload, saveComposerClipboard } from '../lib/composer-clipboard';
 import { hasBrowserScreenshotOutput } from '../lib/browser-card';
 import Markdown from './Markdown';
@@ -200,7 +200,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
             {bubbleSegs.map((seg, i) => {
               if (seg.kind === 'text') return <span key={i}>{seg.text}</span>;
               const a = seg.att;
-              return <span className={'bubble-chip' + (isPastedTextAttachment(a) ? ' is-pasted' : '')} key={i}
+              return <span className={'bubble-chip' + (isDbContextAttachment(a) ? ' is-db' : isPastedTextAttachment(a) ? ' is-pasted' : '')} key={i}
                 data-preview-image={a.kind === 'image' ? attachmentKey(a.name, a.size) : undefined}
                 onClick={onPreviewAttachment ? () => onPreviewAttachment(a) : undefined}
                 style={onPreviewAttachment ? { cursor: 'pointer' } : undefined}
@@ -209,9 +209,11 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
                   ? <span className="attach-img-icon">▣</span>
                   : a.mime === 'inode/directory'
                     ? <Folder size={12} />
-                    : isPastedTextAttachment(a)
-                      ? <ClipboardType size={12} />
-                      : <FileBadge name={a.name} size={12} />}
+                    : isDbContextAttachment(a)
+                      ? <Database size={12} />
+                      : isPastedTextAttachment(a)
+                        ? <ClipboardType size={12} />
+                        : <FileBadge name={a.name} size={12} />}
                 <span className="bubble-chip-name">{chipLabel(a.name)}</span>
               </span>;
             })}

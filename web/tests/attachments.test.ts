@@ -18,7 +18,10 @@ import {
   attachmentRefs,
   chipLabel,
   clearAttachments,
+  createDbContextAttachment,
   createPastedTextAttachment,
+  DB_CONTEXT_MIME,
+  isDbContextAttachment,
   inlineMediaSrc,
   isPastedTextAttachment,
   MAX_ATTACHMENTS,
@@ -140,6 +143,22 @@ test('长文本粘贴折叠：多行/超长文本自动封装为 [粘贴文本] 
 
   const second = createPastedTextAttachment('x'.repeat(320), [first]);
   assert.equal(second.name, '粘贴文本 #2 (320字)');
+});
+
+test('数据库发送到 Paw：生成专用数据库 chip（text/x-db-context）并附带查询结果', () => {
+  const first = createDbContextAttachment({
+    label: '查询结果 · pg_prod/users (12行)',
+    content: '# 数据库 SQL 与查询结果\n```sql\nSELECT * FROM users;\n```\n| id | name |\n| --- | --- |\n| 1 | alice |',
+  }, []);
+  assert.equal(isDbContextAttachment(first), true);
+  assert.equal(first.mime, DB_CONTEXT_MIME);
+  assert.equal(first.kind, 'file');
+  assert.equal(first.name, '查询结果 · pg_prod·users (12行)', '斜杠应归一化为中点，避免被 chipLabel 当路径截断');
+  assert.match(first.content, /alice/);
+
+  // 同名再次发送自动递增序号，不覆盖已有 chip
+  const dup = createDbContextAttachment({ label: '查询结果 · pg_prod/users (12行)', content: 'SELECT 2;' }, [first]);
+  assert.equal(dup.name, '查询结果 · pg_prod·users (12行) #2');
 });
 
 test('回归：队列展示文本剥离已渲染成 chip 的附件占位符，不再出现 @"image.png" 重复展示', () => {

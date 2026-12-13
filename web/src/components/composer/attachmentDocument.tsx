@@ -1,14 +1,15 @@
-import { ClipboardType, Folder, Image, X } from 'lucide-react';
+import { ClipboardType, Database, Folder, Image, X } from 'lucide-react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Schema, type Node } from 'prosemirror-model';
 import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
-import { attachmentKey, chipLabel, PASTE_TEXT_MIME } from '../../lib/attachments';
+import { attachmentKey, chipLabel, DB_CONTEXT_MIME, PASTE_TEXT_MIME } from '../../lib/attachments';
 import { extOf, fileBadgeStyle } from '../../lib/file-preview';
 
 const icons = {
   folder: renderToStaticMarkup(<Folder size={14} aria-hidden />),
   image: renderToStaticMarkup(<Image size={14} aria-hidden />),
   pasted: renderToStaticMarkup(<ClipboardType size={14} aria-hidden />),
+  database: renderToStaticMarkup(<Database size={14} aria-hidden />),
   remove: renderToStaticMarkup(<X size={12} aria-hidden />),
 };
 
@@ -21,15 +22,17 @@ export const schema = new Schema({ nodes: {
     leafText: (node) => `@"${node.attrs.name}"`,
     toDOM(node) {
       const isPasted = node.attrs.mime === PASTE_TEXT_MIME;
+      const isDb = node.attrs.mime === DB_CONTEXT_MIME;
       const chip = document.createElement('span');
-      chip.className = 'attachment-token' + (isPasted ? ' is-pasted' : '');
+      chip.className = 'attachment-token' + (isDb ? ' is-db' : isPasted ? ' is-pasted' : '');
       chip.contentEditable = 'false';
       if (node.attrs.kind === 'image') chip.dataset.previewImage = attachmentKey(node.attrs.name, node.attrs.size);
       else chip.title = node.attrs.name;
       chip.innerHTML = node.attrs.kind === 'image' ? icons.image
         : node.attrs.mime === 'inode/directory' ? icons.folder
-          : isPasted ? icons.pasted : '';
-      if (node.attrs.kind !== 'image' && node.attrs.mime !== 'inode/directory' && !isPasted) {
+          : isDb ? icons.database
+            : isPasted ? icons.pasted : '';
+      if (node.attrs.kind !== 'image' && node.attrs.mime !== 'inode/directory' && !isPasted && !isDb) {
         // 文件：类型徽章（Seti/Material 配色），与消息气泡、队列 chip 同款
         const b = fileBadgeStyle(extOf(node.attrs.name));
         const badge = document.createElement('span');

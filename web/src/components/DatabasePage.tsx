@@ -8,10 +8,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
+  Code2,
   Copy,
   Database,
   Download,
   Eye,
+  FilePlus2,
   KeyRound,
   Loader2,
   MessageSquarePlus,
@@ -37,10 +40,17 @@ import {
   type DbTableInfo,
 } from '../api/client';
 import { cellToText, filterAndSortRows, tableToCsv, tableToMarkdown, type SortDir } from '../lib/table-data';
+import { generateInsertSql, generateUpdateSql, inferTableNameFromSql } from '../lib/db-sql-gen';
+
+export interface DbChatPayload {
+  label: string;
+  content: string;
+  prompt: string;
+}
 
 interface Props {
   onManageCredentials: () => void;
-  onSendToChat: (prompt: string) => void;
+  onSendToChat: (payload: DbChatPayload) => void;
 }
 
 function quoteIdent(engine: 'postgres' | 'mysql', name: string): string {
@@ -82,9 +92,40 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>(null);
   const [copiedMd, setCopiedMd] = useState(false);
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
+  const [lastSelectedRow, setLastSelectedRow] = useState<number | null>(null);
+  const [activeTableName, setActiveTableName] = useState('');
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    rowIndex: number;
+    colIndex: number | null;
+  } | null>(null);
+  const [actionNotice, setActionNotice] = useState('');
 
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const runRef = useRef<(overrideSql?: string) => void>(() => {});
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const showNotice = (msg: string) => {
+    setActionNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setActionNotice(''), 2200);
+  };
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [ctxMenu]);
 
   const currentSource = useMemo(
     () => sources.find((s) => s.code === selectedCode) ?? null,
@@ -221,6 +262,9 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
     if (!toRun.trim()) return;
     setRunning(true);
     setError('');
+    setSelectedRows(new Set());
+    setLastSelectedRow(null);
+    setCtxMenu(null);
     try {
       const res = await executeDbSql({
         code: selectedCode,
@@ -250,6 +294,7 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
 
   const handlePreviewTable = (tableName: string) => {
     if (!currentSource) return;
+    setActiveTableName(tableName);
     const ref = formatTableRef(currentSource.engine, selectedSchema, tableName);
     const previewSql = `SELECT * FROM ${ref} LIMIT 100;`;
     setSql(previewSql);
@@ -291,9 +336,149 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
   );
 
   const handleSort = (idx: number) => {
+    setSelectedRows(new Set());
+    setLastSelectedRow(null);
     if (sortCol !== idx) { setSortCol(idx); setSortDir('asc'); return; }
     if (sortDir === 'asc') { setSortDir('desc'); return; }
     setSortCol(null); setSortDir(null);
+  };
+
+  /** 点击行或勾选框选中结果集行：支持 Shift 区间连选、Cmd/Ctrl 多选 */
+  const toggleRowSelect = (rowIndex: number, opts?: { shift?: boolean; multi?: boolean; toggleOnly?: boolean }) => {
+    setSelectedRows((prev) => {
+      if (opts?.shift && lastSelectedRow !== null) {
+        const next = new Set(prev);
+        const [a, b] = rowIndex >= lastSelectedRow ? [lastSelectedRow, rowIndex] : [rowIndex, lastSelectedRow];
+        for (let i = a; i <= b; i++) next.add(i);
+        return next;
+      }
+      if (opts?.multi || opts?.toggleOnly) {
+        const next = new Set(prev);
+        if (next.has(rowIndex)) next.delete(rowIndex);
+        else next.add(rowIndex);
+        return next;
+      }
+      if (prev.size === 1 && prev.has(rowIndex)) return new Set();
+      return new Set([rowIndex]);
+    });
+    setLastSelectedRow(rowIndex);
+  };
+
+  const toggleSelectAllRows = () => {
+    if (!filteredRows.length) return;
+    setSelectedRows((prev) => (
+      prev.size === filteredRows.length
+        ? new Set()
+        : new Set(filteredRows.map((_, i) => i))
+    ));
+  };
+
+  const getTargetRowIndices = (fallbackRowIndex?: number): number[] => {
+    if (selectedRows.size > 0) {
+      return [...selectedRows].filter((i) => i >= 0 && i < filteredRows.length).sort((a, b) => a - b);
+    }
+    if (typeof fallbackRowIndex === 'number' && fallbackRowIndex >= 0 && fallbackRowIndex < filteredRows.length) {
+      return [fallbackRowIndex];
+    }
+    return [];
+  };
+
+  const resolveTableAndPks = (): { table: string; primaryKeys: string[] } => {
+    const inferred = inferTableNameFromSql(sql, activeTableName);
+    const bare = inferred.split('.').pop() || inferred;
+    const cacheKey = `${selectedCode}:${selectedDb}:${selectedSchema}:${bare}`;
+    const cols = columnsMap[cacheKey] || columnsMap[`${selectedCode}:${selectedDb}:${selectedSchema}:${activeTableName}`] || [];
+    const primaryKeys = cols.filter((c) => c.isPrimary).map((c) => c.name);
+    return { table: inferred, primaryKeys };
+  };
+
+  const openRowContextMenu = (e: React.MouseEvent, rowIndex: number, colIndex: number | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // 右键未选中的行时自动选中该行；右键已在多选集合内的行则保留多选，便于批量生成 SQL
+    if (!selectedRows.has(rowIndex)) {
+      setSelectedRows(new Set([rowIndex]));
+      setLastSelectedRow(rowIndex);
+    }
+    const menuW = 220;
+    const menuH = 310;
+    const x = Math.min(e.clientX, window.innerWidth - menuW - 10);
+    const y = Math.min(e.clientY, window.innerHeight - menuH - 10);
+    setCtxMenu({ x: Math.max(8, x), y: Math.max(8, y), rowIndex, colIndex });
+  };
+
+  const handleGenerateDml = (kind: 'insert' | 'update', target: 'copy' | 'editor') => {
+    if (!result?.columns.length || !ctxMenu) return;
+    const indices = getTargetRowIndices(ctxMenu.rowIndex);
+    const rows = indices.map((i) => filteredRows[i]).filter(Boolean);
+    if (!rows.length) return;
+    const engine = currentSource?.engine === 'mysql' ? 'mysql' : 'postgres';
+    const { table, primaryKeys } = resolveTableAndPks();
+    const generated = kind === 'insert'
+      ? generateInsertSql({ engine, table, columns: result.columns, rows })
+      : generateUpdateSql({ engine, table, columns: result.columns, rows, primaryKeys });
+    setCtxMenu(null);
+    if (!generated) return;
+    const label = kind === 'insert' ? 'INSERT' : 'UPDATE';
+    if (target === 'copy') {
+      void navigator.clipboard.writeText(generated);
+      showNotice(`已复制 ${rows.length} 条 ${label} 语句`);
+    } else {
+      setSql((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${generated}` : generated));
+      showNotice(`已插入 ${rows.length} 条 ${label} 语句到编辑器`);
+    }
+  };
+
+  const handleCopyCell = () => {
+    if (!ctxMenu || ctxMenu.colIndex === null || !result) return;
+    const row = filteredRows[ctxMenu.rowIndex];
+    const val = row?.[ctxMenu.colIndex];
+    const text = val === null || val === undefined ? 'NULL' : cellToText(val);
+    void navigator.clipboard.writeText(text);
+    setCtxMenu(null);
+    showNotice('已复制单元格值');
+  };
+
+  const handleCopySelectedJson = () => {
+    if (!result?.columns.length || !ctxMenu) return;
+    const indices = getTargetRowIndices(ctxMenu.rowIndex);
+    const objs = indices.map((i) => {
+      const row = filteredRows[i];
+      const rec: Record<string, unknown> = {};
+      result.columns.forEach((col, ci) => { rec[col] = row?.[ci] ?? null; });
+      return rec;
+    });
+    void navigator.clipboard.writeText(JSON.stringify(objs.length === 1 ? objs[0] : objs, null, 2));
+    setCtxMenu(null);
+    showNotice(`已复制 ${objs.length} 行 JSON`);
+  };
+
+  const handleSendSelectedRowsToPaw = () => {
+    if (!result?.columns.length || !ctxMenu) return;
+    const indices = getTargetRowIndices(ctxMenu.rowIndex);
+    const rows = indices.map((i) => filteredRows[i]).filter(Boolean);
+    setCtxMenu(null);
+    if (!rows.length) return;
+    const dbScope = `${selectedDb}${selectedSchema ? '.' + selectedSchema : ''}` || selectedCode;
+    const sampleMd = tableToMarkdown(result.columns, rows.slice(0, 50));
+    const content = [
+      '# 数据库选中结果行',
+      `- 凭证：\`${selectedCode}\`（${currentSource?.engine || ''}）`,
+      `- 库/模式：\`${dbScope}\``,
+      '',
+      '## SQL',
+      '```sql',
+      sql.trim(),
+      '```',
+      '',
+      `## 选中结果（共 ${rows.length} 行，${result.columns.length} 列）`,
+      sampleMd,
+    ].join('\n');
+    onSendToChat({
+      label: `选中结果 · ${dbScope} (${rows.length}行)`,
+      content,
+      prompt: `帮我分析这 ${rows.length} 行数据库查询结果`,
+    });
   };
 
   const handleDownloadCsv = () => {
@@ -331,25 +516,95 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
     const colsText = (cols || [])
       .map((c) => `- \`${c.name}\` (${c.type}${c.isPrimary ? ', PK' : ''}${c.nullable ? '' : ', NOT NULL'})${c.comment ? `：${c.comment}` : ''}`)
       .join('\n');
-    const prompt = [
-      `帮我看一下数据库凭证 \`${selectedCode}\`（${selectedDb}${selectedSchema ? '.' + selectedSchema : ''}）里的表 \`${t.name}\`${t.comment ? `（${t.comment}）` : ''}：`,
-      colsText ? `\n字段结构：\n${colsText}` : '',
-    ].join('\n');
-    onSendToChat(prompt);
+    const content = [
+      `# 数据库表结构：${t.name}`,
+      `- 凭证：\`${selectedCode}\`（${currentSource?.engine || ''}）`,
+      `- 库/模式：\`${selectedDb}${selectedSchema ? '.' + selectedSchema : ''}\``,
+      t.comment ? `- 备注：${t.comment}` : '',
+      colsText ? `\n## 字段列表（共 ${cols?.length || 0} 列）\n${colsText}` : '',
+    ].filter(Boolean).join('\n');
+    onSendToChat({
+      label: `表结构 · ${t.name}${cols?.length ? ` (${cols.length}列)` : ''}`,
+      content,
+      prompt: `帮我分析表 \`${t.name}\` 的结构`,
+    });
   };
 
   const sendContextToPaw = (mode: 'sql' | 'error' | 'result') => {
-    const header = `数据库凭证 \`${selectedCode}\`（${currentSource?.engine || ''} · ${selectedDb}${selectedSchema ? '.' + selectedSchema : ''}）`;
+    const dbScope = `${selectedDb}${selectedSchema ? '.' + selectedSchema : ''}` || selectedCode;
+    const metaLines = [
+      `- 凭证：\`${selectedCode}\`（${currentSource?.engine || ''}）`,
+      `- 库/模式：\`${dbScope}\``,
+    ];
+    const hasRows = !!result && result.columns.length > 0;
+    const hasResult = !!result;
+
     if (mode === 'error') {
-      onSendToChat(`${header}\n执行下面 SQL 报错了，帮我排查原因并给出修正后的 SQL：\n\`\`\`sql\n${sql.trim()}\n\`\`\`\n报错信息：\n\`\`\`\n${error}\n\`\`\``);
+      const content = [
+        '# 数据库 SQL 执行报错',
+        ...metaLines,
+        '',
+        '## SQL',
+        '```sql',
+        sql.trim(),
+        '```',
+        '',
+        '## 报错信息',
+        '```',
+        error || '',
+        '```',
+      ].join('\n');
+      onSendToChat({
+        label: `SQL 报错 · ${dbScope}`,
+        content,
+        prompt: '帮我排查这条 SQL 报错的原因并给出修正后的 SQL',
+      });
       return;
     }
-    if (mode === 'result' && result?.columns.length) {
-      const sample = tableToMarkdown(result.columns, filteredRows.slice(0, 20));
-      onSendToChat(`${header}\n帮我分析下面 SQL 查询结果（共 ${result.rowCount} 行，展示前 ${Math.min(20, filteredRows.length)} 行）：\n\`\`\`sql\n${sql.trim()}\n\`\`\`\n\n${sample}`);
+
+    // 无论是点结果区的「发给 Paw」还是点 SQL 工具栏的「发给 Paw」，只要当前有查询结果就一并打包进数据库 chip
+    const resultBlock = hasRows
+      ? (() => {
+          const sampleRows = filteredRows.slice(0, 50);
+          const sampleMd = tableToMarkdown(result.columns, sampleRows);
+          const statsLine = `共 ${result.rowCount} 行${filteredRows.length !== result.rowCount ? `（筛选后 ${filteredRows.length} 行）` : ''}，${result.columns.length} 列，耗时 ${result.durationMs}ms${result.truncated ? '（已截断上限）' : ''}，展示前 ${sampleRows.length} 行`;
+          return [
+            '',
+            `## 查询结果（${statsLine}）`,
+            sampleMd,
+          ].join('\n');
+        })()
+      : hasResult
+        ? `\n## 执行结果\n执行成功${result.affectedRows !== null ? `，影响 ${result.affectedRows} 行` : ''}，耗时 ${result.durationMs}ms`
+        : error
+          ? `\n## 报错信息\n\`\`\`\n${error}\n\`\`\``
+          : '';
+
+    const content = [
+      hasResult ? '# 数据库 SQL 与查询结果' : '# 数据库 SQL',
+      ...metaLines,
+      '',
+      '## SQL',
+      '```sql',
+      sql.trim(),
+      '```',
+      resultBlock,
+    ].filter(Boolean).join('\n');
+
+    if (mode === 'result' || hasRows) {
+      onSendToChat({
+        label: `查询结果 · ${dbScope} (${result!.rowCount}行)`,
+        content,
+        prompt: mode === 'result' ? '帮我分析这份 SQL 查询结果' : '结合查询结果帮我审查或分析这条 SQL',
+      });
       return;
     }
-    onSendToChat(`${header}\n帮我审查或优化下面这条 SQL：\n\`\`\`sql\n${sql.trim()}\n\`\`\``);
+
+    onSendToChat({
+      label: `SQL · ${dbScope}`,
+      content,
+      prompt: '帮我审查或优化这条 SQL',
+    });
   };
 
   return (
@@ -558,11 +813,18 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
                     <>
                       <span>共 <strong>{filteredRows.length}</strong> 行{result.truncated ? '（已截断上限）' : ''}</span>
                       <span>· {result.columns.length} 列</span>
+                      {selectedRows.size > 0 && (
+                        <span className="db-sel-badge">
+                          已选 <strong>{selectedRows.size}</strong> 行
+                          <button type="button" className="db-sel-clear" onClick={() => setSelectedRows(new Set())}>清除</button>
+                        </span>
+                      )}
                     </>
                   ) : (
                     <span>执行成功{result.affectedRows !== null ? ` · 影响 ${result.affectedRows} 行` : ''}</span>
                   )}
                   <span>· {result.durationMs}ms</span>
+                  {actionNotice && <span className="db-notice-pill">{actionNotice}</span>}
                 </div>
                 {result.columns.length > 0 && (
                   <div className="db-result-acts">
@@ -591,6 +853,15 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
                   <table className="db-grid">
                     <thead>
                       <tr>
+                        <th className="db-grid-rn db-grid-chk" title="全选 / 取消全选" onClick={toggleSelectAllRows}>
+                          <input
+                            type="checkbox"
+                            checked={filteredRows.length > 0 && selectedRows.size === filteredRows.length}
+                            onChange={toggleSelectAllRows}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label="全选结果行"
+                          />
+                        </th>
                         <th className="db-grid-rn">#</th>
                         {result.columns.map((col, idx) => (
                           <th key={idx} onClick={() => handleSort(idx)} title="点击排序">
@@ -603,20 +874,57 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredRows.map((row, ri) => (
-                        <tr key={ri}>
-                          <td className="db-grid-rn">{ri + 1}</td>
-                          {result.columns.map((_, ci) => {
-                            const val = row[ci] ?? null;
-                            const isNull = val === null || val === undefined;
-                            return (
-                              <td key={ci} className={isNull ? 'is-null' : ''} title={isNull ? 'NULL' : cellToText(val)}>
-                                {isNull ? <span className="db-null-tag">NULL</span> : cellToText(val)}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
+                      {filteredRows.map((row, ri) => {
+                        const isSelected = selectedRows.has(ri);
+                        return (
+                          <tr
+                            key={ri}
+                            className={isSelected ? 'is-selected' : ''}
+                            onContextMenu={(e) => openRowContextMenu(e, ri, null)}
+                          >
+                            <td
+                              className="db-grid-rn db-grid-chk"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleRowSelect(ri, { shift: e.shiftKey, toggleOnly: true });
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => {}}
+                                aria-label={`选中第 ${ri + 1} 行`}
+                              />
+                            </td>
+                            <td
+                              className="db-grid-rn"
+                              title="点击选中行，Shift 连选，右键生成 INSERT / UPDATE"
+                              onClick={(e) => toggleRowSelect(ri, { shift: e.shiftKey, multi: e.metaKey || e.ctrlKey })}
+                            >
+                              {ri + 1}
+                            </td>
+                            {result.columns.map((_, ci) => {
+                              const val = row[ci] ?? null;
+                              const isNull = val === null || val === undefined;
+                              return (
+                                <td
+                                  key={ci}
+                                  className={isNull ? 'is-null' : ''}
+                                  title={isNull ? 'NULL' : cellToText(val)}
+                                  onClick={(e) => {
+                                    // 仅在没有拖选文字时切换行选中，保证单元格内文字仍可自由框选复制
+                                    if (window.getSelection()?.toString()) return;
+                                    toggleRowSelect(ri, { shift: e.shiftKey, multi: e.metaKey || e.ctrlKey });
+                                  }}
+                                  onContextMenu={(e) => openRowContextMenu(e, ri, ci)}
+                                >
+                                  {isNull ? <span className="db-null-tag">NULL</span> : cellToText(val)}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -631,6 +939,54 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
           )}
         </div>
       </section>
+
+      {/* 结果集右键上下文菜单：复制单元格 / 生成 INSERT / UPDATE / 复制 JSON / 发给 Paw */}
+      {ctxMenu && result && (
+        <div
+          className="db-ctx-menu"
+          role="menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="db-ctx-menu-head">
+            已选 {Math.max(1, getTargetRowIndices(ctxMenu.rowIndex).length)} 行
+            {ctxMenu.colIndex !== null && result.columns[ctxMenu.colIndex]
+              ? ` · ${result.columns[ctxMenu.colIndex]}`
+              : ''}
+          </div>
+          {ctxMenu.colIndex !== null && (
+            <button type="button" className="db-ctx-menu-item" onClick={handleCopyCell}>
+              <ClipboardCopy size={13} />
+              <span>复制单元格值</span>
+            </button>
+          )}
+          <button type="button" className="db-ctx-menu-item" onClick={() => handleGenerateDml('insert', 'copy')}>
+            <Copy size={13} />
+            <span>复制 INSERT 语句</span>
+          </button>
+          <button type="button" className="db-ctx-menu-item" onClick={() => handleGenerateDml('insert', 'editor')}>
+            <FilePlus2 size={13} />
+            <span>插入 INSERT 到编辑器</span>
+          </button>
+          <button type="button" className="db-ctx-menu-item" onClick={() => handleGenerateDml('update', 'copy')}>
+            <Code2 size={13} />
+            <span>复制 UPDATE 语句</span>
+          </button>
+          <button type="button" className="db-ctx-menu-item" onClick={() => handleGenerateDml('update', 'editor')}>
+            <FilePlus2 size={13} />
+            <span>插入 UPDATE 到编辑器</span>
+          </button>
+          <div className="db-ctx-menu-sep" />
+          <button type="button" className="db-ctx-menu-item" onClick={handleCopySelectedJson}>
+            <Copy size={13} />
+            <span>复制选中行为 JSON</span>
+          </button>
+          <button type="button" className="db-ctx-menu-item" onClick={handleSendSelectedRowsToPaw}>
+            <MessageSquarePlus size={13} />
+            <span>发给 Paw 分析选中行</span>
+          </button>
+        </div>
+      )}
 
       {/* 高危 SQL 二次确认弹窗（EXPLAIN 预检 + 风险规则） */}
       {pendingConfirm && (
