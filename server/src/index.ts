@@ -90,6 +90,15 @@ import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
 import { describeImage, isVisionSupported, modelCanSeeImages } from './vision.js';
 import { addRun, deleteTask, getTask, listRuns, listTasks, touchTask, upsertTask } from './db.js';
+import {
+  executeDbQuery,
+  listColumns,
+  listDatabases,
+  listDbSources,
+  listSchemas,
+  listTables,
+  testDbConnection,
+} from './db-browser.js';
 import { composeChatMessages } from './chat-input.js';
 import { buildReferencedSessionsBlock } from './tools/session-read.js';
 import { buildWindowsPowerShellSpawn, decodeProcessOutput } from './tools/win-shell.js';
@@ -640,6 +649,93 @@ app.delete('/api/credentials/:code', (c) => {
     const existed = deleteCredential(c.req.param('code'));
     if (!existed) return c.json({ error: '凭证不存在' }, 404);
     return c.json({ ok: true, credentials: listCredentialViews() });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+// ---------------------------------------------------------------- 内置数据库浏览器
+// 复用「凭证管理」中的 database 凭证（PostgreSQL / MySQL），提供库表树、字段注释浏览、
+// SQL 执行与高危 SQL 预检（EXPLAIN + 二次确认）；所有异常均自动脱敏，密文绝不回传前端。
+app.get('/api/db/sources', (c) => c.json({ sources: listDbSources() }));
+
+app.post('/api/db/test', async (c) => {
+  const { code } = await c.req.json() as { code?: string };
+  if (!code) return c.json({ error: '缺少凭证 code' }, 400);
+  try {
+    return c.json(await testDbConnection(code));
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+app.get('/api/db/databases', async (c) => {
+  const code = c.req.query('code') || '';
+  if (!code) return c.json({ error: '缺少凭证 code' }, 400);
+  try {
+    return c.json({ databases: await listDatabases(code) });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+app.get('/api/db/schemas', async (c) => {
+  const code = c.req.query('code') || '';
+  const database = c.req.query('database') || undefined;
+  if (!code) return c.json({ error: '缺少凭证 code' }, 400);
+  try {
+    return c.json({ schemas: await listSchemas(code, database) });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+app.get('/api/db/tables', async (c) => {
+  const code = c.req.query('code') || '';
+  const database = c.req.query('database') || undefined;
+  const schema = c.req.query('schema') || undefined;
+  if (!code) return c.json({ error: '缺少凭证 code' }, 400);
+  try {
+    return c.json({ tables: await listTables(code, database, schema) });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+app.get('/api/db/columns', async (c) => {
+  const code = c.req.query('code') || '';
+  const table = c.req.query('table') || '';
+  const database = c.req.query('database') || undefined;
+  const schema = c.req.query('schema') || undefined;
+  if (!code || !table) return c.json({ error: '缺少凭证 code 或 table' }, 400);
+  try {
+    return c.json({ columns: await listColumns(code, table, database, schema) });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+});
+
+app.post('/api/db/execute', async (c) => {
+  const body = await c.req.json() as {
+    code?: string;
+    database?: string;
+    schema?: string;
+    sql?: string;
+    confirmHighRisk?: boolean;
+    maxRows?: number;
+  };
+  if (!body.code || !body.sql?.trim()) {
+    return c.json({ error: '缺少凭证 code 或 SQL 语句' }, 400);
+  }
+  try {
+    return c.json(await executeDbQuery({
+      code: body.code,
+      database: body.database,
+      schema: body.schema,
+      sql: body.sql,
+      confirmHighRisk: body.confirmHighRisk === true,
+      maxRows: body.maxRows,
+    }));
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400);
   }

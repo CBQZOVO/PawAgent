@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDrag
 import { createPortal } from 'react-dom';
 import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
-  Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
+  Database, Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
   Search, Shield, Sparkles, Trash2, X,
 } from 'lucide-react';
@@ -92,7 +92,7 @@ function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
   onNew, onSelect, onDelete, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
-  onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onRemoveWorkspace, onNewInWorkspace, page, onPage,
+  onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onDatabase, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
   pluginPages = [], activePluginPageKey = null, onOpenPluginPage,
 }: {
@@ -131,7 +131,8 @@ function Sidebar({
   onLogout: () => void;
   onTasks: () => void;
   onMemory: () => void;
-  page: 'chat' | 'tools' | 'tasks' | 'memory' | 'plugin';
+  onDatabase: () => void;
+  page: 'chat' | 'tools' | 'tasks' | 'memory' | 'database' | 'plugin';
   toolsTab: ToolsTab;
   onPage: (p: 'chat' | 'tools', tab?: ToolsTab) => void;
   collapsed: boolean;
@@ -280,6 +281,14 @@ function Sidebar({
         onClick: () => onPage(page === 'tools' && toolsTab === 'connections' ? 'chat' : 'tools', 'connections'),
       },
       {
+        key: 'builtin:database',
+        label: '数据库',
+        icon: <Database size={14} />,
+        order: 25,
+        active: page === 'database',
+        onClick: onDatabase,
+      },
+      {
         key: 'builtin:tasks',
         label: '定时任务',
         icon: <Clock size={14} />,
@@ -323,7 +332,7 @@ function Sidebar({
       else merged.splice(idx, 0, item);
     }
     return merged;
-  }, [page, toolsTab, onPage, onTasks, onMemory, pluginPages, activePluginPageKey, onOpenPluginPage, navOrder]);
+  }, [page, toolsTab, onPage, onTasks, onMemory, onDatabase, pluginPages, activePluginPageKey, onOpenPluginPage, navOrder]);
 
   const handleNavDrop = (targetKey: string) => {
     if (!dragKey || dragKey === targetKey) {

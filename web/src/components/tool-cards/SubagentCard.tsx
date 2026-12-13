@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Bot, Brain, Check, ChevronDown, ChevronRight, ExternalLink, ListTree } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
-import { visibleSubagentSteps } from '../../lib/session-sync';
+import { resolveSubagentCardVisible, visibleSubagentSteps } from '../../lib/session-sync';
 import type { CardProps, ToolCardMeta } from './types';
 import { LoadingDots } from './shared';
 import Markdown from '../Markdown';
@@ -41,13 +41,14 @@ function InlineFormattedText({ text }: { text: string }) {
 
 /** 子代理卡片：运行中实时滚动展示步骤；完成后结论置顶，执行轨迹默认折叠且限高滚动，避免拉出几千像素长卡片 */
 export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps) {
-  const [open, setOpen] = useState(false);
+  // null 表示跟随默认策略（运行中展开、结束后收起）；用户点击后锁定显式状态，支持运行中手动折叠
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const subagent = tool.subagent;
   if (!subagent) return null;
 
   const running = subagent.status === 'running' && !stopped;
-  const visible = open || running;
+  const visible = resolveSubagentCardVisible(userOpen, running);
   const dotClass = subagent.status === 'completed' ? ' ok' : running ? ' running' : ' fail';
   const dot = subagent.status === 'completed' ? <Check size={11} /> : running ? <LoadingDots light /> : '!';
   const summary = running ? '' : summaryBody(tool.output || '');
@@ -58,7 +59,7 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
 
   return (
     <div className={'tool-card subagent-card' + (visible ? ' open' : '')}>
-      <button className="tool-head" onClick={() => setOpen((v) => !v)}>
+      <button className="tool-head" onClick={() => setUserOpen(!visible)}>
         <span className={'tool-dot' + dotClass}>{dot}</span>
         <Bot size={13} className="search-globe" />
         <span className="tool-title">{subagent.name}</span>

@@ -221,3 +221,11 @@ export function visibleSubagentSteps(steps: SubagentStep[], summary: string, run
   }
   return steps;
 }
+
+/**
+ * 子代理卡片展开态：未手动操作时运行中自动展开、完成后默认收起；
+ * 一旦用户点击头部，无论是否仍在运行都尊重其显式折叠/展开选择（避免 `open || running` 导致运行中点不动）。
+ */
+export function resolveSubagentCardVisible(userOpen: boolean | null, running: boolean): boolean {
+  return userOpen !== null ? userOpen : running;
+}

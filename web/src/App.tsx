@@ -23,7 +23,8 @@ import TaskPanel from './components/TaskPanel';
 import ToolsPage, { type ToolsTab } from './components/ToolsPage';
 import TasksPage from './components/TasksPage';
 import MemoryPage from './components/MemoryPage';
-import PluginPageView from './components/PluginPageView';
+import DatabasePage from './components/DatabasePage';
+import PluginPageView, { type PluginBridgeAction } from './components/PluginPageView';
 import AgentFilePanel, { collectPreviewFiles, type PreviewFile } from './components/AgentFilePanel';
 import type { TaskRunWithName } from './api/client';
 import IdePanel from './components/IdePanel';
@@ -275,7 +276,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     min: 420, max: 1000, storeKey: 'paw-widget-width', defaultWidth: 560, invert: true,
   });
   useEffect(() => { setWidgetPanel(null); }, [activeId]);
-  const [page, setPage] = useState<'chat' | 'tools' | 'tasks' | 'memory' | 'plugin'>('chat');
+  const [page, setPage] = useState<'chat' | 'tools' | 'tasks' | 'memory' | 'database' | 'plugin'>('chat');
   const pageRef = useRef(page);
   pageRef.current = page;
 
@@ -2252,6 +2253,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         gatewayBaseUrl={gatewayBaseUrl} onLogout={onLogout}
         onTasks={() => { setTasksTab('tasks'); setPage('tasks'); }}
         onMemory={() => setPage('memory')}
+        onDatabase={() => setPage((p) => (p === 'database' ? 'chat' : 'database'))}
         onRemoveWorkspace={(root) => void removeWorkspaceFromList(root)}
         page={page} onPage={handleSidebarPage}
         collapsed={sideCollapsed} onToggleCollapse={toggleSide} ideMode={mode === 'ide'}
@@ -2268,14 +2270,53 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         }}
       />
       <main className="main">
-        {page === 'plugin' && activePluginPage ? <PluginPageView page={activePluginPage} /> :
+        {page === 'plugin' && activePluginPage ? <PluginPageView
+          page={activePluginPage}
+          onBridgeAction={(action: PluginBridgeAction) => {
+            if (action.type === 'paw:open-session' && action.sessionId) {
+              switchSession(action.sessionId);
+              setPage('chat');
+              return;
+            }
+            if (action.type === 'paw:navigate') {
+              if (action.page === 'tools' && action.tab) setToolsTab(action.tab);
+              setPage(action.page);
+              return;
+            }
+            if (action.type === 'paw:start-chat' && action.prompt?.trim()) {
+              const text = action.prompt.trim();
+              setPage('chat');
+              if (action.autoSend) {
+                void send(text);
+              } else {
+                setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text));
+                window.setTimeout(() => focusRef.current?.focus(), 0);
+              }
+              return;
+            }
+            if (action.type === 'paw:open-connection' && action.code) {
+              setPage('chat');
+              void resolveBusinessPage(action.code, { path: '/', title: action.title }).then((r) => {
+                openBrowserUrl(r.url, `sso:${action.code}:/`, r.partition, r.title || action.title);
+              }).catch(() => {});
+            }
+          }}
+        /> :
          page === 'tools' ? <ToolsPage initialTab={toolsTab} activeWorkspace={active?.workspace ?? ideRoot} globalAllow={globalAllow} onAddGlobal={handleAddGlobal} onRemoveGlobal={(tool) => void handleRemoveGlobal(tool)} /> :
          page === 'tasks' ? <TasksPage key={tasksTab} initialTab={tasksTab} onRunInChat={runTaskInChat}
            onOpenSession={(r: TaskRunWithName) => {
              const s = sessions.find((x) => x.runId === r.id);
              if (s) { switchSession(s.id); setPage('chat'); }
            }} /> :
-         page === 'memory' ? <MemoryPage /> : (
+         page === 'memory' ? <MemoryPage /> :
+         page === 'database' ? <DatabasePage
+           onManageCredentials={() => { setToolsTab('credentials'); setPage('tools'); }}
+           onSendToChat={(prompt) => {
+             setInput((prev) => (prev.trim() ? `${prev}\n${prompt}` : prompt));
+             setPage('chat');
+             window.setTimeout(() => focusRef.current?.focus(), 0);
+           }}
+         /> : (
         <div className={'chat-layout' + (mode === 'ide' ? ' ide-mode' : (sideCollapsed ? ' side-collapsed' : '')) + (mode === 'ide' && chatMax ? ' chat-max' : '') + (mode === 'ide' && chatHidden ? ' chat-hidden' : '')} ref={layoutRef}>
         {mode === 'ide' && (
           ideRoot

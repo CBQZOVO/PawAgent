@@ -15,11 +15,14 @@
     "@paw/kernel": "workspace:*",
     "@paw/shared": "workspace:*",
     "hono": "^4.6.14",
+    "mysql2": "^3.26.6",
     "node-pty": "^1.1.0",
+    "pg": "^8.23.1",
     "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "tsx": "^4.19.2"
   }

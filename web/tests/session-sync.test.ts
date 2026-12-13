@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
-import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions, visibleSubagentSteps } from '../src/lib/session-sync.js';
+import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, mergeSessions, resolveSubagentCardVisible, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
@@ -393,6 +393,25 @@ test('回归：BrowserPanel 工具栏支持独立网页缩放并同步缩放百�
   assert.match(src, /bridge\.onBrowserZoom/);
   assert.match(src, /className="bp-zoom-group"/);
   assert.match(css, /\.bp-zoom-group\s*\{/);
+});
+
+// 回归：子代理运行中点击折叠按钮必须能收起卡片
+// （此前 SubagentCard 写死 `const visible = open || running`，导致运行中点击折叠无效）
+test('回归：子代理运行中点击头部可正常折叠与再展开', () => {
+  // 默认态：运行中自动展开，完成后自动收起
+  assert.equal(resolveSubagentCardVisible(null, true), true);
+  assert.equal(resolveSubagentCardVisible(null, false), false);
+  // 运行中手动点收起：必须立刻折叠
+  assert.equal(resolveSubagentCardVisible(false, true), false);
+  // 运行中再点展开：恢复展开
+  assert.equal(resolveSubagentCardVisible(true, true), true);
+  // 结束后手动展开/收起同样正常
+  assert.equal(resolveSubagentCardVisible(true, false), true);
+  assert.equal(resolveSubagentCardVisible(false, false), false);
+
+  const src = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/SubagentCard.tsx', import.meta.url)), 'utf-8');
+  assert.match(src, /resolveSubagentCardVisible\(userOpen, running\)/, 'SubagentCard 必须使用 resolveSubagentCardVisible 决定展开态');
+  assert.doesNotMatch(src, /open\s*\|\|\s*running/, '不能写死 open || running 阻断运行中折叠');
 });
 
 console.log(`\n${pass} 通过`);

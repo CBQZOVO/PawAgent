@@ -1177,3 +1177,119 @@ export async function updatePlugin(
   window.dispatchEvent(new Event(PLUGINS_CHANGED));
   return data;
 }
+
+// ---------------------------------------------------------------- 内置数据库浏览器
+export interface DbSourceSummary {
+  code: string;
+  name: string;
+  engine: 'postgres' | 'mysql';
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  description?: string;
+  hasSecret: boolean;
+}
+
+export interface DbTableInfo {
+  name: string;
+  type: 'table' | 'view';
+  rows: number | null;
+  comment: string;
+}
+
+export interface DbColumnInfo {
+  name: string;
+  type: string;
+  nullable: boolean;
+  defaultValue: string | null;
+  isPrimary: boolean;
+  comment: string;
+}
+
+export interface DbQueryResult {
+  requiresConfirm?: boolean;
+  risk: 'low' | 'medium' | 'high';
+  rules: string[];
+  reason: string;
+  explain?: string[];
+  columns: string[];
+  rows: (string | number | boolean | null)[][];
+  rowCount: number;
+  affectedRows: number | null;
+  truncated: boolean;
+  durationMs: number;
+  statementCount: number;
+}
+
+export async function getDbSources(): Promise<DbSourceSummary[]> {
+  const res = await fetch('/api/db/sources');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data?.sources) ? data.sources : [];
+}
+
+export async function testDbSource(code: string): Promise<{ ok: true; engine: string; version: string; latencyMs: number }> {
+  const res = await fetch('/api/db/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function getDbDatabases(code: string): Promise<string[]> {
+  const res = await fetch(`/api/db/databases?code=${encodeURIComponent(code)}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return Array.isArray(data?.databases) ? data.databases : [];
+}
+
+export async function getDbSchemas(code: string, database?: string): Promise<string[]> {
+  const qs = new URLSearchParams({ code });
+  if (database) qs.set('database', database);
+  const res = await fetch(`/api/db/schemas?${qs}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return Array.isArray(data?.schemas) ? data.schemas : [];
+}
+
+export async function getDbTables(code: string, database?: string, schema?: string): Promise<DbTableInfo[]> {
+  const qs = new URLSearchParams({ code });
+  if (database) qs.set('database', database);
+  if (schema) qs.set('schema', schema);
+  const res = await fetch(`/api/db/tables?${qs}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return Array.isArray(data?.tables) ? data.tables : [];
+}
+
+export async function getDbColumns(code: string, table: string, database?: string, schema?: string): Promise<DbColumnInfo[]> {
+  const qs = new URLSearchParams({ code, table });
+  if (database) qs.set('database', database);
+  if (schema) qs.set('schema', schema);
+  const res = await fetch(`/api/db/columns?${qs}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return Array.isArray(data?.columns) ? data.columns : [];
+}
+
+export async function executeDbSql(body: {
+  code: string;
+  database?: string;
+  schema?: string;
+  sql: string;
+  confirmHighRisk?: boolean;
+  maxRows?: number;
+}): Promise<DbQueryResult> {
+  const res = await fetch('/api/db/execute', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
