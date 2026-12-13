@@ -91,6 +91,41 @@ export function resolveComposerClipboard(clipId: string | null | undefined, plai
   return byText ? [...byText.attachments] : [];
 }
 
+/**
+ * 组装用户消息气泡「复制」的纯文本与对应附件清单：
+ * - 正文里已存在的 @"文件名" 占位符按出现次数与 attachments 配对，缺失的（含图片）统一补为 @"文件名"
+ *   （不再拼成输入框无法还原芯片的 @image:文件名）；
+ * - 返回的 text 写入系统剪贴板、attachments 写入模块级剪贴板快照，粘贴到任意会话输入框均可还原为内联芯片。
+ */
+export function buildUserMessageCopyPayload(
+  baseText: string,
+  attachments: Attachment[] = [],
+  skillIds: string[] = [],
+): { text: string; attachments: Attachment[] } {
+  const parts = [baseText];
+  if (skillIds.length) parts.push(skillIds.map((id) => `@skill:${id}`).join(' '));
+  if (attachments.length) {
+    // 按名称统计正文中已有的 @"name" 次数，同名多图（如两张 image.png）只补缺失的占位符
+    const existingCounts = new Map<string, number>();
+    for (const m of baseText.matchAll(/@"([^"]+)"/g)) {
+      existingCounts.set(m[1], (existingCounts.get(m[1]) || 0) + 1);
+    }
+    const extra: Attachment[] = [];
+    for (const a of attachments) {
+      const left = existingCounts.get(a.name) || 0;
+      if (left > 0) existingCounts.set(a.name, left - 1);
+      else extra.push(a);
+    }
+    if (extra.length) {
+      parts.push(extra.map((a) => `@"${a.name}"`).join(' '));
+    }
+  }
+  return {
+    text: parts.filter(Boolean).join('\n'),
+    attachments: [...attachments],
+  };
+}
+
 /** 仅用于单测重置缓存 */
 export function clearComposerClipboardForTest(): void {
   snapshots.length = 0;

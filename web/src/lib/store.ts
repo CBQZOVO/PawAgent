@@ -140,17 +140,42 @@ export function toChatMessages(messages: ViewMessage[]): ChatMessage[] {
       // 附件引用拼回：只给**正文里没有占位符**的旧消息用。
       // 新消息的正文（编辑器序列化）已经原位带 `@"文件名"` 占位符，
       // 再拼一遍就是「文件发两遍」——server 的 replace 会把两遍都命中（2026-11-22 实锤）
-      const text = messageText(m);
+      const rawText = messageText(m);
       const atts = m.attachments ?? [];
-      const hasPlaceholders = atts.some((a) => text.includes(`@"${a.name}"`));
+      const isLastUser = i === valid.length - 1;
+      // 历史用户消息里的文件夹附件（inode/directory）及未落盘大文件不会进入服务端 ~/.paw/attachments 目录，
+      // 服务端 rewriteHistoryRefs 无法从落盘目录反查其路径；因此在历史消息上直接将 @"名" 原位替换为真实 localPath，
+      // 避免后续轮次里模型只看到裸露的 @"leqi" 而丢失目录路径（最后一条 user 消息仍留给服务端做完整附件块注入）。
+      let text = rawText;
+      if (!isLastUser && atts.some((a) => a.localPath)) {
+        const byName = new Map<string, typeof atts>();
+        for (const a of atts) {
+          if (!a.localPath) continue;
+          const list = byName.get(a.name) || [];
+          list.push(a);
+          byName.set(a.name, list);
+        }
+        text = rawText.replace(/@"([^"]+)"/g, (raw, name: string) => {
+          const hit = byName.get(name)?.shift();
+          if (!hit?.localPath) return raw;
+          return hit.mime === 'inode/directory'
+            ? `@"${hit.localPath}"（文件夹）`
+            : `@"${hit.localPath}"`;
+        });
+      }
+      const hasPlaceholders = atts.some((a) => rawText.includes(`@"${a.name}"`));
       const refs = atts.length && !hasPlaceholders
-        ? '\n' + atts.map((a) =>
-            a.kind === 'image' ? `@image:${a.name}` : `@"${a.name}"`
-          ).join(' ')
+        ? '\n' + atts.map((a) => {
+            if (!isLastUser && a.localPath) {
+              return a.mime === 'inode/directory'
+                ? `@"${a.localPath}"（文件夹）`
+                : `@"${a.localPath}"`;
+            }
+            return a.kind === 'image' ? `@image:${a.name}` : `@"${a.name}"`;
+          }).join(' ')
         : '';
       const skillRefs = m.skillIds?.length ? '\n' + m.skillIds.map((id) => `@skill:${id}`).join(' ') : '';
       // 仅对非最后一条历史消息补充轻量会话 ID 锚点，避免后续追问时模型忘记该调用哪个 session_id
-      const isLastUser = i === valid.length - 1;
       const sessionRefNote = !isLastUser && m.referencedSessions?.length
         ? '\n[引用会话：' + m.referencedSessions.map((r) => `「${r.title}」(session_id=${r.sessionId})`).join('、') + ']'
         : '';

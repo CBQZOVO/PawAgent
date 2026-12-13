@@ -6,6 +6,7 @@ import { extractSources } from '../lib/search-results';
 import { extractSkillRefs } from '../lib/skill-refs';
 import { interleavePermissionAsks } from '../lib/session-sync';
 import { attachmentKey, chipLabel, isPastedTextAttachment } from '../lib/attachments';
+import { buildUserMessageCopyPayload, saveComposerClipboard } from '../lib/composer-clipboard';
 import { hasBrowserScreenshotOutput } from '../lib/browser-card';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
@@ -132,18 +133,20 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   const [editing, setEditing] = useState(false);
 
   const copy = () => {
-    // 用户消息：把选中的技能和附件一起复制（WorkBuddy 风格引用）
-    // 用解析后的正文+合并技能，避免 content 里已有 @skill 时重复
+    // 用户消息：把选中的技能和附件一起复制，并同步写入剪贴板附件快照，
+    // 粘贴到任意会话输入框时可将图片/文件完整还原为内联芯片（不再退化成 @image:xxx 纯文本）。
     const text = messageText(m);
-    const parsed = m.role === 'user' ? extractSkillRefs(text) : null;
-    const base = parsed?.text ?? text;
-    const allSkills = [...new Set([...(parsed?.skillIds || []), ...(m.skillIds || [])])];
-    const parts = [base];
-    if (allSkills.length) parts.push(allSkills.map((id) => `@skill:${id}`).join(' '));
-    // 正文里已经有 `@"名"` 占位符的附件不再重复追加
-    const extraAtts = (m.attachments ?? []).filter((a) => !base.includes(`@"${a.name}"`));
-    if (extraAtts.length) parts.push(extraAtts.map((a) => a.kind === 'image' ? `@image:${a.name}` : `@"${a.name}"`).join(' '));
-    navigator.clipboard.writeText(parts.filter(Boolean).join('\n')).then(() => {
+    let copiedText = text;
+    if (m.role === 'user') {
+      const parsed = extractSkillRefs(text);
+      const allSkills = [...new Set([...parsed.skillIds, ...(m.skillIds || [])])];
+      const payload = buildUserMessageCopyPayload(parsed.text, m.attachments ?? [], allSkills);
+      copiedText = payload.text;
+      if (payload.attachments.length) {
+        saveComposerClipboard(copiedText, payload.attachments);
+      }
+    }
+    navigator.clipboard.writeText(copiedText).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     }).catch(() => { /* 剪贴板被拒（非安全上下文/权限）时静默失败，别抛未处理 rejection */ });

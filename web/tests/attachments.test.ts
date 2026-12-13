@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
+import { splitAttachmentPlaceholders, type Attachment, type ViewMessage } from '@paw/shared';
+import { toChatMessages } from '../src/lib/store.js';
 import {
+  buildUserMessageCopyPayload,
   clearComposerClipboardForTest,
   collectSelectedAttachments,
   PAW_COMPOSER_CLIPBOARD_MIME,
@@ -235,6 +237,76 @@ test('回归：跨会话全选剪切/复制含同名图片与 HAR 附件的草�
   assert.match(editorSrc, /\bcut\(v,\s*e\)/);
   assert.match(editorSrc, /PAW_COMPOSER_CLIPBOARD_MIME/);
   assert.ok(PAW_COMPOSER_CLIPBOARD_MIME);
+  clearComposerClipboardForTest();
+});
+
+test('回归：历史用户消息拖入文件夹附件后，后续轮次 toChatMessages 保留真实 localPath，不退化成裸 @"leqi"', () => {
+  const folderAtt: Attachment = {
+    name: 'leqi',
+    content: '[文件夹附件：leqi]',
+    size: 0,
+    mime: 'inode/directory',
+    kind: 'file',
+    localPath: '/Users/demo/Workspaces/02-midware/leqi',
+  };
+  const msgs: ViewMessage[] = [
+    {
+      id: 'u1',
+      role: 'user',
+      ts: 1,
+      content: [{ type: 'text', text: '趁环境还在启动@"leqi"你研究一下这个' }],
+      attachments: [folderAtt],
+    },
+    {
+      id: 'a1',
+      role: 'assistant',
+      ts: 2,
+      stopped: true,
+      content: [{ type: 'text', text: '先看一下结构' }],
+    },
+    {
+      id: 'u2',
+      role: 'user',
+      ts: 3,
+      content: [{ type: 'text', text: '别动人家的接口' }],
+    },
+  ];
+  const chat = toChatMessages(msgs);
+  assert.equal(chat[0].role, 'user');
+  assert.match(chat[0].content, /@"\/Users\/demo\/Workspaces\/02-midware\/leqi"（文件夹）/, '历史轮次必须带出文件夹真实路径');
+  assert.ok(!chat[0].content.includes('@"leqi"'), '不应退化为无路径的裸 @"leqi"');
+
+  // 最后一条 user 消息仍保留原占位符，交由服务端 composeChatMessages 原位展开完整 <folder> 块
+  const singleTurn = toChatMessages([msgs[0]]);
+  assert.equal(singleTurn[0].content, '趁环境还在启动@"leqi"你研究一下这个');
+});
+
+test('回归：气泡里复制带图片的消息，粘贴到输入框应还原为图片芯片而非只剩 @image', () => {
+  clearComposerClipboardForTest();
+  const shot1: Attachment = { name: 'image.png', size: 1200, mime: 'image/png', content: 'data:image/png;base64,AAA', kind: 'image' };
+  const shot2: Attachment = { name: 'image.png', size: 2400, mime: 'image/png', content: 'data:image/png;base64,BBB', kind: 'image' };
+
+  // 场景 1：旧消息或无内联占位符的消息，复制时应补全为 @"image.png" 而不是 @image:image.png
+  const payload = buildUserMessageCopyPayload('看下这两张图', [shot1, shot2], ['ui-review']);
+  assert.ok(!payload.text.includes('@image:'), '图片占位符不应再输出 @image: 前缀');
+  assert.match(payload.text, /@"image\.png" @"image\.png"/);
+  assert.match(payload.text, /@skill:ui-review/);
+
+  // 写入剪贴板快照后，即使目标输入框通过纯文本（无自定义 MIME）粘贴，也能还原全部图片芯片
+  saveComposerClipboard(payload.text, payload.attachments);
+  const restored = resolveComposerClipboard('', payload.text);
+  assert.equal(restored.length, 2);
+  const segs = splitAttachmentPlaceholders(payload.text, restored);
+  assert.ok(segs);
+  assert.deepEqual(
+    segs.filter((s) => s.kind === 'chip').map((s) => s.att.content),
+    [shot1.content, shot2.content],
+  );
+
+  // 场景 2：MessageRow 气泡复制必须接入 buildUserMessageCopyPayload 与 saveComposerClipboard
+  const rowSrc = readFileSync(fileURLToPath(new URL('../src/components/MessageRow.tsx', import.meta.url)), 'utf-8');
+  assert.match(rowSrc, /buildUserMessageCopyPayload/);
+  assert.match(rowSrc, /saveComposerClipboard/);
   clearComposerClipboardForTest();
 });
 
