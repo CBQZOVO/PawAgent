@@ -317,11 +317,19 @@ await atest('happy：code-explorer 具备完整只读探查工具（文档/图�
   assert.match(ce!.prompt, /web_fetch/, '提示词应说明网页抓取');
 });
 
-await atest('内置 code-review 使用主模型，权限仅限读取代码和差异', async () => {
+await atest('内置 code-review 使用主模型，权限仅限只读代码、目录和差异探查', async () => {
   const reviewer = (await loadSubagents(null)).find((d) => d.name === 'code-review');
   assert.ok(reviewer);
   assert.equal(reviewer.model, undefined);
-  assert.deepEqual([...reviewer.tools].sort(), ['git_diff', 'git_status', 'read_file', 'search_content']);
+  assert.deepEqual([...reviewer.tools].sort(), [
+    'git_diff', 'git_log', 'git_status', 'list_dir', 'read_file', 'search_content', 'search_file',
+  ]);
+  assert.ok(!reviewer.tools.includes('write_file'));
+  assert.ok(!reviewer.tools.includes('edit_file'));
+  assert.ok(!reviewer.tools.includes('run_command'));
+  assert.ok(!reviewer.tools.includes('subagent'));
+  assert.match(reviewer.prompt, /上下文穿透/);
+  assert.match(reviewer.prompt, /P0 阻断/);
 });
 
 await atest('内置 skill-evaluator 只读，用于 Darwin Skill 独立评分', async () => {
