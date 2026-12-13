@@ -330,6 +330,8 @@ await atest('内置 code-review 使用主模型，权限仅限只读代码、目
   assert.ok(!reviewer.tools.includes('subagent'));
   assert.match(reviewer.prompt, /上下文穿透/);
   assert.match(reviewer.prompt, /P0 阻断/);
+  assert.match(reviewer.prompt, /水平 IDOR/);
+  assert.match(reviewer.prompt, /反序列化与缓存投毒/);
 });
 
 await atest('内置 skill-evaluator 只读，用于 Darwin Skill 独立评分', async () => {
