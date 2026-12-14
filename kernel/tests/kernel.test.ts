@@ -525,6 +525,57 @@ assert.equal(rtRes.isError, false);
   assert.equal(sawInitialSaveBeforeTool, true, '子代理启动后在首轮模型调用前就应落盘初始子会话');
   assert.ok(savedSnapshots.length >= 2, '至少应有初始快照与结束最终快照');
   assert.equal(savedSnapshots[savedSnapshots.length - 1].hasFinalText, true, '最终快照应包含完整结论');
+
+  // 回归：子代理会话落盘时，思考（reasoning）与工具调用（tool-call）必须按轮次交错写入 content，
+  // 不能拼进扁平 assistant.reasoning 导致展开子会话时所有思考堆在顶部、所有工具堆在底部
+  let interleavedRound = 0;
+  let savedInterleaved: Array<{ type: string; text?: string; name?: string }> = [];
+  let savedFlatReasoning: string | undefined;
+  const subRes4 = await runSubagent(
+    { subagent_name: 'reviewer', description: '交错思考', prompt: '核对两轮' },
+    'sub-tc-4',
+    {
+      loadDefs: () => [{ name: 'reviewer', description: 'review', tools: ['read_file'], prompt: 'review' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* () {
+          interleavedRound++;
+          if (interleavedRound === 1) {
+            yield { reasoning: '第一轮思考：先读 A 文件。' };
+            yield { toolCalls: [{ index: 0, id: 't-a', name: 'read_file', arguments: '{}' }] };
+            return;
+          }
+          if (interleavedRound === 2) {
+            yield { reasoning: '第二轮思考：再读 B 文件。' };
+            yield { toolCalls: [{ index: 0, id: 't-b', name: 'read_file', arguments: '{}' }] };
+            return;
+          }
+          yield { reasoning: '第三轮思考：汇总结论。' };
+          yield { content: '核对完毕。' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'ok' }),
+      },
+      onSessionSave: (rec) => {
+        const last = rec.messages[rec.messages.length - 1];
+        savedInterleaved = (last?.content || []).map((b) => ({
+          type: b.type,
+          text: 'text' in b ? b.text : undefined,
+          name: 'name' in b ? b.name : undefined,
+        }));
+        savedFlatReasoning = last?.reasoning;
+      },
+    },
+  );
+  assert.equal(subRes4.isError, false);
+  assert.equal(savedFlatReasoning, undefined, '子代理不再写入扁平 assistant.reasoning');
+  assert.deepEqual(
+    savedInterleaved.map((b) => b.type),
+    ['reasoning', 'tool-call', 'reasoning', 'tool-call', 'reasoning', 'text'],
+    '思考与工具块必须按实际执行顺序交错排列',
+  );
 }
 
 // 7. 完成性声明护栏：无写入/验证证据时强制重述，有证据或将来时不误伤

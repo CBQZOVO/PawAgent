@@ -8,6 +8,13 @@ export function appendText(msg: ViewMessage, delta: string): void {
   else msg.content.push({ type: 'text', text: delta });
 }
 
+/** 按时间顺序把思考片段追加到 content 块数组（与 tool-call/text 交错，而不是堆到顶部的扁平 reasoning 字段） */
+export function appendReasoning(msg: ViewMessage, delta: string): void {
+  const last = msg.content[msg.content.length - 1];
+  if (last && last.type === 'reasoning') (last as { type: 'reasoning'; text: string }).text += delta;
+  else msg.content.push({ type: 'reasoning', text: delta });
+}
+
 export function appendTool(msg: ViewMessage, tool: ToolCallBlock): void {
   msg.content.push(tool);
 }

@@ -10,7 +10,7 @@ import type {
   ViewMessage,
 } from './types.js';
 import type { SubagentDef } from './agents.js';
-import { appendText, appendTool, setToolResult } from './blocks.js';
+import { appendReasoning, appendText, appendTool, setToolResult } from './blocks.js';
 import { runAgent } from './loop.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -218,7 +218,7 @@ export async function runSubagent(
         || ev.type === 'tool_start' || ev.type === 'tool_done') ? ev : null;
       if (ev.type === 'text' || ev.type === 'reasoning') { prevWasTool = false; }
       if (ev.type === 'text') { output += ev.delta; finalRoundOutput += ev.delta; appendText(assistant, ev.delta); }
-      else if (ev.type === 'reasoning') assistant.reasoning = (assistant.reasoning || '') + ev.delta;
+      else if (ev.type === 'reasoning') appendReasoning(assistant, ev.delta);
       else if (ev.type === 'tool_start') {
         finalRoundOutput = '';
         if (!prevWasTool) rounds++; prevWasTool = true; toolCount++;

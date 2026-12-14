@@ -187,4 +187,51 @@ await test('主路径：db_schema 为 Postgres/MySQL/SQLite 生成只读元数�
   assert.equal(payload.rows[0][2], 'id');
 });
 
+await test('回归：本机无 psql 客户端报 spawn psql ENOENT 时，直连 sql_query 自动回退内置驱动执行', async () => {
+  let nativeCalledWith: { engine: string; host: string; port: string; database: string; sql: string } | null = null;
+  const res = await executeSqlQuery(
+    {
+      sql: 'SELECT id, name FROM users',
+      engine: 'postgres',
+      host: '10.110.84.91',
+      port: 5432,
+      user: 'igix',
+      password: 'secret',
+      database: 'cloud_db',
+      limit: 2,
+    },
+    {
+      cwd: process.cwd(),
+      runCli: async () => {
+        const err = new Error('spawn psql ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+      runNative: async (params) => {
+        nativeCalledWith = {
+          engine: params.engine,
+          host: params.host,
+          port: params.port,
+          database: params.database,
+          sql: params.sql,
+        };
+        return {
+          columns: ['id', 'name'],
+          rows: [[1, 'Alice'], [2, 'Bob'], [3, 'Carol']],
+        };
+      },
+    },
+  );
+  assert.ok(nativeCalledWith, '遇到 spawn psql ENOENT 应回退内置驱动');
+  assert.equal(nativeCalledWith!.engine, 'postgres');
+  assert.equal(nativeCalledWith!.host, '10.110.84.91');
+  assert.equal(nativeCalledWith!.database, 'cloud_db');
+  const payload = JSON.parse(res);
+  assert.equal(payload.__paw_table__, true);
+  assert.deepEqual(payload.columns, ['id', 'name']);
+  assert.equal(payload.rowCount, 2, '自动 LIMIT 截断规则应对内置驱动结果同样生效');
+  assert.equal(payload.truncated, true);
+  assert.match(payload.note || '', /内置驱动/);
+});
+
 console.log(`\n${pass}/${total} 通过`);

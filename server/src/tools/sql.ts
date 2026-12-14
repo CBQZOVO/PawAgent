@@ -412,6 +412,134 @@ function coerceCell(raw: string): TableCell {
   return normalizeCell(raw);
 }
 
+function toNativeTableCell(val: unknown): TableCell {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'boolean' || typeof val === 'number') return val;
+  if (val instanceof Date) return val.toISOString();
+  if (Buffer.isBuffer(val)) return val.toString('utf-8');
+  if (typeof val === 'object') return JSON.stringify(val);
+  return String(val);
+}
+
+export interface NativeSqlParams {
+  engine: 'postgres' | 'mysql';
+  host: string;
+  port: string;
+  user: string;
+  password: string;
+  database: string;
+  sql: string;
+  timeout: number;
+  signal?: AbortSignal;
+}
+
+export interface NativeSqlResult {
+  columns: string[];
+  rows: TableCell[][];
+  affectedRows?: number | null;
+}
+
+export type NativeSqlRunner = (params: NativeSqlParams) => Promise<NativeSqlResult>;
+
+function isCliMissingError(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  if (e?.code === 'ENOENT') return true;
+  const msg = String(e?.message || err || '');
+  return /\bENOENT\b/.test(msg) && /\b(psql|mysql)\b/i.test(msg);
+}
+
+/** 本机未安装 psql/mysql 客户端时，直连模式自动回退到内置 Node 驱动（pg / mysql2）执行 */
+async function runNativeSql(params: NativeSqlParams): Promise<NativeSqlResult> {
+  if (params.engine === 'postgres') {
+    const { Client } = await import('pg');
+    const client = new Client({
+      host: params.host || '127.0.0.1',
+      port: Number(params.port) || 5432,
+      user: params.user || 'postgres',
+      password: params.password || undefined,
+      database: params.database || 'postgres',
+      connectionTimeoutMillis: Math.min(15_000, params.timeout),
+      query_timeout: params.timeout,
+    });
+    const onAbort = () => { void client.end().catch(() => {}); };
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      await client.connect();
+      type PgArrayResult = { fields?: Array<{ name: string }>; rows?: unknown[][]; rowCount?: number | null };
+      const res = await client.query({ text: params.sql, rowMode: 'array' }) as unknown as PgArrayResult | PgArrayResult[];
+      const list = Array.isArray(res) ? res : [res];
+      const target = [...list].reverse().find((r) => Array.isArray(r?.fields) && r.fields.length > 0) || list[list.length - 1];
+      const columns = Array.isArray(target?.fields) ? target.fields.map((f) => f.name) : [];
+      const rows = Array.isArray(target?.rows)
+        ? target.rows.map((r) => r.map((v) => toNativeTableCell(v)))
+        : [];
+      return {
+        columns,
+        rows,
+        affectedRows: typeof target?.rowCount === 'number' ? target.rowCount : null,
+      };
+    } finally {
+      params.signal?.removeEventListener('abort', onAbort);
+      await client.end().catch(() => {});
+    }
+  }
+
+  const mysql = await import('mysql2/promise');
+  const conn = await mysql.createConnection({
+    host: params.host || '127.0.0.1',
+    port: Number(params.port) || 3306,
+    user: params.user || 'root',
+    password: params.password || undefined,
+    database: params.database || undefined,
+    connectTimeout: Math.min(15_000, params.timeout),
+    multipleStatements: true,
+    rowsAsArray: true,
+  });
+  const onAbort = () => { conn.destroy(); };
+  params.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const [rawRows, rawFields] = await conn.query({ sql: params.sql, timeout: params.timeout });
+    // multipleStatements 下 rawRows 可能是二维数组（单结果集）或三维/混合数组（多语句）
+    const isMulti = Array.isArray(rawRows) && rawRows.length > 0
+      && Array.isArray(rawFields) && rawFields.length === rawRows.length
+      && rawFields.every((f) => f === undefined || Array.isArray(f));
+    if (isMulti) {
+      const sets = rawRows as unknown[];
+      const fieldSets = rawFields as Array<Array<{ name: string }> | undefined>;
+      let lastIdx = sets.length - 1;
+      for (let i = sets.length - 1; i >= 0; i--) {
+        if (Array.isArray(sets[i]) && Array.isArray(fieldSets[i]) && fieldSets[i]!.length > 0) {
+          lastIdx = i;
+          break;
+        }
+      }
+      const targetRows = sets[lastIdx];
+      const targetFields = fieldSets[lastIdx];
+      if (Array.isArray(targetRows) && Array.isArray(targetFields)) {
+        return {
+          columns: targetFields.map((f) => f.name),
+          rows: targetRows.map((r) => (Array.isArray(r) ? r.map(toNativeTableCell) : [])),
+          affectedRows: null,
+        };
+      }
+      const affected = (targetRows as { affectedRows?: number } | null)?.affectedRows ?? null;
+      return { columns: [], rows: [], affectedRows: affected };
+    }
+    if (Array.isArray(rawRows) && Array.isArray(rawFields)) {
+      return {
+        columns: (rawFields as Array<{ name: string }>).map((f) => f.name),
+        rows: (rawRows as unknown[][]).map((r) => r.map(toNativeTableCell)),
+        affectedRows: null,
+      };
+    }
+    const affected = (rawRows as { affectedRows?: number } | null)?.affectedRows ?? null;
+    return { columns: [], rows: [], affectedRows: affected };
+  } finally {
+    params.signal?.removeEventListener('abort', onAbort);
+    await conn.end().catch(() => {});
+  }
+}
+
 export async function executeSqlQuery(
   args: Record<string, unknown>,
   opts: {
@@ -419,6 +547,7 @@ export async function executeSqlQuery(
     signal?: AbortSignal;
     onProgress?: (progress: ToolProgress) => void;
     runCli: PythonRunner;
+    runNative?: NativeSqlRunner;
   },
 ): Promise<string> {
   const sqlFileArg = typeof args.sql_file === 'string' ? args.sql_file.trim() : '';
@@ -502,6 +631,7 @@ export async function executeSqlQuery(
   const started = Date.now();
   let stdout = '';
   let stderr = '';
+  let nativeRes: NativeSqlResult | null = null;
   try {
     const res = await opts.runCli(argv, {
       cwd: opts.cwd,
@@ -514,12 +644,79 @@ export async function executeSqlQuery(
     stdout = secretsToRedact.length ? redactSecrets(res.stdout, secretsToRedact) : res.stdout;
     stderr = secretsToRedact.length ? redactSecrets(res.stderr, secretsToRedact) : res.stderr;
   } catch (e) {
-    if (secretsToRedact.length) {
-      throw new Error(redactSecrets((e as Error).message || String(e), secretsToRedact));
+    // 直连 PG / MySQL 且本机未安装 psql/mysql 客户端（ENOENT）时，自动无缝回退到内置 Node 驱动
+    if (!container && (engine === 'postgres' || engine === 'mysql') && isCliMissingError(e)) {
+      try {
+        nativeRes = await (opts.runNative ?? runNativeSql)({
+          engine,
+          host,
+          port,
+          user,
+          password,
+          database,
+          sql: execSql,
+          timeout,
+          signal: opts.signal,
+        });
+      } catch (ne) {
+        if (secretsToRedact.length) {
+          throw new Error(redactSecrets((ne as Error).message || String(ne), secretsToRedact));
+        }
+        throw ne;
+      }
+    } else {
+      if (secretsToRedact.length) {
+        throw new Error(redactSecrets((e as Error).message || String(e), secretsToRedact));
+      }
+      throw e;
     }
-    throw e;
   }
   const durationMs = Date.now() - started;
+
+  if (nativeRes) {
+    if (!nativeRes.columns.length) {
+      const payload: PawTablePayload = {
+        __paw_table__: true,
+        title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'SQL 执行结果',
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        sql: displaySql,
+        engine,
+        database: database || undefined,
+        durationMs,
+        note: nativeRes.affectedRows != null
+          ? `执行完成（影响 ${nativeRes.affectedRows} 行，已自动使用内置驱动）`
+          : '执行完成（无返回行，已自动使用内置驱动）',
+      };
+      return JSON.stringify(payload);
+    }
+    let rows = nativeRes.rows;
+    let truncated = false;
+    if (autoLimited && rows.length > limit) {
+      truncated = true;
+      rows = rows.slice(0, limit);
+    } else if (rows.length > MAX_LIMIT) {
+      truncated = true;
+      rows = rows.slice(0, MAX_LIMIT);
+    }
+    const payload: PawTablePayload = {
+      __paw_table__: true,
+      title: typeof args.title === 'string' && args.title.trim()
+        ? args.title.trim()
+        : (typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'SQL 查询结果'),
+      columns: nativeRes.columns,
+      rows,
+      rowCount: rows.length,
+      ...(truncated ? { truncated: true } : {}),
+      sql: displaySql,
+      engine,
+      database: database || undefined,
+      durationMs,
+      note: '已自动使用内置驱动执行（本机未安装 CLI 客户端）',
+    };
+    return JSON.stringify(payload);
+  }
 
   const grid = engine === 'mysql'
     ? parseTsv(stdout)
