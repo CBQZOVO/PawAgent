@@ -772,7 +772,7 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
               {full ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           )}
-          <button className="bp-panel-close" title="关闭内置浏览器" aria-label="关闭内置浏览器" onClick={onClose}><X size={14} /></button>
+          <button className="bp-panel-close" title="隐藏内置浏览器（保留已开标签页）" aria-label="隐藏内置浏览器" onClick={onClose}><X size={14} /></button>
         </div>
       </div>
       <form className="bp-toolbar" onSubmit={submitAddress}>

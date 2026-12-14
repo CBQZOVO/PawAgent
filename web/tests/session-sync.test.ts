@@ -437,4 +437,12 @@ test('子代理运行中支持点开查看完整过程并识别实时运行态',
   assert.match(cardSrc, /\{!summary && onOpenSession &&/, '运行中底部状态条也应显示查看完整过程按钮');
 });
 
+// 回归：隐藏内置浏览器或切换其他侧栏菜单时，不能卸载 BrowserPanel 导致已开标签页全部丢失
+test('回归：隐藏内置浏览器或切换菜单时保持 BrowserPanel 挂载不关闭标签页', () => {
+  const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8');
+  assert.match(appSrc, /const \[browserMounted, setBrowserMounted\] = useState\(false\);/, '首次打开后应通过 browserMounted 保活 BrowserPanel');
+  assert.match(appSrc, /style=\{page === 'chat' \? undefined : \{ display: 'none' \}\}/, '切到其他侧栏菜单时应通过 display:none 隐藏 chat-layout 而不是卸载');
+  assert.match(appSrc, /style=\{browserOpen \? \(browserModal \? undefined : \{ display: 'contents' \}\) : \{ display: 'none' \}\}/, '隐藏浏览器面板时应通过 display:none 保活标签页');
+});
+
 console.log(`\n${pass} 通过`);

@@ -248,8 +248,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [filePanelOpen, setFilePanelOpen] = useState(false);
   /** 点消息里的附件卡片：请求预览某个附件（id 变化触发） */
   const [previewRequest, setPreviewRequest] = useState<{ id: number; attachment?: Attachment; path?: string } | null>(null);
-  /** 内置浏览器：点回答链接自动打开；与文件预览共用右侧区域，不同时开 */
+  /** 内置浏览器：点回答链接自动打开；与文件预览共用右侧区域，不同时开。
+   *  首次打开后保持挂载（隐藏仅用 display:none），避免隐藏面板或切换其他菜单时丢失已打开的标签页。 */
   const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserMounted, setBrowserMounted] = useState(false);
+  useEffect(() => { if (browserOpen) setBrowserMounted(true); }, [browserOpen]);
   /** 部件 open_business_page(mode: 'modal') 时把浏览器面板抬成浮层 */
   const [browserModal, setBrowserModal] = useState(false);
   const [browserFull, setBrowserFull] = useState(false);
@@ -2358,8 +2361,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
              setPage('chat');
              window.setTimeout(() => focusRef.current?.focus(), 0);
            }}
-         /> : (
-        <div className={'chat-layout' + (mode === 'ide' ? ' ide-mode' : (sideCollapsed ? ' side-collapsed' : '')) + (mode === 'ide' && chatMax ? ' chat-max' : '') + (mode === 'ide' && chatHidden ? ' chat-hidden' : '')} ref={layoutRef}>
+         /> : null}
+        <div
+          className={'chat-layout' + (mode === 'ide' ? ' ide-mode' : (sideCollapsed ? ' side-collapsed' : '')) + (mode === 'ide' && chatMax ? ' chat-max' : '') + (mode === 'ide' && chatHidden ? ' chat-hidden' : '')}
+          style={page === 'chat' ? undefined : { display: 'none' }}
+          ref={layoutRef}
+        >
         {mode === 'ide' && (
           ideRoot
             ? <IdePanel root={ideRoot} changedPaths={changedFiles} reloadTick={ideReloadTick}
@@ -2487,7 +2494,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               <Search size={15} />
             </button>
           </Tips>
-          <Tips label={browserOpen ? '关闭内置浏览器' : '打开内置浏览器'}>
+          <Tips label={browserOpen ? '隐藏内置浏览器（保留标签页）' : '打开内置浏览器'}>
             <button className={'topbar-icon' + (browserOpen ? ' active' : '')} aria-label="内置浏览器"
               onClick={() => setBrowserOpen((v) => !v)}>
               <Globe size={15} />
@@ -2708,26 +2715,28 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               onToggleFull={() => setWidgetFull((v) => !v)} onClose={() => setWidgetPanel(null)} />
           </>
         )}
-        {browserOpen && browserModal ? (
-          <div className="widget-page-modal">
-            <BrowserPanel request={browserRequest} width={900} onClose={() => { setBrowserOpen(false); setBrowserModal(false); }}
-              onClosePanel={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserRequest(null); }}
-              onManageConnections={() => { setBrowserOpen(false); setBrowserModal(false); setToolsTab('connections'); setPage('tools'); }}
-              onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
-          </div>
-        ) : browserOpen ? (
+        {browserMounted && (
           <>
-            {!browserFull && (
+            {browserOpen && !browserModal && !browserFull && (
               <div className="col-resizer browser-resizer" title="拖动调整浏览器宽度（双击还原）" {...browserResize} />
             )}
-            <BrowserPanel request={browserRequest} width={browserWidth} full={browserFull}
-              onToggleFull={() => setBrowserFull((v) => !v)}
-              onClose={() => { setBrowserOpen(false); setBrowserFull(false); }}
-              onClosePanel={() => { setBrowserOpen(false); setBrowserFull(false); setBrowserRequest(null); }}
-              onManageConnections={() => { setBrowserOpen(false); setBrowserFull(false); setToolsTab('connections'); setPage('tools'); }}
-              onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }} />
+            <div
+              className={browserModal ? 'widget-page-modal' : 'browser-host-slot'}
+              style={browserOpen ? (browserModal ? undefined : { display: 'contents' }) : { display: 'none' }}
+            >
+              <BrowserPanel
+                request={browserRequest}
+                width={browserModal ? 900 : browserWidth}
+                full={!browserModal && browserFull}
+                onToggleFull={browserModal ? undefined : () => setBrowserFull((v) => !v)}
+                onClose={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserFull(false); }}
+                onClosePanel={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserFull(false); setBrowserRequest(null); }}
+                onManageConnections={() => { setBrowserOpen(false); setBrowserModal(false); setBrowserFull(false); setToolsTab('connections'); setPage('tools'); }}
+                onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }}
+              />
+            </div>
           </>
-        ) : null}
+        )}
         {mode !== 'ide' && filePanelOpen && !browserOpen && !widgetPanel && (
           <>
             <div className="col-resizer agent-panel-resizer" title="拖动调整预览宽度（双击还原各占一半）" {...panelResizeHalf} />
@@ -2739,7 +2748,6 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           </>
         )}
         </div>
-        )}
         {sideCollapsed && (page !== 'chat' || (mode === 'ide' && chatHidden)) && (
           <div className="page-side-toggle">
             <Tips label="展开侧栏">
