@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Search, Sparkles, X } from 'lucide-react';
-import { messageText, type AgentEvent, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
+import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
-import { isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
+import { createEventBuffer, isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
 import { clearAttachments, createDbContextAttachment, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
@@ -1095,20 +1095,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     // 正文与工具调用计数：模型“正常结束”但一个字没回时给出明确提示，别静默结束
     let textChars = 0;
     let toolCount = 0;
-    // 高频流式增量（text / reasoning / tool_progress / 子代理 text）按 16ms 帧合并 setSessions，
-    // 关键边界事件（tool_start / tool_done / ask / error / done）立即同步冲刷，兼顾零延迟卡片与低 CPU 渲染开销。
-    let eventBuf: AgentEvent[] = [];
-    let flushTimer: ReturnType<typeof setTimeout> | null = null;
-    const flushEvents = () => {
-      if (flushTimer !== null) {
-        clearTimeout(flushTimer);
-        flushTimer = null;
-      }
-      if (!eventBuf.length) return;
-      const batch = eventBuf;
-      eventBuf = [];
+    const { push: pushEvent, flush: flushEvents } = createEventBuffer(batch => {
       applyEvents(targetId!, batch, assistantMsg.id);
-    };
+    });
     try {
       for await (const ev of streamChat(history, {
         model: mdl, signal: ctrl.signal, attachments: atts, skillIds: skills,
@@ -1235,16 +1224,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             },
           } : prev);
         }
-        const isHighFreqDelta = ev.type === 'text'
-          || ev.type === 'reasoning'
-          || ev.type === 'tool_progress'
-          || (ev.type === 'subagent_event' && ev.event.type === 'text');
-        eventBuf.push(ev);
-        if (isHighFreqDelta) {
-          if (flushTimer === null) flushTimer = setTimeout(flushEvents, 16);
-        } else {
-          flushEvents();
-        }
+        pushEvent(ev);
         // IDE 模式：Agent 写/改/删文件 → 记变更路径，触发文件树徽标与当前标签重载。
         // 只有「正在流的会话就是当前会话」才应用，后台流的变更不能污染当前会话的文件树。
         if (ev.type === 'tool_done' && ev.ok && ev.name === 'spawn_session') {

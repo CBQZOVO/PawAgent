@@ -1,6 +1,37 @@
 // 会话合并与流式事件归位的纯函数（便于单测覆盖启动竞态与并行子代理场景）。
 import { toolStepSummary, type AgentEvent, type ContentBlock, type Session, type SubagentStep, type ViewMessage, type WidgetBlock } from '@paw/shared';
 
+// 每次发送独立缓冲，工具边界和收尾必须连同尚未显示的增量同步提交。
+export function createEventBuffer(apply: (batch: AgentEvent[]) => void) {
+  let events: AgentEvent[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    if (!events.length) return;
+    const batch = events;
+    events = [];
+    apply(batch);
+  };
+  const isTextDelta = (ev: AgentEvent) => ev.type === 'text' || ev.type === 'reasoning';
+  const push = (ev: AgentEvent) => {
+    const last = events[events.length - 1];
+    // 只折叠相邻同源片段，避免每个 token 都查找卡片、复制步骤数组。
+    if (ev.type === 'subagent_event' && isTextDelta(ev.event)
+      && last?.type === 'subagent_event' && last.id === ev.id && last.event.type === ev.event.type) {
+      events[events.length - 1] = { ...ev, event: { ...ev.event, delta: last.event.delta + ev.event.delta } };
+      return;
+    }
+    events.push(ev);
+    if (isTextDelta(ev) || ev.type === 'tool_progress' || (ev.type === 'subagent_event' && isTextDelta(ev.event))) {
+      if (timer === null) timer = setTimeout(flush, 16);
+    } else {
+      flush();
+    }
+  };
+  return { push, flush };
+}
+
 type ToolBlock = Extract<ContentBlock, { type: 'tool-call' }>;
 
 const isToolBlock = (b: ContentBlock): b is ToolBlock => b.type === 'tool-call';
@@ -76,8 +107,10 @@ export function applyEventsToMessage(hit: ViewMessage, events: AgentEvent[]): Vi
             tool: inner.name,
           });
         } else if (inner.type === 'tool_done') {
-          let j = inner.id ? sub.steps.findIndex((x) => x.kind === 'tool' && x.id === inner.id) : -1;
-          if (j < 0) j = sub.steps.findIndex((x) => x.kind === 'tool' && x.tool === inner.name && x.ok === undefined);
+          // 只保留最近 40 步，旧调用可能已被裁掉。仅无 ID 的旧事件按工具名兜底。
+          const j = inner.id
+            ? sub.steps.findIndex((x) => x.kind === 'tool' && x.id === inner.id)
+            : sub.steps.findIndex((x) => x.kind === 'tool' && x.tool === inner.name && x.ok === undefined);
           if (j >= 0) sub.steps[j] = { ...sub.steps[j], ok: inner.ok };
         }
         if (sub.steps.length > 40) sub.steps = sub.steps.slice(-40);

@@ -294,6 +294,8 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   let turnWrote = false;
   let turnVerified = false;
   let guardNudged = false;
+  // 一次回复的所有模型轮次共用同一组工具卡片，部分网关每轮都从 call_0 开始编号。
+  const seenIds = new Set<string>();
 
   for (let round = 0; round < maxRounds; round++) {
     if (signal?.aborted) return;
@@ -371,7 +373,6 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
 
     if (signal?.aborted) return;
     const seenInRound = new Set<string>();
-    const seenIds = new Set<string>();
     const calls: ToolCall[] = [...toolAcc.values()]
       .filter((t) => t.name)
       .filter((t) => {
@@ -754,7 +755,8 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     if (Number.isFinite(maxRounds) && round === maxRounds - 3) {
       reminders.push('⚠️ 工具轮次预算只剩 2 轮：停止继续探索，立刻基于已有发现给出结论；没查清的地方直接说明缺口。');
     }
-    const midSteers = normalizeSteering(drainSteering?.());
+    // 没有下一轮时把提醒留给宿主退回队列，不能提前确认已送达。
+    const midSteers = round < maxRounds - 1 ? normalizeSteering(drainSteering?.()) : { combined: '', images: [] };
     if (midSteers.combined) {
       const sid = `steer-${randomUUID().slice(0, 8)}`;
       yield { type: 'tool_start', id: sid, name: 'user_steer', summary: `中途提醒：${midSteers.combined.slice(0, 48)}` };

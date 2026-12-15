@@ -265,6 +265,7 @@ export async function* streamChat(
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
+    let sawFinishReason = false;
     const parseLine = function* (rawLine: string): Generator<StreamDelta, boolean> {
       const line = rawLine.trim();
       if (!line.startsWith('data:')) return false;
@@ -300,7 +301,10 @@ export async function* streamChat(
           arguments: tc.function?.arguments ?? tc.arguments,
         }));
       }
-      if (choice.finish_reason) out.finishReason = choice.finish_reason;
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason.trim()) {
+        sawFinishReason = true;
+        out.finishReason = choice.finish_reason;
+      }
       if (Object.keys(out).length) {
         armTimer(IDLE_TIMEOUT_MS);
         yield out;
@@ -314,7 +318,9 @@ export async function* streamChat(
       const { done, value } = await reader.read();
       if (done) {
         buf += decoder.decode();
-        if (buf.trim()) yield* parseLine(buf);
+        if (buf.trim() && (yield* parseLine(buf))) return;
+        // 部分兼容网关只发 finish_reason；两个标记都没有时不能执行可能残缺的工具调用。
+        if (!sawFinishReason && !signal?.aborted) throw new Error('网关响应不完整，连接提前结束，请重试');
         break;
       }
       buf += decoder.decode(value, { stream: true });

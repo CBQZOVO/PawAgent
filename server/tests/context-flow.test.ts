@@ -162,6 +162,18 @@ try {
   assert.deepEqual(results.map(m => m.content), ['1\tAAA', '1\tBBB'], '模型看到的结果要按调用各归各的');
   assert.deepEqual((last.find(m => m.role === 'assistant') as { tool_calls: { id: string }[] }).tool_calls.map(c => c.id),
     results.map(m => m.tool_call_id), '回传的 tool_calls 与 tool 结果按 id 配对');
+  // 回归：上游未发结束标记就 EOF，保留已收到的正文，但不能报告完成或执行未确认的工具
+  scripted = (messages) => messages.some(m => m.role === 'tool')
+    ? { frames: [{ choices: [{ delta: {}, finish_reason: 'stop' }] }] }
+    : { frames: [
+      { choices: [{ delta: { content: '只收到前半段' }, finish_reason: null }] },
+      toolFrame(0, { path: join(dir, 'a.txt') }),
+    ] };
+  const partial = parseEvents(await (await post('/api/chat', [{ role: 'user', content: '模拟断流' }], 'partial')).text());
+  assert.ok(partial.some(ev => ev.type === 'text' && ev.delta === '只收到前半段'));
+  assert.ok(partial.some(ev => ev.type === 'error' && /不完整/.test(ev.message)), '回归：上游提前 EOF 必须报告响应不完整');
+  assert.ok(!partial.some(ev => ev.type === 'done' || ev.type === 'tool_start'));
+
   let attempts = 0;
   scripted = () => ({ status: ++attempts === 1 ? 502 : 200, frames: attempts === 1 ? [] : [{ choices: [{ delta: { content: '重试成功' }, finish_reason: 'stop' }] }] });
   const retried = await (await post('/api/chat', [{ role: 'user', content: '触发重试' }], 'retry')).text();

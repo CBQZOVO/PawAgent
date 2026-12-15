@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
-import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, isSubagentSessionRunning, mergeSessions, resolveSubagentCardVisible, stopRunningSubagents, visibleSubagentSteps } from '../src/lib/session-sync.js';
+import { applyEventsToMessage, applyToolDone, createEventBuffer, interleavePermissionAsks, isSubagentSessionRunning, mergeSessions, resolveSubagentCardVisible, stopRunningSubagents, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
@@ -91,6 +91,51 @@ test('applyEventsToMessage：并行子代理乱序到达 subagent_start 时按 t
   assert.equal(card2.output, '前端结论');
   assert.equal(card1.subagent?.steps[0]?.ok, true, 'in-1 应保持成功');
   assert.equal(card1.subagent?.steps[1]?.ok, false, 'in-2 应精确标记失败');
+});
+
+test('回归：子代理超出 40 步后，已裁掉的工具结果不能误标同名步骤', () => {
+  const init: ViewMessage = { id: 'm', role: 'assistant', content: [], ts: 1 };
+  const updated = applyEventsToMessage(init, [
+    { type: 'subagent_start', id: 'sub', name: '探查', agentName: 'code-explorer', task: 'x' },
+    ...Array.from({ length: 41 }, (_, i) => ({
+      type: 'subagent_event', id: 'sub', event: { type: 'tool_start', id: String(i), name: 'read_file', summary: '读文件' },
+    } as const)),
+    { type: 'subagent_event', id: 'sub', event: { type: 'tool_done', id: '0', name: 'read_file', ok: false, output: 'err' } },
+    { type: 'subagent_event', id: 'sub', event: { type: 'tool_done', id: '2', name: 'read_file', ok: true, output: 'ok' } },
+  ]);
+  const card = updated.content[0];
+  assert.ok(card.type === 'tool-call' && card.subagent);
+  assert.equal(card.subagent.steps.length, 40);
+  assert.equal(card.subagent.steps[0].id, '1');
+  assert.equal(card.subagent.steps[0].ok, undefined, '已裁掉的调用 0 不能把调用 1 标为失败');
+  assert.equal(card.subagent.steps[1].ok, true);
+});
+
+test('回归：子代理连续思考不逐条提交，工具边界立即按序提交且不重复刷新', () => {
+  const batches: string[][] = [];
+  const buffer = createEventBuffer(batch => batches.push(batch.map(ev =>
+    ev.type === 'subagent_event' && ev.event.type === 'reasoning' ? ev.event.delta : ev.type)));
+  buffer.push({ type: 'text', delta: '主回答' });
+  const parts = Array.from({ length: 20 }, (_, i) => String(i));
+  for (const delta of parts) buffer.push({ type: 'subagent_event', id: 'sub', event: { type: 'reasoning', delta } });
+  assert.equal(batches.length, 0, '思考增量不能抢先冲刷同一帧的正文');
+  buffer.push({ type: 'tool_start', id: 't', name: 'read_file', summary: '读文件' });
+  assert.deepEqual(batches, [['text', parts.join(''), 'tool_start']], '同一子代理连续增量只需更新一次卡片');
+  buffer.flush();
+  assert.equal(batches.length, 1);
+});
+
+test('回归：并行子代理按来源和类型分别合并，结束时刷新尾段', () => {
+  const batches: string[][] = [];
+  const buffer = createEventBuffer(batch => batches.push(batch.map(ev =>
+    ev.type === 'subagent_event' && (ev.event.type === 'reasoning' || ev.event.type === 'text')
+      ? `${ev.id}:${ev.event.type}:${ev.event.delta}` : ev.type)));
+  buffer.push({ type: 'subagent_event', id: 'a', event: { type: 'text', delta: '甲' } });
+  buffer.push({ type: 'subagent_event', id: 'a', event: { type: 'text', delta: '乙' } });
+  buffer.push({ type: 'subagent_event', id: 'b', event: { type: 'text', delta: '丙' } });
+  buffer.push({ type: 'subagent_event', id: 'b', event: { type: 'reasoning', delta: '丁' } });
+  buffer.push({ type: 'done' });
+  assert.deepEqual(batches, [['a:text:甲乙', 'b:text:丙', 'b:reasoning:丁', 'done']]);
 });
 
 // 回归：子代理的思考过程（reasoning）必须作为独立步骤进卡片，且与工具步骤按顺序交错

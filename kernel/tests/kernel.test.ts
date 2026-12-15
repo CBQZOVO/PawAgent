@@ -985,20 +985,55 @@ assert.equal(rtRes.isError, false);
     };
   };
   const cappedEvents: AgentEvent[] = [];
+  // 回归：最后一轮工具执行期间收到的提醒不能在模型未收到时确认消费
+  const pendingSteers: { text: string }[] = [];
   for await (const ev of runAgent({
     streamChat: cappedStream,
     model: 'mock-model',
     maxRounds: 2,
+    drainSteering: () => pendingSteers.splice(0),
     tools: {
       getSchemas: () => [{ name: 'step', description: 'step', parameters: { type: 'object', properties: { n: { type: 'number' } } } }],
-      execute: async (_n, a, id) => ({ tool_call_id: id, content: `ok-${a.n}`, isError: false }),
+      execute: async (_n, a, id) => {
+        if (a.n === 2) pendingSteers.push({ text: '先停一下' });
+        return { tool_call_id: id, content: `ok-${a.n}`, isError: false };
+      },
     },
     input: [{ role: 'user', content: '限轮测试' }],
   })) {
     cappedEvents.push(ev);
   }
+  assert.deepEqual(pendingSteers, [{ text: '先停一下' }], '回归：限轮退出时保留未送达的提醒供宿主退回');
+  assert.ok(!cappedEvents.some(e => e.type === 'tool_start' && e.name === 'user_steer'));
   assert.equal(cappedRounds, 2);
   assert.ok(cappedEvents.some((e) => e.type === 'error' && e.message.includes('工具轮次预算（2 轮）')));
+}
+
+// 回归：网关跨轮复用调用 ID 时，工具卡片、执行结果和后续请求必须一一对应
+{
+  const starts: string[] = [];
+  const finishes: string[] = [];
+  let round = 0;
+  for await (const ev of runAgent({
+    model: 'mock-model',
+    input: [{ role: 'user', content: '分两轮读取' }],
+    tools: { ...tools, execute: async (_, args, id) => ({ tool_call_id: id, content: String(args.id), isError: false }) },
+    streamChat: async function* ({ messages }) {
+      if (++round <= 2) {
+        yield { toolCalls: [{ index: 0, id: 'call_0', name: 'echo_read', arguments: JSON.stringify({ id: round }) }], finishReason: 'tool_calls' };
+        return;
+      }
+      assert.deepEqual(messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []), starts);
+      assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), starts);
+      yield { content: '读取完毕', finishReason: 'stop' };
+    },
+  })) {
+    if (ev.type === 'tool_start') starts.push(ev.id);
+    if (ev.type === 'tool_done') finishes.push(ev.id);
+  }
+  assert.equal(starts[0], 'call_0');
+  assert.equal(new Set(starts).size, 2, '回归：跨轮复用工具 ID 不能覆盖旧卡片');
+  assert.deepEqual(finishes, starts);
 }
 
 console.log('✓ @paw/kernel standalone tests passed');
