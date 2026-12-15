@@ -249,3 +249,16 @@ export function isSubagentSessionRunning(
   }
   return true;
 }
+
+/** 会话被手动停止时，把本轮仍停留在 running 的子代理卡片同步标为 aborted，避免落库后永久卡在运行态 */
+export function stopRunningSubagents(content: ContentBlock[]): ContentBlock[] {
+  let changed = false;
+  const next = content.map((b) => {
+    if (b.type === 'tool-call' && b.subagent?.status === 'running') {
+      changed = true;
+      return { ...b, ok: b.ok ?? false, subagent: { ...b.subagent, status: 'aborted' as const } };
+    }
+    return b;
+  });
+  return changed ? next : content;
+}

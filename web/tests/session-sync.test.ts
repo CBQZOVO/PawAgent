@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
-import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, isSubagentSessionRunning, mergeSessions, resolveSubagentCardVisible, visibleSubagentSteps } from '../src/lib/session-sync.js';
+import { applyEventsToMessage, applyToolDone, interleavePermissionAsks, isSubagentSessionRunning, mergeSessions, resolveSubagentCardVisible, stopRunningSubagents, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
@@ -443,6 +443,18 @@ test('回归：隐藏内置浏览器或切换菜单时保持 BrowserPanel 挂载
   assert.match(appSrc, /const \[browserMounted, setBrowserMounted\] = useState\(false\);/, '首次打开后应通过 browserMounted 保活 BrowserPanel');
   assert.match(appSrc, /style=\{page === 'chat' \? undefined : \{ display: 'none' \}\}/, '切到其他侧栏菜单时应通过 display:none 隐藏 chat-layout 而不是卸载');
   assert.match(appSrc, /style=\{browserOpen \? \(browserModal \? undefined : \{ display: 'contents' \}\) : \{ display: 'none' \}\}/, '隐藏浏览器面板时应通过 display:none 保活标签页');
+});
+
+// 回归：父会话手动停止时，仍在运行的子代理卡片必须同步标为 aborted，避免落库后永久卡在 status=running
+test('回归：停止主会话时将运行中的子代理卡片收敛为 aborted，已完成的不受影响', () => {
+  const blocks: ContentBlock[] = [
+    { type: 'tool-call', id: 'tc1', name: 'subagent', summary: '探查', subagent: { id: 'sub-1', name: '探查', agentName: 'code-explorer', status: 'running', steps: [] } },
+    { type: 'tool-call', id: 'tc2', name: 'subagent', summary: '复核', ok: true, subagent: { id: 'sub-2', name: '复核', agentName: 'code-review', status: 'completed', steps: [] } },
+  ];
+  const next = stopRunningSubagents(blocks);
+  assert.equal(next[0].type === 'tool-call' && next[0].subagent?.status, 'aborted', '运行中的子代理应标为 aborted');
+  assert.equal(next[0].type === 'tool-call' && next[0].ok, false);
+  assert.equal(next[1].type === 'tool-call' && next[1].subagent?.status, 'completed', '已完成的子代理状态保持不变');
 });
 
 console.log(`\n${pass} 通过`);

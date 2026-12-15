@@ -5,7 +5,7 @@ import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
-import { isSubagentSessionRunning, widgetBlockFromEvent } from './lib/session-sync';
+import { isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
 import { clearAttachments, createDbContextAttachment, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
@@ -871,13 +871,15 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setHasKimiKey(st.hasKimiKey);
   };
 
-  /** 标记某会话本轮为已停止（立刻清掉“思考中”，并随消息落库）。msgId 定位那一轮，缺省取最后一条 */
+  /** 标记某会话本轮为已停止（立刻清掉“思考中”与未结束的子代理 running 态，并随消息落库）。msgId 定位那一轮，缺省取最后一条 */
   const markStreamStopped = (sid: string, msgId?: string) => {
     setSessions((prev) => prev.map((s) => s.id === sid ? {
       ...s,
       messages: s.messages.map((m, i) => {
         const isTarget = msgId ? m.id === msgId : i === s.messages.length - 1;
-        return isTarget && m.role === 'assistant' ? { ...m, stopped: true } : m;
+        return isTarget && m.role === 'assistant'
+          ? { ...m, stopped: true, content: stopRunningSubagents(m.content) }
+          : m;
       }),
     } : s));
   };

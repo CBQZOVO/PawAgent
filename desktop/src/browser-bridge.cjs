@@ -667,8 +667,39 @@ function buildEvalScript(rawScript) {
     const __sanitize = (val) => {
       if (val === undefined || val === null) return val;
       if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return val;
+      if (typeof val === 'bigint') return val.toString();
+      const __seen = new WeakSet();
+      const __clone = (v, depth) => {
+        if (v === undefined || v === null) return v;
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+        if (typeof v === 'bigint') return v.toString();
+        if (typeof v === 'function') return '[Function' + (v.name ? ' ' + v.name : '') + ']';
+        if (typeof v !== 'object') return String(v);
+        if (depth > 8) return '[MaxDepth]';
+        if (typeof Window !== 'undefined' && v instanceof Window) return '[Window]';
+        if (typeof Document !== 'undefined' && v instanceof Document) return '[Document]';
+        if (typeof Element !== 'undefined' && v instanceof Element) {
+          return '[Element <' + v.tagName.toLowerCase() + (v.id ? '#' + v.id : '') + '>]';
+        }
+        if (v instanceof Date) return v.toISOString();
+        if (v instanceof RegExp) return String(v);
+        if (v instanceof Error) return { name: v.name, message: v.message };
+        if (__seen.has(v)) return '[Circular]';
+        __seen.add(v);
+        if (Array.isArray(v)) {
+          return v.slice(0, 200).map((item) => __clone(item, depth + 1));
+        }
+        const out = {};
+        let keys;
+        try { keys = Object.keys(v); } catch { return String(v); }
+        for (let i = 0; i < Math.min(keys.length, 200); i++) {
+          const k = keys[i];
+          try { out[k] = __clone(v[k], depth + 1); } catch { out[k] = '[Unreadable]'; }
+        }
+        return out;
+      };
       try {
-        return JSON.parse(JSON.stringify(val));
+        return __clone(val, 0);
       } catch {
         return String(val);
       }

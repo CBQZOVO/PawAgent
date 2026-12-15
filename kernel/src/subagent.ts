@@ -276,8 +276,15 @@ export async function runSubagent(
   let body = wantStructured && structuredData !== undefined
     ? '```json\n' + JSON.stringify(structuredData, null, 2) + '\n```'
     : (finalRoundOutput.trim() || output.trim());
+  const isAbnormal = status === 'error' || status === 'timeout' || status === 'aborted';
+  if (isAbnormal && assistant.error) {
+    // 异常结束时必须把真实错误置顶透出，不能被前几轮的过渡旁白（如「我先检查…」）掩盖
+    const errLine = `失败原因：${assistant.error}`;
+    body = body ? `${errLine}\n\n中断前输出：\n${body}` : errLine;
+  } else if (!body) {
+    body = assistant.error || '子代理没有给出结论';
+  }
   if (body.length > MAX_OUTPUT_CHARS) body = body.slice(0, MAX_OUTPUT_CHARS) + '\n…（结论过长已截断，完整过程见子会话）';
-  if (!body) body = assistant.error || '子代理没有给出结论';
   const tokenInfo = usage.prompt || usage.completion ? `，tokens ${usage.prompt}+${usage.completion}` : '';
   const summary = `[子代理 ${def.name}「${shortName}」${statusText[status]}，用时 ${seconds.toFixed(0)}s，${toolCount} 次工具调用${tokenInfo}]\n${body}`;
 

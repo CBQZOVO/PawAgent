@@ -576,6 +576,39 @@ assert.equal(rtRes.isError, false);
     ['reasoning', 'tool-call', 'reasoning', 'tool-call', 'reasoning', 'text'],
     '思考与工具块必须按实际执行顺序交错排列',
   );
+
+  // 回归：子代理前几轮输出过旁白后发生上游/超时错误，回传主代理与卡片摘要必须置顶包含真实错误，不能被旁白掩盖
+  let errRound = 0;
+  let errDoneSummary = '';
+  const subRes5 = await runSubagent(
+    { subagent_name: 'reviewer', description: '异常透传', prompt: '核对' },
+    'sub-tc-5',
+    {
+      loadDefs: () => [{ name: 'reviewer', description: 'review', tools: ['read_file'], prompt: 'review' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* () {
+          errRound++;
+          if (errRound === 1) {
+            yield { content: '我先检查人员模块校验逻辑。' };
+            yield { toolCalls: [{ index: 0, id: 't1', name: 'read_file', arguments: '{}' }] };
+            return;
+          }
+          throw new Error('上游服务开小差了，换个模型或稍后重试就好');
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'ok' }),
+      },
+      emit: (ev) => {
+        if (ev.type === 'subagent_done') errDoneSummary = ev.summary;
+      },
+    },
+  );
+  assert.equal(subRes5.isError, true);
+  assert.match(subRes5.content, /失败原因：上游服务开小差了/, '回传给主代理的正文必须包含真实错误原因');
+  assert.match(errDoneSummary, /^失败原因：上游服务开小差了/, '卡片摘要必须优先展示真实错误而非前几轮旁白');
 }
 
 // 7. 完成性声明护栏：无写入/验证证据时强制重述，有证据或将来时不误伤
