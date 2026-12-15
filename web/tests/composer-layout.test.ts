@@ -139,6 +139,9 @@ test('happy：侧栏工具菜单可折叠并持久化，工作区分组去外框
   assert.match(css, /\.run-status-banner\s*\{/);
   assert.match(css, /\.deliverable-card\s*\{[^}]*border-radius:\s*10px/);
   assert.match(css, /\.empty-prompt-card\s*\{[^}]*box-shadow:\s*none/);
+  const activeTaskRule = css.split('\n.task-row.active {')[1]?.split('}')[0] ?? '';
+  assert.doesNotMatch(activeTaskRule, /inset\s+\d+px\s+0/, '回归：圆角任务行选中态不得使用左侧 inset 阴影导致圆角折弯');
+  assert.match(activeTaskRule, /background:\s*#fff/);
 });
 
 console.log(`\n${pass}/6 composer-layout tests passed`);
