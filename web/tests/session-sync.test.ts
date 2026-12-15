@@ -502,4 +502,15 @@ test('回归：停止主会话时将运行中的子代理卡片收敛为 aborted
   assert.equal(next[1].type === 'tool-call' && next[1].subagent?.status, 'completed', '已完成的子代理状态保持不变');
 });
 
+test('回归：查看后台运行中的派生并行会话时按 allRunningIds 展示运行态、定时拉取最新消息并支持输入框与侧栏一键停止', () => {
+  const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8');
+  const sideSrc = readFileSync(fileURLToPath(new URL('../src/components/Sidebar.tsx', import.meta.url)), 'utf-8');
+  assert.match(appSrc, /const viewingBgRunning = Boolean\(active && bgRunningIds\.has\(active\.id\) && !runningIds\.has\(active\.id\)\);/);
+  assert.match(appSrc, /const viewingLiveRemote = viewingRunningSubagent \|\| viewingBgRunning;/);
+  assert.match(appSrc, /streaming=\{allRunningIds\.has\(activeId\) && gi === msgTotal - 1 && m\.role === 'assistant'\}/);
+  assert.match(appSrc, /busy=\{allRunningIds\.has\(activeId\)\}/);
+  assert.match(appSrc, /stopSessionApi\(sid\)/);
+  assert.match(sideSrc, /task-stop-btn/);
+});
+
 console.log(`\n${pass} 通过`);

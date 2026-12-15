@@ -311,7 +311,10 @@ button { font-family: inherit; cursor: pointer; }
   opacity: 0; transition: opacity .14s;
 }
 .task-row:hover .task-row-actions,
-.task-row:focus-within .task-row-actions { opacity: 1; }
+.task-row:focus-within .task-row-actions,
+.task-row-actions.always-show { opacity: 1; }
+.task-stop-btn { color: var(--text-muted); }
+.task-stop-btn:hover { background: #FEF2F2; color: var(--danger); }
 .task-row.st-waiting .task-row-title,
 .task-row.st-running .task-row-title { font-weight: 600; }
 .task-row-meta {

@@ -4,7 +4,7 @@ import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
   Database, Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
-  Search, Shield, Sparkles, Trash2, X,
+  Search, Shield, Sparkles, Square, Trash2, X,
 } from 'lucide-react';
 import type { Session, SessionPermission, SessionSearchResult } from '@paw/shared';
 import { getWorkspace, searchSessionsApi, setWorkspace, WORKSPACE_CHANGED, type PluginPageInfo, type SearchProvider, type WorkspaceInfo } from '../api/client';
@@ -91,7 +91,7 @@ const FINISH_STATUS_TIP: Record<SessionFinishStatus, string> = {
 /** 左侧栏：品牌 + 新会话 + 可定制菜单 + 任务/收件箱双视图 + 搜索引擎切换 */
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
-  onNew, onSelect, onDelete, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
+  onNew, onSelect, onDelete, onStopSession, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onDatabase, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
@@ -113,6 +113,8 @@ function Sidebar({
   onNewWorktreeSession?: (root: string) => void;
   onSelect: (id: string, messageId?: string) => void;
   onDelete: (id: string) => void;
+  /** 停止正在运行的前台或后台派生会话 */
+  onStopSession?: (id: string) => void;
   onArchiveSession?: (id: string, archived: boolean) => void;
   onMarkSessionRead?: (id: string) => void;
   onMarkAllInboxRead?: (ids: string[]) => void;
@@ -940,7 +942,21 @@ function Sidebar({
                                     <span className="task-time">{formatRelTime(s.updatedAt)}</span>
                                   </div>
                                 </div>
-                                {!busy && (
+                                {busy ? (
+                                  onStopSession && (
+                                    <span className="task-row-actions always-show" onClick={(e) => e.stopPropagation()}>
+                                      <button
+                                        type="button"
+                                        className="row-icon-btn task-stop-btn"
+                                        aria-label="停止运行"
+                                        title="停止运行"
+                                        onClick={() => onStopSession(s.id)}
+                                      >
+                                        <Square size={11} fill="currentColor" />
+                                      </button>
+                                    </span>
+                                  )
+                                ) : (
                                   <span className="task-row-actions" onClick={(e) => e.stopPropagation()}>
                                     <button className="row-icon-btn" aria-label="更多操作" onClick={openMenu(sMenuKey)}>
                                       <MoreHorizontal size={15} strokeWidth={2.2} />

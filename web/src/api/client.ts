@@ -712,6 +712,13 @@ export async function spawnSessionApi(req: {
   return { ok: true, session: d.session, info: d.info };
 }
 
+/** 停止正在后台运行的派生会话 */
+export async function stopSessionApi(sessionId: string): Promise<{ ok: boolean; stopped: boolean }> {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, { method: 'POST' });
+  const d = await r.json().catch(() => ({} as { ok?: boolean; stopped?: boolean }));
+  return { ok: r.ok && Boolean(d.ok), stopped: Boolean(d.stopped) };
+}
+
 // 定时任务
 export async function getTasks(): Promise<import('@paw/shared').ScheduledTask[]> {
   const d = await (await fetch('/api/tasks')).json();

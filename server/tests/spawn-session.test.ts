@@ -12,7 +12,7 @@ process.env.PAW_DATA_DIR = dataDir;
 // 单测期间关闭系统通知，避免往宿主机通知中心弹假通知
 process.env.PAW_NOTIFY = '0';
 
-const { getSession, upsertSession } = await import('../src/db.js');
+const { getSession, deleteSession, upsertSession } = await import('../src/db.js');
 const { deliverNotification } = await import('../src/notify.js');
 const { removeWorktree } = await import('../src/worktree.js');
 const {
@@ -22,6 +22,7 @@ const {
   isSpawnedSessionRunning,
   listSpawnedSessions,
   spawnParallelSession,
+  stopSpawnedSession,
 } = await import('../src/spawn.js');
 
 const exec = promisify(execFile);
@@ -286,6 +287,96 @@ try {
 
     // 跨父会话隔离：其他会话不能查该子会话详情
     assert.equal(getSpawnedSessionDetail('other-parent', info.sessionId), null);
+  });
+
+  await test('回归：派生并行会话运行期间实时落盘中间进度，list_spawned_sessions 与 getSession 在未结束前即可看到工具步骤', async () => {
+    const parentId = 'parent-live-progress';
+    upsertSession({ id: parentId, title: '统筹实时观测', messages: [], updatedAt: Date.now(), workspace: repo });
+
+    let releaseEnd!: () => void;
+    const endGate = new Promise<void>((r) => { releaseEnd = r; });
+
+    const info = await spawnParallelSession({
+      parentSessionId: parentId,
+      workspace: repo,
+      title: '运行中可见进度',
+      prompt: '执行两步工具',
+      useWorktree: false,
+      gateway: fakeGateway,
+      _events: async function* () {
+        yield { type: 'tool_start', id: 'live-tc-1', name: 'read_file', summary: '读取配置', args: { path: 'README.md' } };
+        yield { type: 'tool_done', id: 'live-tc-1', name: 'read_file', ok: true, output: '# demo' };
+        yield { type: 'text', delta: '已读取完成，准备修改' };
+        await endGate;
+      },
+    });
+
+    // 等待第一步 tool_done 落盘，此时任务仍在运行中
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 1500) {
+      const snap = getSession(info.sessionId);
+      if ((snap?.messages[1]?.content?.length ?? 0) > 0) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.equal(isSpawnedSessionRunning(info.sessionId), true, '任务此时仍应处于运行态');
+    const liveDetail = getSpawnedSessionDetail(parentId, info.sessionId);
+    assert.equal(liveDetail?.status, 'running');
+    assert.equal(liveDetail?.toolSteps, 1, '运行中父会话必须能看到已执行的工具步数，而不是 0');
+    assert.equal(liveDetail?.recentSteps[0]?.name, 'read_file');
+
+    releaseEnd();
+    const deadline = Date.now() + 2000;
+    while (isSpawnedSessionRunning(info.sessionId) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const finalDetail = getSpawnedSessionDetail(parentId, info.sessionId);
+    assert.equal(finalDetail?.status, 'done');
+    assert.ok(finalDetail?.finalReply.includes('已读取完成'));
+  });
+
+  await test('回归：stopSpawnedSession 立即中止后台派生会话并释放并发槽，删除运行中会话不再复活', async () => {
+    const parentId = 'parent-stop-1';
+    upsertSession({ id: parentId, title: '统筹停止测试', messages: [], updatedAt: Date.now(), workspace: repo });
+
+    let aborted1 = false;
+    const info1 = await spawnParallelSession({
+      parentSessionId: parentId,
+      workspace: repo,
+      title: '可手动停止的子任务',
+      prompt: '长任务',
+      useWorktree: false,
+      gateway: fakeGateway,
+      _runner: async (_s, _p, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => { aborted1 = true; reject(new Error('This operation was aborted')); }, { once: true });
+      }),
+    });
+
+    assert.equal(isSpawnedSessionRunning(info1.sessionId), true);
+    assert.equal(stopSpawnedSession(info1.sessionId), true);
+    assert.equal(aborted1, true, '必须触发 AbortController 中止底层请求');
+    assert.equal(isSpawnedSessionRunning(info1.sessionId), false, '停止后必须立即释放运行态与并发槽');
+    await new Promise((r) => setTimeout(r, 40));
+    const saved1 = getSession(info1.sessionId);
+    assert.equal(saved1?.messages[1]?.stopped, true);
+    assert.equal(saved1?.messages[1]?.error, undefined, '手动停止不应写入原始 AbortError');
+
+    // 删除运行中会话：中止后不得回写复活
+    const info2 = await spawnParallelSession({
+      parentSessionId: parentId,
+      workspace: repo,
+      title: '删除时中止的子任务',
+      prompt: '长任务2',
+      useWorktree: false,
+      gateway: fakeGateway,
+      _runner: async (_s, _p, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('This operation was aborted')), { once: true });
+      }),
+    });
+    stopSpawnedSession(info2.sessionId, { deleted: true });
+    deleteSession(info2.sessionId);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(getSession(info2.sessionId), null, '已删除的运行中派生会话绝不能被后台任务复活');
   });
 } finally {
   await exec('git', ['worktree', 'prune'], { cwd: repo }).catch(() => {});

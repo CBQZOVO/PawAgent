@@ -71,7 +71,7 @@ import {
   removeWorktree,
   syncBaseIntoWorktree,
 } from './worktree.js';
-import { getRunningSpawnIds, listSpawnedSessions, spawnParallelSession } from './spawn.js';
+import { getRunningSpawnIds, listSpawnedSessions, spawnParallelSession, stopAllSpawnedSessions, stopSpawnedSession } from './spawn.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
 import {
   getPluginInventory,
@@ -903,6 +903,12 @@ app.post('/api/sessions/spawn', async (c) => {
 app.get('/api/sessions/:id/spawned', (c) => {
   return c.json({ ok: true, sessions: listSpawnedSessions(c.req.param('id')) });
 });
+app.post('/api/sessions/:id/stop', (c) => {
+  const id = c.req.param('id');
+  const stopped = stopSpawnedSession(id);
+  cancelPendingApprovals(id, '会话已手动停止');
+  return c.json({ ok: true, stopped });
+});
 // 必须注册在 /api/sessions/:id 之前，避免被 :id 吞掉
 app.get('/api/sessions/search', (c) => {
   const q = (c.req.query('q') || '').trim();
@@ -1336,6 +1342,8 @@ app.delete('/api/worktree', async (c) => {
 });
 app.delete('/api/sessions/:id', async (c) => {
   const id = c.req.param('id');
+  // 删除运行中的后台派生会话时先掐断 LLM 流，防止继续烧 token 或结束后把已删会话复活
+  stopSpawnedSession(id, { deleted: true });
   // worktree 检出随会话一起清理；有未提交改动时保留在磁盘并在响应里告知（改动只存在检出里，不能替用户删）
   let worktreeKept: string | undefined;
   const s = getSession(id);
@@ -1351,6 +1359,7 @@ app.delete('/api/sessions/:id', async (c) => {
   return c.json({ ok: true, ...(worktreeKept ? { worktreeKept } : {}) });
 });
 app.delete('/api/sessions', async (c) => {
+  stopAllSpawnedSessions({ deleted: true });
   cancelPendingApprovals(undefined, '会话已清空');
   // 尽力清理所有并行会话的检出（有未提交改动的会被 removeWorktree 拒绝，留在磁盘上）
   const cleanups = listSessionSummaries()

@@ -1,7 +1,7 @@
 // ADE 异步并行会话派生引擎：
 // 允许统筹父会话（或用户手动）把独立任务派生为独立 git worktree + 语义分支的一等公民会话，
 // 在后台异步执行，跑完/出错自动写 lastReadAt=0 进异步收件箱，不阻塞父回合。
-import type { Session, SessionSummary, ViewMessage } from '@paw/shared';
+import type { AgentEvent, Session, SessionSummary, ViewMessage } from '@paw/shared';
 import { getSession, listSessionSummaries, upsertSession } from './db.js';
 import { runAgent } from './agent/loop.js';
 import { appendText, appendTool, setToolResult } from './agent/blocks.js';
@@ -39,6 +39,8 @@ export interface SpawnSessionRequest {
   gateway: { baseUrl: string; apiKey: string; model: string };
   /** 仅用于单测注入的假执行器，避免测试时真实调用大模型 */
   _runner?: (session: Session, finalPrompt: string, signal: AbortSignal) => Promise<{ ok: boolean; output: string; error?: string }>;
+  /** 仅用于单测注入事件流，验证运行期间增量落库路径 */
+  _events?: (signal: AbortSignal) => AsyncIterable<AgentEvent>;
   /** 仅用于单测覆盖超时阈值 */
   _timeouts?: { idleMs?: number; maxMs?: number };
 }
@@ -78,7 +80,14 @@ export interface SpawnedSessionDetail extends SpawnedSessionStatus {
   }>;
 }
 
-const runningSpawns = new Map<string, { parentSessionId: string; controller: AbortController }>();
+interface RunningSpawnEntry {
+  parentSessionId: string;
+  controller: AbortController;
+  manualStop?: boolean;
+  deleted?: boolean;
+}
+
+const runningSpawns = new Map<string, RunningSpawnEntry>();
 
 export function getRunningSpawnIds(): string[] {
   return [...runningSpawns.keys()];
@@ -86,6 +95,27 @@ export function getRunningSpawnIds(): string[] {
 
 export function isSpawnedSessionRunning(sessionId: string): boolean {
   return runningSpawns.has(sessionId);
+}
+
+/** 立即中止指定后台派生会话并释放并发槽位（避免关闭或删除后后台继续烧 token） */
+export function stopSpawnedSession(sessionId: string, opts?: { deleted?: boolean }): boolean {
+  const entry = runningSpawns.get(sessionId);
+  if (!entry) return false;
+  entry.manualStop = true;
+  if (opts?.deleted) entry.deleted = true;
+  runningSpawns.delete(sessionId);
+  entry.controller.abort();
+  return true;
+}
+
+/** 中止全部后台派生会话（清空会话列表等场景） */
+export function stopAllSpawnedSessions(opts?: { deleted?: boolean }): number {
+  const ids = [...runningSpawns.keys()];
+  let count = 0;
+  for (const id of ids) {
+    if (stopSpawnedSession(id, opts)) count++;
+  }
+  return count;
 }
 
 /** 构造注入给派生子会话的首条提示词：附带隔离边界、文件所有权与收尾约定 */
@@ -216,14 +246,33 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
     const mins = Math.max(1, Math.round(maxMs / 60_000));
     return `并行任务已达最大时长上限（${mins} 分钟），已自动中止`;
   };
-  runningSpawns.set(sid, { parentSessionId: parentId || '__manual__', controller });
+  const spawnEntry: RunningSpawnEntry = { parentSessionId: parentId || '__manual__', controller };
+  runningSpawns.set(sid, spawnEntry);
 
-  // 后台异步执行：不阻塞调用方，跑完后更新落库并推入异步收件箱
+  // 后台异步执行：不阻塞调用方，运行期间按节点增量落库（让用户点进子会话和父会话查进度都能实时看到进展），
+  // 跑完后写入终态与 lastReadAt=0 推入异步收件箱。
   void (async () => {
     let ok = true;
     let output = '';
     let reasoning = '';
     let errText = '';
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushProgressNow = () => {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+      if (spawnEntry.deleted || spawnEntry.manualStop) return;
+      assistant.reasoning = reasoning || undefined;
+      const latest = getSession(sid);
+      upsertSession({
+        ...session,
+        ...(latest ? { title: latest.title, archived: latest.archived, lastReadAt: latest.lastReadAt } : {}),
+        messages: [userMsg, assistant],
+        updatedAt: Date.now(),
+      });
+    };
+    const scheduleProgressFlush = () => {
+      if (flushTimer) return;
+      flushTimer = setTimeout(flushProgressNow, 800);
+    };
     try {
       if (req._runner) {
         const res = await req._runner(session, finalPrompt, controller.signal);
@@ -232,28 +281,42 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
         if (output) appendText(assistant, output);
         if (res.error) errText = res.error;
       } else {
-        const composed = composeChatMessages({
-          messages: [{ role: 'user', content: finalPrompt }],
-          skillBlocks: [],
-          attachments: [],
-          canSeeImages: await modelCanSeeImages(req.gateway.model, req.gateway),
-        });
-        for await (const ev of runAgent(req.gateway, composed.messages, {
-          workspace: sessionWorkspace,
-          signal: controller.signal,
-          sessionId: sid,
-          unattended: true,
-        })) {
+        const stream = req._events
+          ? req._events(controller.signal)
+          : runAgent(
+            req.gateway,
+            composeChatMessages({
+              messages: [{ role: 'user', content: finalPrompt }],
+              skillBlocks: [],
+              attachments: [],
+              canSeeImages: await modelCanSeeImages(req.gateway.model, req.gateway),
+            }).messages,
+            {
+              workspace: sessionWorkspace,
+              signal: controller.signal,
+              sessionId: sid,
+              unattended: true,
+            },
+          );
+        for await (const ev of stream) {
           resetIdleTimer();
-          if (ev.type === 'text') { output += ev.delta; appendText(assistant, ev.delta); }
-          else if (ev.type === 'reasoning') reasoning += ev.delta;
-          else if (ev.type === 'tool_start') {
+          if (ev.type === 'text') {
+            output += ev.delta;
+            appendText(assistant, ev.delta);
+            scheduleProgressFlush();
+          } else if (ev.type === 'reasoning') {
+            reasoning += ev.delta;
+            scheduleProgressFlush();
+          } else if (ev.type === 'tool_start') {
             appendTool(assistant, { type: 'tool-call', id: ev.id, name: ev.name, summary: ev.summary, args: ev.args });
+            flushProgressNow();
           } else if (ev.type === 'tool_done') {
             setToolResult(assistant, ev.id, ev.ok, ev.output);
+            flushProgressNow();
           } else if (ev.type === 'error') {
             ok = false;
             errText = errText ? `${errText}\n${ev.message}` : ev.message;
+            flushProgressNow();
           }
         }
       }
@@ -272,9 +335,31 @@ export async function spawnParallelSession(req: SpawnSessionRequest): Promise<Sp
         errText = (e as Error).message || '并行任务执行异常';
       }
     } finally {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
       if (idleTimer) clearTimeout(idleTimer);
       if (maxTimer) clearTimeout(maxTimer);
       runningSpawns.delete(sid);
+    }
+
+    // 会话在运行中被删除：绝不回写复活，也不弹系统通知
+    if (spawnEntry.deleted) return;
+
+    if (spawnEntry.manualStop) {
+      assistant.reasoning = reasoning || undefined;
+      assistant.stopped = true;
+      assistant.error = undefined;
+      const latest = getSession(sid);
+      if (!latest) return;
+      upsertSession({
+        ...session,
+        title: latest.title,
+        archived: latest.archived,
+        lastReadAt: latest.lastReadAt,
+        messages: [userMsg, assistant],
+        updatedAt: Date.now(),
+        lastFinishStatus: 'done',
+      });
+      return;
     }
 
     if (ok && !output.trim() && assistant.content.length === 0) {

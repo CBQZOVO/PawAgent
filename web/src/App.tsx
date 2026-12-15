@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Search, Sparkles, X } from 'lucide-react';
 import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { createEventBuffer, isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
@@ -2083,17 +2083,29 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     void dispatch(task.prompt, task.model, [], task.skillIds || [], undefined, 'task', task.id); // 新建会话并标记来源
   };
 
+  const stopSessionById = useCallback((sid: string) => {
+    if (!sid) return;
+    const ctrl = abortMap.current.get(sid);
+    if (ctrl) {
+      manualStopRef.current.add(sid);
+      autoDrainIdsRef.current.delete(sid);
+      pendingInterruptSendRef.current.delete(sid);
+      abortMap.current.delete(sid);
+      setRunningIds((prev) => { const n = new Set(prev); n.delete(sid); return n; });
+      markStreamStopped(sid); // 立即解除“生成中”，不依赖流是否及时抛 AbortError
+      ctrl.abort();
+      return;
+    }
+    if (bgRunningIds.has(sid)) {
+      setBgRunningIds((prev) => { const n = new Set(prev); n.delete(sid); return n; });
+      markStreamStopped(sid);
+      void stopSessionApi(sid).finally(() => { void syncBackgroundSessions(); });
+    }
+  }, [bgRunningIds, markStreamStopped, syncBackgroundSessions]);
+
   const stop = () => {
     if (!activeId) return;
-    const ctrl = abortMap.current.get(activeId);
-    if (!ctrl) return;
-    manualStopRef.current.add(activeId);
-    autoDrainIdsRef.current.delete(activeId);
-    pendingInterruptSendRef.current.delete(activeId);
-    abortMap.current.delete(activeId);
-    setRunningIds((prev) => { const n = new Set(prev); n.delete(activeId); return n; });
-    markStreamStopped(activeId); // 立即解除“生成中”，不依赖流是否及时抛 AbortError
-    ctrl.abort();
+    stopSessionById(activeId);
   };
 
   /** 部件 Bridge 的宿主侧实现：回调稳定，避免长会话里每次 render 都重渲染所有消息 */
@@ -2166,19 +2178,21 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     allRunningIds.has(subagentParentId),
   ));
 
-  // 查看运行中的子代理会话时定时拉取最新快照；刚结束时再补拉一次最终结论
+  // 查看运行中的子代理会话或后台派生并行会话时定时拉取最新快照；刚结束时再补拉一次最终结论
+  const viewingBgRunning = Boolean(active && bgRunningIds.has(active.id) && !runningIds.has(active.id));
+  const viewingLiveRemote = viewingRunningSubagent || viewingBgRunning;
   const prevViewingSubRef = useRef<{ id: string; live: boolean } | null>(null);
   useEffect(() => {
     const curId = active?.id || '';
     const prev = prevViewingSubRef.current;
-    prevViewingSubRef.current = curId ? { id: curId, live: viewingRunningSubagent } : null;
-    if (prev && prev.id === curId && prev.live && !viewingRunningSubagent) {
+    prevViewingSubRef.current = curId ? { id: curId, live: viewingLiveRemote } : null;
+    if (prev && prev.id === curId && prev.live && !viewingLiveRemote) {
       void getSession(curId).then((full) => {
         if (!full) return;
         setSessions((list) => list.map((s) => (s.id === curId ? full : s)));
       }).catch(() => {});
     }
-    if (!viewingRunningSubagent || !curId) return;
+    if (!viewingLiveRemote || !curId) return;
     let alive = true;
     const pull = () => {
       void getSession(curId).then((full) => {
@@ -2186,9 +2200,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         setSessions((list) => list.map((s) => (s.id === curId ? full : s)));
       }).catch(() => {});
     };
-    const timer = window.setInterval(pull, 1200);
+    pull();
+    const timer = window.setInterval(pull, 1500);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [active?.id, viewingRunningSubagent]);
+  }, [active?.id, viewingLiveRemote]);
 
   /** 从子代理会话返回来源主会话 */
   const returnFromSubagent = async () => {
@@ -2237,6 +2252,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         onSelect={selectSession}
         onNewInWorkspace={onNewInWorkspace}
         onNewWorktreeSession={onNewWorktreeSession}
+        onStopSession={stopSessionById}
         onDelete={(id) => {
           // 删除正在流式的会话先掐掉流：否则模型在后台把整轮跑完，白烧 token
           const ctrl = abortMap.current.get(id);
@@ -2568,7 +2584,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                     ? active.messages[gi - 1]
                     : undefined;
                   return <MessageRow key={m.id} m={m} fallbackModel={model}
-                    streaming={runningIds.has(activeId) && gi === msgTotal - 1 && m.role === 'assistant'}
+                    streaming={allRunningIds.has(activeId) && gi === msgTotal - 1 && m.role === 'assistant'}
                     workspace={active.workspace ?? ideRoot ?? null}
                     onOpenSession={(id) => void openSubagentSession(id, active.id)}
                     onPreviewAttachment={(a) => {
@@ -2649,7 +2665,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           btwState={btwState}
           onStopBtw={() => { btwAbortRef.current?.abort(); }}
           onCloseBtw={() => { btwAbortRef.current?.abort(); setBtwState(null); }}
-          input={input} attachments={attachments} readingFiles={readingFiles} busy={runningIds.has(activeId)} model={model} models={models}
+          input={input} attachments={attachments} readingFiles={readingFiles} busy={allRunningIds.has(activeId)} model={model} models={models}
           modelMenu={modelMenu} modelSearch={modelSearch} modelsRefreshing={modelsRefreshing}
           selectedSkills={selectedSkills} focusRef={focusRef}
           sessions={sessions}
