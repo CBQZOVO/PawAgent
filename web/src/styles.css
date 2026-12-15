@@ -307,14 +307,26 @@ button { font-family: inherit; cursor: pointer; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .task-row-actions {
-  flex: 0 0 auto; display: inline-flex; align-items: center;
+  flex: 0 0 auto; align-self: center; display: inline-flex; align-items: center;
   opacity: 0; transition: opacity .14s;
 }
 .task-row:hover .task-row-actions,
 .task-row:focus-within .task-row-actions,
 .task-row-actions.always-show { opacity: 1; }
-.task-stop-btn { color: var(--text-muted); }
-.task-stop-btn:hover { background: #FEF2F2; color: var(--danger); }
+/* 运行中任务行的停止按钮：独立圆形轻描边，避免被后置的 .row-icon-btn:hover 盖成灰底黑块 */
+.task-stop-btn {
+  width: 22px; height: 22px; padding: 0; border-radius: 50%;
+  border: 1px solid #E2E8F0; background: #fff; color: #64748B;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background .14s, border-color .14s, color .14s, transform .12s;
+}
+.task-stop-glyph {
+  width: 7px; height: 7px; border-radius: 1.5px; background: currentColor;
+}
+.task-stop-btn:hover {
+  background: #FEF2F2; border-color: #FCA5A5; color: #DC2626;
+}
+.task-stop-btn:active { transform: scale(.92); }
 .task-row.st-waiting .task-row-title,
 .task-row.st-running .task-row-title { font-weight: 600; }
 .task-row-meta {

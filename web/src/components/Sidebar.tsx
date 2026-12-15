@@ -4,7 +4,7 @@ import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
   Database, Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
-  Search, Shield, Sparkles, Square, Trash2, X,
+  Search, Shield, Sparkles, Trash2, X,
 } from 'lucide-react';
 import type { Session, SessionPermission, SessionSearchResult } from '@paw/shared';
 import { getWorkspace, searchSessionsApi, setWorkspace, WORKSPACE_CHANGED, type PluginPageInfo, type SearchProvider, type WorkspaceInfo } from '../api/client';
@@ -947,12 +947,12 @@ function Sidebar({
                                     <span className="task-row-actions always-show" onClick={(e) => e.stopPropagation()}>
                                       <button
                                         type="button"
-                                        className="row-icon-btn task-stop-btn"
+                                        className="task-stop-btn"
                                         aria-label="停止运行"
                                         title="停止运行"
                                         onClick={() => onStopSession(s.id)}
                                       >
-                                        <Square size={11} fill="currentColor" />
+                                        <span className="task-stop-glyph" aria-hidden="true" />
                                       </button>
                                     </span>
                                   )
