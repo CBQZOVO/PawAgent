@@ -110,4 +110,35 @@ test('回归：拖拽分隔线时禁用 webview/iframe 指针事件防卡死，�
   assert.match(css, /\.browser-panel\.full\s*\{[^}]*position:\s*fixed/);
 });
 
-console.log(`\n${pass}/3 composer-layout tests passed`);
+test('happy：ADE 分栏调整时消息、队列和输入框共用容器宽度，IDE 消息仍填满分栏', () => {
+  // cqi 只能相对祖先容器解析，声明在容器自身会回退到视口宽度
+  assert.match(css, /\.chat-layout:not\(\.ide-mode\) \.chat-col\s*\{[^}]*container:\s*conversation\s*\/\s*inline-size/);
+  assert.match(css, /\.chat-layout:not\(\.ide-mode\) \.chat-col > \*\s*\{[^}]*--conversation-width:\s*clamp\([^;]+cqi/);
+  assert.doesNotMatch(css, /\.chat-layout:not\(\.ide-mode\) \.chat-col\s*\{[^}]*cqi/);
+  for (const selector of ['.messages > *', '.queue-card', '.composer', '.error-bar', '.compact-notice']) {
+    const rule = css.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
+    assert.match(rule, /max-width:\s*var\(--conversation-width, 860px\)/, selector);
+  }
+  assert.match(css, /\.chat-layout\.ide-mode \.messages > \*\s*\{[^}]*max-width:\s*none/);
+});
+
+test('happy：工具卡片去阴影与渐变，执行区与最终回答建立清晰视觉留白和对比度令牌', () => {
+  assert.match(css, /--text-muted:\s*#667085/);
+  assert.match(css, /\.tool-card\s*\{[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.tool-card\.open\s*\{[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.messages\s*\{[^}]*overflow-anchor:\s*auto/);
+  assert.match(css, /\.assistant-row > :is\(\.tool-card, \.tool-fold, \.turn-fold, \.subagent-group, \.reason-block\) \+ \.answer\s*\{\s*margin-top:\s*14px/);
+  assert.match(css, /\.subagent-group-head\s*\{/);
+});
+
+test('happy：侧栏工具菜单可折叠并持久化，工作区分组去外框，运行状态条与产物卡片样式统一', () => {
+  const sidebarSrc = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  assert.match(sidebarSrc, /NAV_OPEN_KEY = 'paw-sidebar-nav-open'/);
+  assert.match(sidebarSrc, /className=\{'side-nav-toggle'/);
+  assert.match(css, /\.task-ws-group\s*\{[^}]*border:\s*0/);
+  assert.match(css, /\.run-status-banner\s*\{/);
+  assert.match(css, /\.deliverable-card\s*\{[^}]*border-radius:\s*10px/);
+  assert.match(css, /\.empty-prompt-card\s*\{[^}]*box-shadow:\s*none/);
+});
+
+console.log(`\n${pass}/6 composer-layout tests passed`);

@@ -418,7 +418,7 @@ export default function Composer({
                 ? '会话进行中，输入内容将排队发送（输入 /btw 可并行只读提问）…  Enter 加入队列'
                 : isImageModel
                   ? '描述你想画的图…  Enter 生成（可附图片做图生图）'
-                  : '给 Paw 发消息…  输入 @ 可引用其他会话，Enter 发送，Shift+Enter 换行'
+                  : '给 Paw 发消息…  @ 引用会话，Shift+Enter 换行'
           }
           compactCompletion={!readingFiles && !attachments.length}
           skills={skills}

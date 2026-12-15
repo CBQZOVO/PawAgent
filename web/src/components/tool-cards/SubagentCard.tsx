@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bot, Brain, Check, ChevronDown, ChevronRight, ExternalLink, ListTree } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import { resolveSubagentCardVisible, visibleSubagentSteps } from '../../lib/session-sync';
+import { extractErrorSnippet } from '../../lib/tool-execution';
 import type { CardProps, ToolCardMeta } from './types';
 import { LoadingDots } from './shared';
 import Markdown from '../Markdown';
@@ -48,11 +49,16 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
   if (!subagent) return null;
 
   const running = subagent.status === 'running' && !stopped;
+  const failed = !running && subagent.status !== 'completed';
   const visible = resolveSubagentCardVisible(userOpen, running);
   const dotClass = subagent.status === 'completed' ? ' ok' : running ? ' running' : ' fail';
   const dot = subagent.status === 'completed' ? <Check size={11} /> : running ? <LoadingDots light /> : '!';
   const summary = running ? '' : summaryBody(tool.output || '');
   const steps = visibleSubagentSteps(subagent.steps, summary, running);
+  const errorStep = steps.find((s) => s.kind === 'error');
+  const errorPreview = failed
+    ? extractErrorSnippet(errorStep?.text || summary, STATUS_TEXT[subagent.status] || '子代理执行异常')
+    : '';
   const toolStepCount = steps.filter((s) => s.kind === 'tool').length;
   // 运行中或无结论摘要时直接展开轨迹；完成后若有摘要，默认收起轨迹避免撑爆页面
   const showSteps = running || !summary || stepsExpanded;
@@ -72,6 +78,13 @@ export default function SubagentCard({ tool, stopped, onOpenSession }: CardProps
         )}
         <ChevronDown size={12} className={visible ? 'rot' : ''} />
       </button>
+
+      {!visible && failed && (
+        <div className="tool-error-preview" onClick={() => setUserOpen(true)}>
+          <span className="tool-error-preview-text">{errorPreview}</span>
+          <span className="tool-error-preview-link">查看详情</span>
+        </div>
+      )}
 
       {visible && (
         <div className="subagent-body">

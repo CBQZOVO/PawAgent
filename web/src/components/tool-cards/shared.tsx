@@ -162,8 +162,10 @@ export function resultHost(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
 }
 
+import { SHELL_TOOL_NAMES } from '../../lib/tool-execution';
+
 /** 按用户所说「bash/Shell 执行」：命令在卡片头、结果在卡片体 */
-export const SHELL_TOOLS = new Set(['run_command', 'bash', 'shell', 'execute_command', 'run_shell']);
+export const SHELL_TOOLS = new Set<string>(SHELL_TOOL_NAMES);
 
 export function shellCommand(tool: ToolView): string {
   for (const key of ['cmd', 'command', 'script']) {

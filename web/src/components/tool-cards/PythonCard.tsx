@@ -4,6 +4,7 @@ import { toolStepSummary } from '@paw/shared';
 import { normalizePythonCode, tokenizePythonLine } from '../../lib/python-highlight';
 import type { CardProps, ToolCardMeta } from './types';
 import { LoadingDots, ToolOutputText, ToolStatusDot } from './shared';
+import { extractErrorSnippet, hasRichExecutionOutput, resolveExecutionCardOpen } from '../../lib/tool-execution';
 
 export const cardMeta: ToolCardMeta = {
   name: 'python',
@@ -25,14 +26,21 @@ function PythonLine({ text }: { text: string }) {
   );
 }
 
-/** run_python 专用卡片：带行号与语法高亮的 Python 代码区 + 独立输出区 + 一键复制代码 */
+/** run_python 专用卡片：运行中/失败/含结构化成果默认展开，普通成功收起为单行摘要 */
 export default function PythonCard({ tool, busy, stopped }: CardProps) {
-  const [open, setOpen] = useState(true);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
 
   const done = tool.ok !== undefined;
   const running = !done && !stopped && busy !== false;
   const interrupted = !done && !running;
+  const failed = tool.ok === false || interrupted;
+  const open = resolveExecutionCardOpen(userOpen, {
+    running,
+    failed,
+    hasRichResult: done && !failed && hasRichExecutionOutput(tool.output),
+  });
+  const toggle = () => setUserOpen(!open);
 
   const code = typeof tool.args?.code === 'string' ? normalizePythonCode(tool.args.code) : '';
   const cwd = typeof tool.args?.cwd === 'string' && tool.args.cwd.trim() ? tool.args.cwd.trim() : '';
@@ -42,30 +50,43 @@ export default function PythonCard({ tool, busy, stopped }: CardProps) {
 
   return (
     <div className={'tool-card shell-card py-card' + (open ? ' open' : '')}>
-      <div className="shell-head">
+      <div className="shell-head" onClick={toggle}>
         <ToolStatusDot ok={tool.ok} done={done} running={running} interrupted={interrupted} />
         <Code2 size={14} className="py-icon" />
         <span className="tool-title" title={title}>{title}</span>
         <span className="py-badge">Python</span>
         {code && (
           <button
+            type="button"
             className="shell-copy"
             title={copied ? '已复制' : '复制 Python 代码'}
-            onClick={() => void navigator.clipboard.writeText(code)
-              .then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); })
-              .catch(() => {})}
+            onClick={(e) => {
+              e.stopPropagation();
+              void navigator.clipboard.writeText(code)
+                .then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); })
+                .catch(() => {});
+            }}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
         )}
         <button
+          type="button"
           className="shell-toggle"
           title={open ? '收起详情' : '查看详情'}
-          onClick={() => setOpen((v) => !v)}
+          onClick={(e) => { e.stopPropagation(); toggle(); }}
         >
           <ChevronDown size={13} className={open ? 'rot' : ''} />
         </button>
       </div>
+      {!open && failed && (
+        <div className="tool-error-preview" onClick={toggle}>
+          <span className="tool-error-preview-text">
+            {interrupted ? '已停止（未收到执行结果）' : extractErrorSnippet(tool.output)}
+          </span>
+          <span className="tool-error-preview-link">查看完整输出</span>
+        </div>
+      )}
 
       {open && (
         <div className="shell-body">

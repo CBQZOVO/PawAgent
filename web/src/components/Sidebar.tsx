@@ -25,6 +25,7 @@ const SIDE_MAX_WIDTH = 560;
 export const SIDE_IDE_WIDTH = 360;
 const SIDE_IDE_MAX_WIDTH = 440;
 const NAV_ORDER_KEY = 'paw-sidebar-nav-order';
+const NAV_OPEN_KEY = 'paw-sidebar-nav-open';
 const SIDE_VIEW_KEY = 'paw-sidebar-view';
 
 const TASK_STATUS_LABEL: Record<SessionTaskStatus, string> = {
@@ -143,6 +144,16 @@ function Sidebar({
   onOpenPluginPage?: (key: string) => void;
 }) {
   const [navOrder, setNavOrder] = useState<string[]>(() => loadSavedNavOrder());
+  const [navOpen, setNavOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem(NAV_OPEN_KEY) === '1'; } catch { return false; }
+  });
+  const toggleNavOpen = () => {
+    setNavOpen((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(NAV_OPEN_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+  };
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   // 会话拖拽（与上面导航排序拖拽互不干扰）：sessionDragId=被拖的会话；
@@ -597,39 +608,56 @@ function Sidebar({
       </div>
       {!trimmedQuery && (
         <div className="side-fixed-nav">
-          <div className="side-label">工具与自动化</div>
-          {navItems.map((item) => (
-            <button
-              key={item.key}
-              draggable
-              onDragStart={(e) => {
-                setDragKey(item.key);
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', item.key);
-              }}
-              onDragOver={(e) => {
-                if (sessionDragId) return; // 会话拖拽经过导航区时不高亮也不接受放置
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                if (dragOverKey !== item.key) setDragOverKey(item.key);
-              }}
-              onDragLeave={() => { if (dragOverKey === item.key) setDragOverKey(null); }}
-              onDrop={(e) => { e.preventDefault(); if (dragKey && !sessionDragId) handleNavDrop(item.key); }}
-              onDragEnd={() => { setDragKey(null); setDragOverKey(null); }}
-              className={
-                'side-automation'
-                + (item.active ? ' active' : '')
-                + (dragKey === item.key ? ' dragging' : '')
-                + (dragOverKey === item.key && dragKey !== item.key ? ' drag-over' : '')
-              }
-              onClick={item.onClick}
-              title="拖动可调整菜单顺序"
-            >
-              {item.icon}
-              <span className="side-nav-label">{item.label}</span>
-              <GripVertical size={12} className="side-drag-handle" />
-            </button>
-          ))}
+          <button
+            type="button"
+            className={'side-nav-toggle' + (navOpen ? ' open' : '') + (navItems.some((i) => i.active) ? ' has-active' : '')}
+            onClick={toggleNavOpen}
+            aria-expanded={navOpen}
+          >
+            <ChevronDown size={13} className={'side-nav-chev' + (navOpen ? '' : ' collapsed')} />
+            <span>工具与自动化</span>
+            {!navOpen && navItems.find((i) => i.active) ? (
+              <span className="side-nav-active-pill">{navItems.find((i) => i.active)!.label}</span>
+            ) : (
+              <span className="side-nav-count">{navItems.length}</span>
+            )}
+          </button>
+          {navOpen && (
+            <div className="side-nav-list">
+              {navItems.map((item) => (
+                <button
+                  key={item.key}
+                  draggable
+                  onDragStart={(e) => {
+                    setDragKey(item.key);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', item.key);
+                  }}
+                  onDragOver={(e) => {
+                    if (sessionDragId) return; // 会话拖拽经过导航区时不高亮也不接受放置
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverKey !== item.key) setDragOverKey(item.key);
+                  }}
+                  onDragLeave={() => { if (dragOverKey === item.key) setDragOverKey(null); }}
+                  onDrop={(e) => { e.preventDefault(); if (dragKey && !sessionDragId) handleNavDrop(item.key); }}
+                  onDragEnd={() => { setDragKey(null); setDragOverKey(null); }}
+                  className={
+                    'side-automation'
+                    + (item.active ? ' active' : '')
+                    + (dragKey === item.key ? ' dragging' : '')
+                    + (dragOverKey === item.key && dragKey !== item.key ? ' drag-over' : '')
+                  }
+                  onClick={item.onClick}
+                  title="拖动可调整菜单顺序"
+                >
+                  {item.icon}
+                  <span className="side-nav-label">{item.label}</span>
+                  <GripVertical size={12} className="side-drag-handle" />
+                </button>
+              ))}
+            </div>
+          )}
           <div className="side-view-switch" role="tablist" aria-label="侧栏视图">
             <button
               type="button"

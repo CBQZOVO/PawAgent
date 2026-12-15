@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import type { CardProps, ToolCardMeta } from './types';
 import { TOOL_ICONS, ToolOutputText, ToolStatusDot } from './shared';
+import { extractErrorSnippet } from '../../lib/tool-execution';
 
 export const cardMeta: ToolCardMeta = { name: 'generic', order: 1000, matches: () => true };
 
@@ -12,6 +13,7 @@ export default function GenericCard({ tool, busy, stopped }: CardProps) {
   const done = tool.ok !== undefined;
   const running = !done && !stopped && busy !== false;
   const interrupted = !done && !running;
+  const failed = tool.ok === false || interrupted;
   const Icon = TOOL_ICONS[tool.name];
 
   return (
@@ -23,6 +25,14 @@ export default function GenericCard({ tool, busy, stopped }: CardProps) {
         <span className="tool-name">{tool.name}</span>
         <ChevronDown size={12} className={open ? 'rot' : ''} />
       </button>
+      {!open && failed && (
+        <div className="tool-error-preview" onClick={() => setOpen(true)}>
+          <span className="tool-error-preview-text">
+            {interrupted ? '已停止（未收到执行结果）' : extractErrorSnippet(tool.output)}
+          </span>
+          <span className="tool-error-preview-link">查看详情</span>
+        </div>
+      )}
       {tool.progress && (
         <div className="tool-progress-wrap">
           <div className="tool-progress-label">

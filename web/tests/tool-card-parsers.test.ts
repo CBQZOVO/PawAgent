@@ -1,4 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  activeRunStatusLabel,
+  extractErrorSnippet,
+  foldGroupLabel,
+  groupExecutionBlocks,
+  hasRichExecutionOutput,
+  resolveExecutionCardOpen,
+  summarizeSubagentGroup,
+} from '../src/lib/tool-execution.js';
 import { formatBytes, parseFileListOutput } from '../src/lib/file-list.js';
 import { parseGitLogOutput, parseGitStatusOutput } from '../src/lib/git-output.js';
 import { looksLikeRichMarkdown, tokenizeJsonLine, tryFormatJson } from '../src/lib/format-output.js';
@@ -246,6 +257,102 @@ test('回归：中途提醒剥离 @"image.png" 占位符与全角括号系统送
   );
   assert.equal(s3.text, '');
   assert.deepEqual(s3.attachments, ['截图 (1).png']);
+});
+
+test('happy：Shell/Python/Log 执行卡片运行中与失败默认展开，普通执行成功收起为单行摘要，且尊重手动切换', () => {
+  assert.equal(resolveExecutionCardOpen(null, { running: true, failed: false }), true);
+  assert.equal(resolveExecutionCardOpen(null, { running: false, failed: false }), false);
+  assert.equal(resolveExecutionCardOpen(null, { running: false, failed: true }), true);
+  assert.equal(resolveExecutionCardOpen(null, { running: false, failed: false, hasRichResult: true }), true);
+  assert.equal(resolveExecutionCardOpen(true, { running: false, failed: false }), true);
+  assert.equal(resolveExecutionCardOpen(false, { running: true, failed: true }), false);
+
+  assert.equal(hasRichExecutionOutput('all passed'), false);
+  assert.equal(hasRichExecutionOutput('```mermaid\ngraph TD\nA-->B\n```'), true);
+  assert.equal(hasRichExecutionOutput('NAME   STATUS   PORT\nweb    Up       3000\napi    Up       8080'), true);
+
+  for (const rel of [
+    '../src/components/tool-cards/ShellCard.tsx',
+    '../src/components/tool-cards/PythonCard.tsx',
+    '../src/components/tool-cards/LogCard.tsx',
+  ]) {
+    const src = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    assert.match(src, /resolveExecutionCardOpen/, rel);
+    assert.doesNotMatch(src, /useState\(true\)/, `${rel} 不应默认强制展开所有成功执行`);
+  }
+});
+
+test('happy：失败错误摘要剥离 ANSI 并优先定位错误行，并行子代理与连续成功工具按组汇总', () => {
+  assert.equal(extractErrorSnippet('\x1b[31mError: HTTP 502 Bad Gateway\x1b[0m\ndetails'), 'Error: HTTP 502 Bad Gateway');
+  assert.equal(extractErrorSnippet('normal line\nHTTP 403 Forbidden\nmore'), 'HTTP 403 Forbidden');
+  assert.equal(extractErrorSnippet('', '执行失败'), '执行失败');
+
+  const subSrc = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/SubagentCard.tsx', import.meta.url)), 'utf8');
+  assert.match(subSrc, /tool-error-preview/, '失败子代理在收起态应渲染错误摘要');
+  const genSrc = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/GenericCard.tsx', import.meta.url)), 'utf8');
+  assert.match(genSrc, /tool-error-preview/, '通用/MCP 工具失败在收起态也应渲染错误摘要');
+
+  const blocks = [
+    { type: 'tool-call' as const, id: 'c1', name: 'run_command', ok: true, output: 'ok' },
+    { type: 'tool-call' as const, id: 'c2', name: 'run_command', ok: true, output: 'ok' },
+    { type: 'tool-call' as const, id: 'c3', name: 'run_command', ok: true, output: 'ok' },
+    { type: 'tool-call' as const, id: 'c4', name: 'run_command', ok: false, output: 'boom' },
+    { type: 'tool-call' as const, id: 'sa1', name: 'subagent', ok: true, subagent: { id: 'a', name: '前端检查', agentName: 'explorer', status: 'completed' as const, steps: [] } },
+    { type: 'tool-call' as const, id: 'sa2', name: 'subagent', subagent: { id: 'b', name: '后端检查', agentName: 'explorer', status: 'running' as const, steps: [] } },
+  ];
+  const grouped = groupExecutionBlocks(blocks);
+  assert.equal(grouped.length, 3);
+  assert.equal(grouped[0].fold?.length, 3);
+  assert.equal(foldGroupLabel(grouped[0].fold!), '已完成 3 条命令');
+  assert.equal(grouped[1].block.type === 'tool-call' && grouped[1].block.id, 'c4', '失败工具不得被折叠隐藏');
+  assert.equal(grouped[2].subagents?.length, 2);
+  assert.deepEqual(summarizeSubagentGroup(grouped[2].subagents!), { total: 2, completed: 1, running: 1, failed: 0 });
+
+  assert.equal(
+    activeRunStatusLabel([{ type: 'tool-call', id: 's1', name: 'subagent', subagent: { id: 'a', name: '前端检查', agentName: 'explorer', status: 'running', steps: [] } }]),
+    '正在运行子代理：前端检查',
+  );
+  assert.equal(
+    activeRunStatusLabel([{ type: 'tool-call', id: 't1', name: 'read_file', summary: '读取配置' }]),
+    '正在执行：读取配置',
+  );
+  assert.equal(activeRunStatusLabel([{ type: 'reasoning', text: '分析中' }]), '正在深度思考…');
+  assert.equal(activeRunStatusLabel([{ type: 'text', text: '结论' }]), '正在生成回复…');
+});
+
+test('回归：带权限确认卡的工具不得进折叠组或并行组，否则审批卡被甩到结论之后', () => {
+  const blocks = [
+    { type: 'tool-call' as const, id: 'cmd1', name: 'run_command', ok: true, output: 'ok' },
+    { type: 'tool-call' as const, id: 'cmd2', name: 'run_command', ok: true, output: 'ok' },
+    { type: 'tool-call' as const, id: 'cmd3', name: 'run_command', ok: true, output: 'ok' },
+    { type: 'tool-call' as const, id: 'sa1', name: 'subagent', ok: true, subagent: { id: 'a', name: '前端检查', agentName: 'explorer', status: 'completed' as const, steps: [] } },
+    { type: 'tool-call' as const, id: 'sa2', name: 'subagent', ok: true, subagent: { id: 'b', name: '后端检查', agentName: 'explorer', status: 'completed' as const, steps: [] } },
+  ];
+  const grouped = groupExecutionBlocks(blocks, { pinnedToolIds: new Set(['cmd2', 'sa1']) });
+  assert.deepEqual(grouped.map((g) => g.block.type === 'tool-call' && g.block.id), ['cmd1', 'cmd2', 'cmd3', 'sa1', 'sa2']);
+  assert.ok(grouped.every((g) => !g.fold && !g.subagents && !g.group), '被钉住的工具必须单独成块，审批卡才能紧跟工具');
+
+  const rowSrc = readFileSync(fileURLToPath(new URL('../src/components/MessageRow.tsx', import.meta.url)), 'utf8');
+  assert.match(rowSrc, /groupExecutionBlocks\(bodyBlocks, \{ pinnedToolIds, streaming \}\)/);
+});
+
+test('回归：流式期间不折叠已完成工具，避免已展开的卡片在眼前突然收起', () => {
+  const blocks = [1, 2, 3].map((i) => ({ type: 'tool-call' as const, id: 'c' + i, name: 'run_command', ok: true, output: 'ok' }));
+  assert.equal(groupExecutionBlocks(blocks, { streaming: true }).every((g) => !g.fold), true);
+  assert.equal(groupExecutionBlocks(blocks).some((g) => g.fold), true, '结束后仍按原策略折叠');
+});
+
+test('回归：命令工具名与 Shell 卡片注册表保持一致，避免 execute_command 漏折叠或 exec 走通用卡片', () => {
+  const shared = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/shared.tsx', import.meta.url)), 'utf8');
+  assert.match(shared, /new Set<string>\(SHELL_TOOL_NAMES\)/, 'Shell 卡片必须复用同一份工具名');
+  const blocks = ['run_command', 'bash', 'shell', 'execute_command', 'run_shell'].map((name, i) => ({
+    type: 'tool-call' as const, id: 'x' + i, name, ok: true, output: 'ok',
+  }));
+  const grouped = groupExecutionBlocks(blocks);
+  assert.deepEqual(grouped[0].fold?.map((t) => t.name), blocks.map((b) => b.name), '五种命令工具都应可折叠');
+  assert.equal(foldGroupLabel(grouped[0].fold!), '已完成 5 项检查与执行', '混用多种命令名时按混合组文案');
+  const same = groupExecutionBlocks(blocks.map((b) => ({ ...b, name: 'execute_command' })));
+  assert.equal(foldGroupLabel(same[0].fold!), '已完成 5 条命令');
 });
 
 console.log(`\n${pass}/${total} 通过`);

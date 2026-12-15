@@ -5,6 +5,7 @@ import { canPreviewLogFile, filterLogEntries, parseLogPayload, shortLogTime, typ
 import { shortenDirPath } from '../../lib/search-content';
 import type { CardProps, ToolCardMeta } from './types';
 import { ToolOutputText, ToolStatusDot } from './shared';
+import { resolveExecutionCardOpen } from '../../lib/tool-execution';
 
 export const cardMeta: ToolCardMeta = {
   name: 'log',
@@ -16,7 +17,7 @@ type FilterTab = 'ALL' | 'ERROR' | 'WARN' | 'INFO' | 'DEBUG';
 
 /** read_log 专用卡片：彩色日志级别、短类名徽标、关键字与级别筛选、多行异常堆栈折叠 */
 export default function LogCard({ tool, busy, stopped, onPreviewFile }: CardProps) {
-  const [open, setOpen] = useState(true);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [levelTab, setLevelTab] = useState<FilterTab>('ALL');
   const [query, setQuery] = useState('');
   // 按条目对象记折叠状态：若用过滤后数组的下标做 key，切换级别/关键字筛选后下标会错位到别的日志上
@@ -41,6 +42,11 @@ export default function LogCard({ tool, busy, stopped, onPreviewFile }: CardProp
   const warnCount = parsed?.counts.WARN || 0;
   const infoCount = parsed?.counts.INFO || 0;
   const debugCount = (parsed?.counts.DEBUG || 0) + (parsed?.counts.TRACE || 0);
+  const open = resolveExecutionCardOpen(userOpen, {
+    running,
+    failed: tool.ok === false || interrupted,
+    hasRichResult: errCount > 0,
+  });
 
   const dirDisplay = useMemo(() => {
     if (!parsed?.filePath) return '';
@@ -76,7 +82,7 @@ export default function LogCard({ tool, busy, stopped, onPreviewFile }: CardProp
 
   return (
     <div className={'tool-card log-card' + (open ? ' open' : '')}>
-      <button className="tool-head" onClick={() => setOpen((v) => !v)}>
+      <button className="tool-head" onClick={() => setUserOpen(!open)}>
         <ToolStatusDot ok={tool.ok} done={done} running={running} interrupted={interrupted} />
         <ScrollText size={13} className="log-icon" />
         <span className="tool-title">{toolStepSummary(tool.name, tool.args, tool.summary)}</span>

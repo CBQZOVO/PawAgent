@@ -2609,8 +2609,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             )}
           </div>
           {bottom.away && (
-            <button className="scroll-bottom-btn" onClick={bottom.toBottom} title="回到最新消息并恢复自动跟随">
-              <ArrowDown size={13} /> 回到底部
+            <button className="scroll-bottom-btn" onClick={bottom.toBottom} aria-label="回到底部" title="回到最新消息并恢复自动跟随">
+              <ArrowDown size={17} />
             </button>
           )}
         </div>

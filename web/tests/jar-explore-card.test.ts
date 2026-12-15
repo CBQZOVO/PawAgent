@@ -118,12 +118,14 @@ test('UI 接线与摘要：JarExploreCard 自动注册且 toolStepSummary / Mess
   const cardSrc = readFileSync(fileURLToPath(new URL('../src/components/tool-cards/JarExploreCard.tsx', import.meta.url)), 'utf-8');
   const cssSrc = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
   const rowSrc = readFileSync(fileURLToPath(new URL('../src/components/MessageRow.tsx', import.meta.url)), 'utf-8');
+  const execSrc = readFileSync(fileURLToPath(new URL('../src/lib/tool-execution.ts', import.meta.url)), 'utf-8');
   assert.match(cardSrc, /toolNames:\s*\['jar_explore'\]/);
   assert.match(cardSrc, /je-evidence-toggle/);
   assert.match(cssSrc, /\.je-pkg-bar\s*\{/);
   assert.match(cssSrc, /\.je-find-row\s*\{/);
   assert.match(cssSrc, /\.je-method-block\s*\{[^}]*flex:\s*0 0 auto/, '回归：纵向 flex 滚动容器中的 .je-method-block 必须禁止压缩，避免多方法被压扁成细线');
-  assert.match(rowSrc, /'jar_explore'/);
+  assert.match(rowSrc, /groupExecutionBlocks/);
+  assert.match(execSrc, /'jar_explore'/);
 });
 
 test('回归：method 多方法输出应汇总 fidelity、拆成独立方法块，并把尾部分页/证据/[warning]彻底剥离出代码区', () => {

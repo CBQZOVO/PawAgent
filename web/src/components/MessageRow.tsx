@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { Activity, ArrowRightLeft, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
+import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
@@ -8,6 +8,7 @@ import { interleavePermissionAsks } from '../lib/session-sync';
 import { attachmentKey, chipLabel, isDbContextAttachment, isPastedTextAttachment } from '../lib/attachments';
 import { buildUserMessageCopyPayload, saveComposerClipboard } from '../lib/composer-clipboard';
 import { hasBrowserScreenshotOutput } from '../lib/browser-card';
+import { activeRunStatusLabel, foldGroupLabel, groupExecutionBlocks, summarizeSubagentGroup } from '../lib/tool-execution';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
 import MessageEditor from './composer/MessageEditor';
@@ -17,19 +18,6 @@ import AskCard from './AskCard';
 import PermissionCard, { type PermissionAskItem } from './PermissionCard';
 import { WidgetCard, type WidgetHostApi } from './WidgetFrame';
 import DeliverableCards from './DeliverableCards';
-
-/** 纯探查类工具：只读、无副作用，连续多个折成一行（见 items 构造处的说明） */
-const PROBE_TOOLS = new Set([
-  'read_file', 'list_dir', 'search_file', 'search_content',
-  'git_status', 'git_diff', 'git_log',
-  'memory_search', 'search_parent_session',
-  'archive_list', 'archive_read', 'archive_search',
-  'java_decompile', 'jar_explore', 'read_log', 'db_schema',
-  'json_query', 'diff_files', 'text_codec', 'timestamp_convert',
-  'browser_snapshot', 'browser_network', 'browser_console',
-]);
-/** 连续几个以上才折叠：两张卡片折起来反而多一次点击 */
-const FOLD_MIN = 3;
 
 /** 一条消息：用户气泡右对齐（带复制）；助手 = 思考折叠 + 工具卡片 + 正文 + 底部工具条 */
 /** 耗时显示：45s / 2m3s / 1h2m（跟 CodeBuddy 一致，不显示毫秒） */
@@ -42,25 +30,6 @@ function fmtDuration(ms: number): string {
   const h = Math.floor(m / 60);
   const rm = m % 60;
   return rm ? `${h}h${rm}m` : `${h}h`;
-}
-
-/** 探查组的一行说明：全同类就说「读取 8 个文件」，混合就说「探查 12 步」 */
-function foldLabel(group: ToolCallBlock[]): string {
-  const kinds = new Set(group.map((t) => t.name));
-  if (kinds.size > 1) return `探查 ${group.length} 步`;
-  switch (group[0].name) {
-    case 'read_file': return `读取 ${group.length} 个文件`;
-    case 'search_content': return `搜索内容 ${group.length} 次`;
-    case 'search_file': return `查找文件 ${group.length} 次`;
-    case 'list_dir': return `列出 ${group.length} 个目录`;
-    case 'archive_read': return `读取归档 ${group.length} 次`;
-    case 'archive_search': return `搜索归档 ${group.length} 次`;
-    case 'java_decompile': return `反编译 ${group.length} 个类`;
-    case 'jar_explore': return `探查 JAR ${group.length} 次`;
-    case 'db_schema': return `查看表结构 ${group.length} 次`;
-    case 'json_query': return `查询 JSON ${group.length} 次`;
-    default: return `执行 ${group.length} 步`;
-  }
 }
 
 /** 单块思考：每段独立折叠，不会因为后面的工具/正文又被并回顶部那一块 */
@@ -118,8 +87,10 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
 }) {
   const [showHandoff, setShowHandoff] = useState(false);
   const [copied, setCopied] = useState(false);
-  // 已展开的探查组：key 用组里第一个工具的 id（比下标稳，流式时 items 会重算）
+  // 已展开的探查/执行折叠组：key 用组里第一个工具的 id（比下标稳，流式时 items 会重算）
   const [openFolds, setOpenFolds] = useState<Set<string>>(new Set());
+  // 用户手动折叠的并行子代理组（默认展开呈现进度列表）
+  const [closedSubGroups, setClosedSubGroups] = useState<Set<string>>(new Set());
   // 轮次折叠（整轮过程收起）是否展开
   const [turnOpen, setTurnOpen] = useState(false);
   // 流式期间的实时计时（每秒一次，结束后改用 m.durationMs）
@@ -308,47 +279,12 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   /** 折叠条上的步数：工具调用数（提问卡不算「步」） */
   const headSteps = head.filter((b) => b.type === 'tool-call').length;
 
-  // 连续改同一个文件的调用合并成一组：同一个文件被改 4 次，不该堆 4 张一模一样的卡片。
-  // 中间夹了正文/别的工具就断开（那说明不是同一段连续操作）。
-  const isFileChange = (b: ContentBlock): b is ToolCallBlock =>
-    b.type === 'tool-call' && (b.name === 'edit_file' || b.name === 'multi_edit' || b.name === 'write_file');
-  // 纯探查类工具：只读、无副作用，连续多个折成一行。
-  // dsh 的 ChatGroupSeat、mano 的 ToolUseBatch 都是这么做的 —— 一个长任务里
-  // read/search 能堆几十张卡片，折叠后 DOM 少一个数量级（长会话跑崩的主因之一）。
-  const isProbe = (b: ContentBlock): b is ToolCallBlock =>
-    b.type === 'tool-call' && PROBE_TOOLS.has(b.name);
-  const items: { block: ContentBlock; group?: ToolCallBlock[]; fold?: ToolCallBlock[] }[] = [];
-  for (let i = 0; i < bodyBlocks.length; i++) {
-    const b = bodyBlocks[i];
-    if (isFileChange(b)) {
-      const path = String(b.args?.path ?? '');
-      const group = [b];
-      let j = i + 1;
-      while (j < bodyBlocks.length) {
-        const nb = bodyBlocks[j];
-        if (!isFileChange(nb) || String(nb.args?.path ?? '') !== path) break;
-        group.push(nb);
-        j++;
-      }
-      if (group.length > 1) { items.push({ block: b, group }); i = j - 1; continue; }
-    }
-    // 连续探查：不足 FOLD_MIN 个就照原样展示（两张卡片折起来反而让人多一次点击）
-    if (isProbe(b)) {
-      const fold = [b];
-      let j = i + 1;
-      while (j < bodyBlocks.length) {
-        const nb = bodyBlocks[j];
-        if (!isProbe(nb)) break;
-        fold.push(nb);
-        j++;
-      }
-      if (fold.length >= FOLD_MIN) { items.push({ block: b, fold }); i = j - 1; continue; }
-    }
-    items.push({ block: b });
-  }
   // 权限卡按 toolCallId 插回触发它的工具块后面：否则同一轮后续正文/工具会把卡顶到整轮末尾。
   // 找不到对应工具块的旧数据统一兜底到末尾，不能丢。
   const permissionList = permissionAsks ?? [];
+  // 带审批卡的工具不进折叠/并行组：组内只有首个工具能匹配到权限卡，其余会被甩到消息末尾。
+  const pinnedToolIds = new Set(permissionList.map((a) => a.toolCallId).filter(Boolean));
+  const items = groupExecutionBlocks(bodyBlocks, { pinnedToolIds, streaming });
   const canRenderAsks = !!onDecidePermission && permissionList.length > 0;
   const renderAsks = (list: PermissionAskItem[], key: string) => (
     <div className="perm-list" key={key}>
@@ -359,6 +295,13 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   );
   return (
     <div className="row assistant-row" data-message-id={m.id}>
+      {streaming && blocks.length > 0 && (
+        <div className="run-status-banner">
+          <span className="run-status-dot" aria-hidden="true" />
+          <span className="run-status-text">{activeRunStatusLabel(blocks)}</span>
+          <span className="run-status-elapsed">已运行 {fmtDuration(now - m.ts)}</span>
+        </div>
+      )}
       {/* 新消息用 content 里的 reasoning 块按顺序穿插渲染；只有存量消息才回退到 m.reasoning */}
       {!blocks.some((b) => b.type === 'reasoning') && <ReasoningBlock text={m.reasoning || ''} />}
       {turnFold && (
@@ -397,12 +340,51 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
       {interleavePermissionAsks(items.map((it, i) => ({ id: 'id' in it.block && typeof it.block.id === 'string' ? it.block.id : '', it, i })), permissionList).map((entry, idx) => {
         if (entry.kind === 'asks') return canRenderAsks ? renderAsks(entry.asks, `perm-${idx}`) : null;
         const { it, i } = entry.block;
+        if (it.subagents) {
+          const key = `sg-${it.subagents[0].id}`;
+          const open = !closedSubGroups.has(key);
+          const stat = summarizeSubagentGroup(it.subagents);
+          const statLabel = stat.failed > 0
+            ? `${stat.completed}/${stat.total} 已完成 · ${stat.failed} 失败`
+            : `${stat.completed}/${stat.total} 已完成`;
+          return (
+            <div className="subagent-group" key={key}>
+              <button
+                type="button"
+                className="subagent-group-head"
+                onClick={() => setClosedSubGroups((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(key)) next.delete(key);
+                  else next.add(key);
+                  return next;
+                })}
+              >
+                <span className={'tool-dot' + (stat.running > 0 ? ' running' : stat.failed > 0 ? ' fail' : ' ok')}>
+                  {stat.running > 0 ? <LoadingDots light /> : stat.failed > 0 ? '!' : <Check size={11} />}
+                </span>
+                <Bot size={14} className="search-globe" />
+                <span>并行执行</span>
+                <span className={'subagent-group-stat' + (stat.failed > 0 ? ' has-fail' : '')}>{statLabel}</span>
+                <ChevronDown size={12} className={`fold-chev${open ? '' : ' closed'}`} />
+              </button>
+              {open && (
+                <div className="subagent-group-body">
+                  {it.subagents.map((t) => (
+                    <ToolCard key={t.subagent?.id || t.id} tool={t} busy={streaming && t.ok === undefined} stopped={m.stopped}
+                      onOpenSession={onOpenSession} onPreviewFile={onPreviewFile} />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }
         if (it.fold) {
           const key = it.fold[0].id;
           const open = openFolds.has(key);
           return (
             <div className="tool-fold" key={key}>
               <button
+                type="button"
                 className="tool-fold-head"
                 onClick={() => setOpenFolds((prev) => {
                   const next = new Set(prev);
@@ -411,8 +393,10 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
                   return next;
                 })}
               >
+                <span className="tool-dot ok"><Check size={11} /></span>
+                <span>{foldGroupLabel(it.fold)}</span>
+                <span className="tool-fold-hint">{open ? '收起详情' : '展开详情'}</span>
                 <ChevronDown size={12} className={`fold-chev${open ? '' : ' closed'}`} />
-                <span>{foldLabel(it.fold)}</span>
               </button>
               {open && (
                 <div className="tool-fold-body">
@@ -501,8 +485,8 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   );
 }
 
-function LoadingDots() {
-  return <span className="loading-dots" aria-label="生成中"><i /><i /><i /></span>;
+function LoadingDots({ light }: { light?: boolean }) {
+  return <span className={'loading-dots' + (light ? ' loading-dots-light' : '')} aria-label="生成中"><i /><i /><i /></span>;
 }
 
 /**
