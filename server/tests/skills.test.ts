@@ -80,7 +80,10 @@ try {
 
   await test('load_skill 工具按工作区优先级返回完整正文', async () => {
     const loaded = await executeSkillTool('load_skill', { name: 'shared-skill' }, wsA);
-    assert.match(loaded, /<skill name="shared-skill">/);
+    // 输出带技能目录 base_dir 属性，便于模型把 references/、scripts/ 相对路径解析到技能目录
+    assert.ok(loaded.includes(
+      `<skill name="shared-skill" base_dir="${path.join(wsA, '.paw/skills', 'shared-skill')}">`
+    ));
     assert.ok(loaded.includes('body-paw'), '项目级 .paw/skills 覆盖全局版本');
     const missing = await executeSkillTool('load_skill', { name: 'nope' }, wsA).catch((e: Error) => e.message);
     assert.match(missing, /找不到技能 nope/);
