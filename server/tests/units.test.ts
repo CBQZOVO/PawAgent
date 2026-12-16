@@ -231,8 +231,21 @@ await atest('系统提示包含证据纪律：没证据不许说完成', async (
   assert.match(prompt, /evidence_discipline/);
   assert.match(prompt, /对应的工具结果/);
   assert.match(prompt, /禁止表演式回填/);
+  assert.match(prompt, /第一句话必须先点明/);
   assert.match(prompt, /execution_playbook/);
   assert.match(prompt, /list_dir、search_file/);
+});
+
+await atest('系统提示包含沟通风格与工程克制约束', async () => {
+  const { loadPersonaPrompt } = await import('../src/persona.js');
+  const prompt = await loadPersonaPrompt(null);
+  assert.match(prompt, /<communication_style>/);
+  assert.match(prompt, /可读胜过压缩/);
+  assert.match(prompt, /格式匹配问题复杂度/);
+  assert.match(prompt, /追问本身不代表你做错了/);
+  assert.match(prompt, /工具调用前不用冒号结尾/);
+  assert.match(prompt, /不顺手重构无关代码/);
+  assert.match(prompt, /只在系统边界/);
 });
 
 // 回归：模型在正文末尾征询「要我继续吗」后停手，用户被迫连回多次「继续」
