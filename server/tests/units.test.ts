@@ -1773,11 +1773,11 @@ await atest('回归：edit_file 未找到 old_string 时给出最接近行号与
   const { writeFile: writeFs } = await import('node:fs/promises');
   const target = path.join(tmp, 'hint-demo.ts');
   await writeFs(target, 'export function alpha() {\n    const discountRate = 0.13;\n    return discountRate * 100;\n}\n', 'utf-8');
-  // 故意少两个空格缩进
+  // 内容确实不存在（超越 8 级模糊匹配范围），触发找不到并给出最接近候选行提示
   const r = await executeTool('edit_file', {
     path: 'hint-demo.ts',
-    old_string: '  const discountRate = 0.13;\n  return discountRate * 100;',
-    new_string: '  const discountRate = 0.06;',
+    old_string: 'const discountRate = 0.99;\nreturn discountRate * 999;',
+    new_string: 'const discountRate = 0.06;',
   }, 'ef-hint', { workspace: tmp });
   assert.equal(r.isError, true);
   assert.match(r.content, /read_file/);

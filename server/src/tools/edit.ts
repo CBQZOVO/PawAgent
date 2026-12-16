@@ -5,6 +5,11 @@ import path from 'node:path';
 import os from 'node:os';
 import type { ToolSchema } from '@paw/shared';
 import { resolveToolPath } from '../workspace.js';
+import {
+  adaptReplacementForMatch,
+  findEditMatch,
+  STRATEGY_LABELS,
+} from './edit-matchers.js';
 
 const MAX_EDIT_BYTES = 5 * 1024 * 1024; // 超过 5MB 不做文本编辑（多半是数据/产物）
 const MAX_MULTI_EDITS = 30;
@@ -128,7 +133,7 @@ export function findClosestMatchHint(text: string, oldStr: string): string {
   return `\n最接近的候选片段（第 ${bestIdx + 1} 行附近）：\n${excerpt}`;
 }
 
-/** 单次文本替换核心（供 edit_file 与 multi_edit 共用，兼容 CRLF 自动对齐） */
+/** 单次文本替换核心（供 edit_file 与 multi_edit 共用，兼容 CRLF 自动对齐与 8 级渐进模糊匹配） */
 function applySingleEdit(
   text: string,
   oldStr: string,
@@ -138,24 +143,48 @@ function applySingleEdit(
 ): { next: string; summary: string } {
   if (!oldStr) throw new Error(`${labelPrefix}old_string 不能为空`);
   if (oldStr === newStr) throw new Error(`${labelPrefix}old_string 和 new_string 相同，无需修改`);
-  let targetOld = oldStr;
-  let targetNew = newStr;
-  let count = text.split(targetOld).length - 1;
-  if (count === 0 && text.includes('\r\n') && !oldStr.includes('\r\n')) {
-    const crlfOld = oldStr.replace(/\n/g, '\r\n');
-    const crlfCount = text.split(crlfOld).length - 1;
-    if (crlfCount > 0) {
-      targetOld = crlfOld;
-      targetNew = newStr.replace(/\r?\n/g, '\r\n');
-      count = crlfCount;
-    }
-  }
-  if (count === 0) {
+
+  const hasCrlf = text.includes('\r\n');
+  const normText = hasCrlf ? text.replace(/\r\n/g, '\n') : text;
+  const normOld = oldStr.replace(/\r\n/g, '\n');
+  const normNew = newStr.replace(/\r\n/g, '\n');
+
+  const matched = findEditMatch({ content: normText, search: normOld, replaceAll });
+  if (matched.status === 'not_found') {
     const hint = findClosestMatchHint(text, oldStr);
     throw new Error(`${labelPrefix}old_string 在文件里找不到。请先 read_file 拿到最新内容，逐字符复制（含缩进/空白）再试${hint}`);
   }
-  if (count > 1 && !replaceAll) {
-    throw new Error(`${labelPrefix}old_string 出现 ${count} 次，不唯一。加更多上下文让它唯一，或设 replace_all=true`);
+  if (matched.status === 'ambiguous') {
+    throw new Error(`${labelPrefix}old_string 经${STRATEGY_LABELS[matched.strategy]}命中 ${matched.candidateCount} 处不同片段，不唯一。请加更多上下文让它唯一`);
+  }
+  if (matched.candidateCount > 1 && !replaceAll) {
+    throw new Error(`${labelPrefix}old_string 出现 ${matched.candidateCount} 次，不唯一。加更多上下文让它唯一，或设 replace_all=true`);
+  }
+
+  const adaptedNew = adaptReplacementForMatch(matched.strategy, normOld, matched.actualString, normNew);
+  if (adaptedNew === matched.actualString) {
+    throw new Error(`${labelPrefix}old_string 和 new_string 相同，无需修改`);
+  }
+
+  // 若原文件为 CRLF，把替换片段还原为 CRLF 以保持行尾风格一致
+  const targetOld = hasCrlf ? matched.actualString.replace(/\n/g, '\r\n') : matched.actualString;
+  const targetNew = hasCrlf ? adaptedNew.replace(/\n/g, '\r\n') : adaptedNew;
+  const count = text.split(targetOld).length - 1;
+  if (count === 0) {
+    // 混合换行符文件的兜底：直接在归一化文本上替换
+    const idx = normText.indexOf(matched.actualString);
+    const line = normText.slice(0, idx).split('\n').length;
+    const removed = matched.actualString.split('\n').length;
+    const added = adaptedNew.split('\n').length;
+    const next = replaceAll
+      ? normText.split(matched.actualString).join(adaptedNew)
+      : normText.replace(matched.actualString, adaptedNew);
+    const appliedCount = replaceAll ? matched.candidateCount : 1;
+    const strategyNote = matched.strategy === 'exact' ? '' : `，经${STRATEGY_LABELS[matched.strategy]}`;
+    return {
+      next,
+      summary: `已替换 ${appliedCount} 处（第 ${line} 行起，-${removed} 行 / +${added} 行${strategyNote}）`,
+    };
   }
   const idx = text.indexOf(targetOld);
   const line = text.slice(0, idx).split('\n').length;
@@ -163,9 +192,10 @@ function applySingleEdit(
   const added = targetNew.split('\n').length;
   const next = replaceAll ? text.split(targetOld).join(targetNew) : text.replace(targetOld, targetNew);
   const appliedCount = replaceAll ? count : 1;
+  const strategyNote = matched.strategy === 'exact' ? '' : `，经${STRATEGY_LABELS[matched.strategy]}`;
   return {
     next,
-    summary: `已替换 ${appliedCount} 处（第 ${line} 行起，-${removed} 行 / +${added} 行）`,
+    summary: `已替换 ${appliedCount} 处（第 ${line} 行起，-${removed} 行 / +${added} 行${strategyNote}）`,
   };
 }
 

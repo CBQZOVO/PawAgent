@@ -12,3 +12,5 @@ export * from './plugin.js';
 export * from './fork-tree.js';
 export * from './policy.js';
 export * from './dag.js';
+export * from './repetition.js';
+export * from './tool-search.js';

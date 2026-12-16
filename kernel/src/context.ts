@@ -79,6 +79,154 @@ export interface CompactResult {
   cut?: number;
   failure?: string;
   beforeTokens: number;
+  microcompacted?: boolean;
+  clearedToolResults?: number;
+}
+
+export const MICROCOMPACT_CLEARED_PLACEHOLDER = '[旧工具结果已清理]';
+export const DEFAULT_MICROCOMPACT_KEEP_RECENT = 5;
+export const DEFAULT_MIN_COMPACT_SAVINGS_TOKENS = 256;
+
+export interface MicrocompactOptions {
+  keepRecentGroups?: number;
+  minTokenSavings?: number;
+  windowTokens?: number;
+  images?: string[];
+}
+
+/**
+ * 零 LLM 成本的微压缩：保留最近 keepRecentGroups 组工具结果，把更早的工具结果原地替换为简短占位符。
+ * 只有节省 token >= minTokenSavings 时才应用，避免为省几十 token 打碎 Prompt Cache。
+ */
+export function microcompactMessages(
+  messages: ChatMessage[],
+  tools: ToolSchema[],
+  options: MicrocompactOptions = {},
+): { messages: ChatMessage[]; clearedCount: number; tokensSaved: number; insight: ContextInsight } {
+  const before = inspectContext(messages, tools, options.images, options.windowTokens);
+  const keepRecent = Math.max(1, options.keepRecentGroups ?? DEFAULT_MICROCOMPACT_KEEP_RECENT);
+  const minSavings = options.minTokenSavings ?? DEFAULT_MIN_COMPACT_SAVINGS_TOKENS;
+
+  // 按 assistant(tool_calls) + 紧随其后的 tool 结果分组，保证成组清理不破坏消息配对
+  const toolGroups: number[][] = [];
+  let i = 0;
+  while (i < messages.length) {
+    const m = messages[i];
+    if (m.role === 'tool') {
+      if (m.content !== MICROCOMPACT_CLEARED_PLACEHOLDER) {
+        toolGroups.push([i]);
+      }
+      i++;
+      continue;
+    }
+    if (m.role === 'assistant' && m.tool_calls?.length) {
+      const group: number[] = [];
+      let j = i + 1;
+      while (j < messages.length && messages[j].role === 'tool') {
+        if (messages[j].content !== MICROCOMPACT_CLEARED_PLACEHOLDER) group.push(j);
+        j++;
+      }
+      if (group.length) toolGroups.push(group);
+      i = j;
+      continue;
+    }
+    i++;
+  }
+
+  const clearGroupCount = Math.max(0, toolGroups.length - keepRecent);
+  if (clearGroupCount === 0) {
+    return { messages, clearedCount: 0, tokensSaved: 0, insight: before };
+  }
+
+  const clearIndices = new Set(toolGroups.slice(0, clearGroupCount).flat());
+  const next = messages.map((m, idx) => (
+    clearIndices.has(idx) ? { ...m, content: MICROCOMPACT_CLEARED_PLACEHOLDER } : m
+  ));
+  const after = inspectContext(next, tools, options.images, options.windowTokens);
+  const tokensSaved = Math.max(0, before.estimatedTokens - after.estimatedTokens);
+  if (tokensSaved < minSavings) {
+    return { messages, clearedCount: 0, tokensSaved: 0, insight: before };
+  }
+  return { messages: next, clearedCount: clearIndices.size, tokensSaved, insight: after };
+}
+
+export interface HeadTailSelection<T> {
+  head: T[];
+  tail: T[];
+  omittedCount: number;
+  omittedTokens: number;
+}
+
+/**
+ * Head-Tail 原话保留算法（参考 kimi-code compactionRetention）：
+ * 在 maxTokens 预算内，前 headTokens 保留最早的原始目标/硬约束，剩余预算从末尾倒序保留最新用户指令，
+ * 中间超预算的旧消息记录省略数量与 token，避免长任务压缩后丢失用户最初意图。
+ */
+export function selectHeadTailUserMessages(
+  userMessages: readonly ChatMessage[],
+  maxTokens: number,
+  headTokens: number,
+): HeadTailSelection<ChatMessage> {
+  if (!userMessages.length || maxTokens <= 0) {
+    return { head: [], tail: [], omittedCount: userMessages.length, omittedTokens: 0 };
+  }
+  const msgCost = (m: ChatMessage) => tokens(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)) + 8;
+  const headBudget = Math.min(maxTokens, Math.max(0, headTokens));
+  const head: ChatMessage[] = [];
+  let headUsed = 0;
+  let headEnd = 0;
+  for (let i = 0; i < userMessages.length; i++) {
+    const cost = msgCost(userMessages[i]);
+    if (headUsed + cost > headBudget && head.length > 0) break;
+    if (headUsed + cost > maxTokens) break;
+    head.push(userMessages[i]);
+    headUsed += cost;
+    headEnd = i + 1;
+  }
+
+  const tailBudget = Math.max(0, maxTokens - headUsed);
+  const tailRev: ChatMessage[] = [];
+  let tailUsed = 0;
+  let tailStart = userMessages.length;
+  for (let i = userMessages.length - 1; i >= headEnd; i--) {
+    const cost = msgCost(userMessages[i]);
+    if (tailUsed + cost > tailBudget) break;
+    tailRev.push(userMessages[i]);
+    tailUsed += cost;
+    tailStart = i;
+  }
+
+  let omittedTokens = 0;
+  for (let i = headEnd; i < tailStart; i++) omittedTokens += msgCost(userMessages[i]);
+  return {
+    head,
+    tail: tailRev.reverse(),
+    omittedCount: Math.max(0, tailStart - headEnd),
+    omittedTokens,
+  };
+}
+
+function formatPreservedUserQuotes(history: readonly ChatMessage[], windowTokens: number): string {
+  // 只挑选真实用户消息（排除工具回执、system-reminder 及系统注入的合成校正消息）
+  const userMsgs = history.filter((m) => (
+    m.role === 'user'
+    && typeof m.content === 'string'
+    && m.content.trim().length > 0
+    && !m.content.trimStart().startsWith('<system-reminder')
+  ));
+  if (userMsgs.length < 2) return '';
+  const maxTokens = Math.min(8_000, Math.floor(windowTokens * 0.1));
+  const headTokens = Math.min(2_000, Math.floor(maxTokens * 0.25));
+  if (maxTokens < 128) return '';
+  const sel = selectHeadTailUserMessages(userMsgs, maxTokens, headTokens);
+  if (!sel.head.length && !sel.tail.length) return '';
+  const lines: string[] = ['【保留的用户原话（Head-Tail）】'];
+  for (const m of sel.head) lines.push(`- ${m.content.trim()}`);
+  if (sel.omittedCount > 0) {
+    lines.push(`…（中间省略 ${sel.omittedCount} 条用户消息，约 ${sel.omittedTokens} tokens，要点见下方摘要）…`);
+  }
+  for (const m of sel.tail) lines.push(`- ${m.content.trim()}`);
+  return lines.join('\n');
 }
 
 // 消费完整的 assistant/tool 组。遇到不完整的组，保留它和后面的所有消息。
@@ -143,6 +291,23 @@ export async function compactMessages(
   const original: CompactResult = { messages, insight: before, beforeTokens };
   options.signal?.throwIfAborted();
   if (!options.manual && beforeTokens < before.thresholdTokens) return original;
+
+  // 自动压缩时先尝试零 LLM 成本微压缩（保留最近 5 组工具结果）；若已降到阈值以下直接返回
+  if (!options.manual) {
+    const micro = microcompactMessages(messages, tools, {
+      windowTokens: options.windowTokens,
+      images: options.images,
+    });
+    if (micro.clearedCount > 0 && micro.insight.estimatedTokens < before.thresholdTokens) {
+      return {
+        messages: micro.messages,
+        insight: micro.insight,
+        beforeTokens,
+        microcompacted: true,
+        clearedToolResults: micro.clearedCount,
+      };
+    }
+  }
 
   const lastUser = messages.map((message) => message.role).lastIndexOf('user');
   let limit = Math.min(options.historyEnd ?? messages.length, messages.length);
@@ -247,9 +412,19 @@ export async function compactMessages(
     if (options.manual) throw new Error(`历史压缩失败：${failure}`);
     return { ...original, failure };
   }
-  const memory: ChatMessage = { role: 'assistant', content: `历史摘要（供参考）\n${summary}` };
-  const compacted = [...prefix.filter(keep), memory, ...messages.slice(cut)];
-  const insight = inspectContext(compacted, tools, options.images, before.windowTokens);
+  const preservedUsers = formatPreservedUserQuotes(history, before.windowTokens);
+  const summaryWithQuotes = preservedUsers
+    ? `历史摘要（供参考）\n${preservedUsers}\n\n${summary}`
+    : `历史摘要（供参考）\n${summary}`;
+  let memory: ChatMessage = { role: 'assistant', content: summaryWithQuotes };
+  let compacted = [...prefix.filter(keep), memory, ...messages.slice(cut)];
+  let insight = inspectContext(compacted, tools, options.images, before.windowTokens);
+  // 若附带原话后没有真正省下空间，则退回纯摘要
+  if (preservedUsers && insight.estimatedTokens >= beforeTokens) {
+    memory = { role: 'assistant', content: `历史摘要（供参考）\n${summary}` };
+    compacted = [...prefix.filter(keep), memory, ...messages.slice(cut)];
+    insight = inspectContext(compacted, tools, options.images, before.windowTokens);
+  }
   if (insight.estimatedTokens >= beforeTokens) return original;
   return { messages: compacted, insight, summary: memory.content, cut, beforeTokens };
 }

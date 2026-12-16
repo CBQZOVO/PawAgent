@@ -17,6 +17,19 @@ import { isConversationHistory, prepareSessionContext } from './session-context.
 import { pruneToolResult } from './prune.js';
 import { AsyncQueue } from './queue.js';
 import { scheduleToolBatches, type ToolResourceAccess } from './dag.js';
+import {
+  createModelRepetitionLoopError,
+  createRepetitionLoopDetector,
+  isModelRepetitionLoopError,
+  type RepetitionLoopDetection,
+} from './repetition.js';
+import {
+  buildToolSearchSchema,
+  DEFAULT_DEFER_TOOLS_THRESHOLD,
+  searchToolCatalog,
+  splitDeferredTools,
+  TOOL_SEARCH_NAME,
+} from './tool-search.js';
 
 const envMaxRounds = process.env.PAW_MAX_ROUNDS !== undefined ? Number(process.env.PAW_MAX_ROUNDS) : undefined;
 // 默认不限制工具轮次（Infinity），让长程/无人值守任务能够自然完成，
@@ -161,6 +174,8 @@ export interface RunAgentParams {
   maxParallelCalls?: number;
   maxParallelSubagents?: number;
   windowTokens?: number;
+  /** 工具总数超过该阈值时将 MCP/扩展工具延迟加载，仅通过 tool_search 按需水合（默认 45，设 0 关闭） */
+  deferToolsThreshold?: number;
   /** 主代理固定人设/系统提示（不参与压缩） */
   systemPrompt?: string;
   /** 可选自定义人设注入方式（例如注入到首条 user 消息）；缺省直接作为 system 消息发送 */
@@ -259,8 +274,19 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     });
   }
   const canAskUser = depth === 0 && !unattended && (!allowedTools || allowedTools.includes('ask_user'));
-  const toolSchemas = (allowedTools ? all.filter((t) => allowedTools.includes(t.name)) : all)
+  const visibleTools = (allowedTools ? all.filter((t) => allowedTools.includes(t.name)) : all)
     .filter((t) => canAskUser || t.name !== 'ask_user');
+  const envDefer = process.env.PAW_DEFER_TOOLS_THRESHOLD !== undefined
+    ? Number(process.env.PAW_DEFER_TOOLS_THRESHOLD)
+    : undefined;
+  const deferThreshold = params.deferToolsThreshold
+    ?? (envDefer !== undefined && Number.isFinite(envDefer) ? envDefer : DEFAULT_DEFER_TOOLS_THRESHOLD);
+  const { eager: initialEagerTools, deferred: initialDeferredTools } = splitDeferredTools(visibleTools, deferThreshold);
+  const deferredByName = new Map(initialDeferredTools.map((t) => [t.name, t]));
+  const hydratedToolNames = new Set(initialEagerTools.map((t) => t.name));
+  const toolSchemas = initialDeferredTools.length > 0
+    ? [...initialEagerTools, buildToolSearchSchema(initialDeferredTools.length)]
+    : initialEagerTools;
 
   const summarize = (name: string, args?: Record<string, unknown>, provided?: string) =>
     tools.summarizeCall ? tools.summarizeCall(name, args, provided) : (provided || name);
@@ -323,26 +349,88 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       : messages;
     let usage: { prompt: number; completion: number } | undefined;
     try {
-      for await (const d of streamChat({ messages: wire, tools: toolSchemas, signal, model })) {
-        if (d.reasoning) {
-          reasoningText += d.reasoning;
-          yield { type: 'reasoning', delta: d.reasoning };
-        }
-        if (d.content) {
-          answerText += d.content;
-          yield { type: 'text', delta: d.content };
-        }
-        if (d.toolCalls) {
-          for (const tc of d.toolCalls) {
-            const cur = toolAcc.get(tc.index) || { id: '', name: '', args: '' };
-            if (tc.id) cur.id = tc.id;
-            if (tc.name) cur.name = tc.name;
-            if (tc.arguments) cur.args += tc.arguments;
-            toolAcc.set(tc.index, cur);
+      for (let streamAttempt = 0; streamAttempt < 2; streamAttempt++) {
+        toolAcc.clear();
+        reasoningText = '';
+        answerText = '';
+        finish = '';
+        usage = undefined;
+        const detector = createRepetitionLoopDetector();
+        const reqCtrl = new AbortController();
+        const onOuterAbort = () => reqCtrl.abort(signal?.reason);
+        if (signal?.aborted) reqCtrl.abort(signal.reason);
+        else signal?.addEventListener('abort', onOuterAbort, { once: true });
+        let repetitionDetected: RepetitionLoopDetection | undefined;
+        try {
+          for await (const d of streamChat({ messages: wire, tools: toolSchemas, signal: reqCtrl.signal, model })) {
+            if (d.reasoning) {
+              const hit = detector.observeDelta('reasoning', 'main', d.reasoning);
+              if (hit) {
+                repetitionDetected = hit;
+                reqCtrl.abort();
+                break;
+              }
+              reasoningText += d.reasoning;
+              yield { type: 'reasoning', delta: d.reasoning };
+            }
+            if (d.content) {
+              const hit = detector.observeDelta('text', 'main', d.content);
+              if (hit) {
+                repetitionDetected = hit;
+                reqCtrl.abort();
+                break;
+              }
+              answerText += d.content;
+              yield { type: 'text', delta: d.content };
+            }
+            if (d.toolCalls) {
+              for (const tc of d.toolCalls) {
+                const cur = toolAcc.get(tc.index) || { id: '', name: '', args: '' };
+                if (tc.id) cur.id = tc.id;
+                if (tc.name) cur.name = tc.name;
+                if (tc.arguments) {
+                  const hit = detector.observeDelta('tool_input', String(tc.index), tc.arguments);
+                  if (hit) {
+                    repetitionDetected = hit;
+                    reqCtrl.abort();
+                    break;
+                  }
+                  cur.args += tc.arguments;
+                }
+                toolAcc.set(tc.index, cur);
+              }
+              if (repetitionDetected) break;
+            }
+            if (d.finishReason) finish = d.finishReason;
+            if (d.usage) usage = d.usage;
           }
+          // 单次响应内完全相同的工具调用重复 >= 5 次也视为模型退化死循环
+          if (!repetitionDetected && toolAcc.size >= 5) {
+            for (const tc of toolAcc.values()) {
+              if (!tc.name) continue;
+              const hit = detector.observeToolCall(tc.name, canonicalToolKey(tc.name, tc.args));
+              if (hit) {
+                repetitionDetected = hit;
+                break;
+              }
+            }
+          }
+          if (repetitionDetected) {
+            throw createModelRepetitionLoopError(repetitionDetected);
+          }
+          break;
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          if (isModelRepetitionLoopError(err) && streamAttempt === 0) {
+            if (answerText) {
+              yield { type: 'text', delta: '\n\n[系统：检测到模型输出陷入重复循环，正在自动重试本轮请求。]\n' };
+            }
+            continue;
+          }
+          throw err;
+        } finally {
+          signal?.removeEventListener('abort', onOuterAbort);
         }
-        if (d.finishReason) finish = d.finishReason;
-        if (d.usage) usage = d.usage;
       }
     } finally {
       if (sessionId && !signal?.aborted) {
@@ -501,6 +589,47 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
           content: '错误：ask_user 的 questions 为空。要么给出至少一个问题（每题必须有 question 字段），要么不用这个工具、直接继续。',
           isError: true,
         });
+      }
+    }
+
+    // 内置 tool_search：从 deferred 清单检索并把命中工具水合进当前会话的 toolSchemas
+    if (deferredByName.size > 0) {
+      for (const p of parsed) {
+        if (p.bad || results.has(p.call.id) || p.call.name !== TOOL_SEARCH_NAME) continue;
+        const query = typeof p.args.query === 'string' ? p.args.query : '';
+        const rawMax = typeof p.args.max_results === 'number' && Number.isFinite(p.args.max_results)
+          ? Math.min(20, Math.max(1, Math.floor(p.args.max_results)))
+          : 8;
+        const catalog = [...deferredByName.values()].map((t) => ({
+          name: t.name,
+          description: t.description,
+          deferred: true,
+        }));
+        const matchedNames = searchToolCatalog(query, catalog, rawMax);
+        const loaded: string[] = [];
+        const lines: string[] = [];
+        for (const name of matchedNames) {
+          const schema = deferredByName.get(name);
+          if (!schema) continue;
+          if (!hydratedToolNames.has(name)) {
+            hydratedToolNames.add(name);
+            toolSchemas.push(schema);
+            loaded.push(name);
+          }
+          lines.push(`- ${schema.name}: ${(schema.description || '').slice(0, 120)}`);
+        }
+        const output = lines.length
+          ? `已加载 ${loaded.length} 个新工具（共命中 ${lines.length} 个，下一轮可直接调用）：\n${lines.join('\n')}`
+          : `未找到与「${query}」匹配的延迟工具（共 ${deferredByName.size} 个延迟工具可用）。可尝试更换关键词或传 MCP 服务前缀（如 server__）。`;
+        results.set(p.call.id, { tool_call_id: p.call.id, content: output });
+        yield {
+          type: 'tool_start',
+          id: p.call.id,
+          name: p.call.name,
+          summary: `搜索延迟工具: ${query.slice(0, 20) || '全部'}`,
+          args: p.args,
+        };
+        yield { type: 'tool_done', id: p.call.id, name: p.call.name, ok: true, output };
       }
     }
 
