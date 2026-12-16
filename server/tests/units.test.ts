@@ -244,8 +244,17 @@ await atest('系统提示包含沟通风格与工程克制约束', async () => {
   assert.match(prompt, /格式匹配问题复杂度/);
   assert.match(prompt, /追问本身不代表你做错了/);
   assert.match(prompt, /工具调用前不用冒号结尾/);
+  assert.match(prompt, /禁止防御性废话/);
+  assert.match(prompt, /有证据表明用户错了时/);
   assert.match(prompt, /不顺手重构无关代码/);
   assert.match(prompt, /只在系统边界/);
+  assert.match(prompt, /不假设常见库已安装/);
+  assert.match(prompt, /过时的注释与文档字符串/);
+  assert.match(prompt, /不悄悄绕路也不私自缩水交付物/);
+  assert.match(prompt, /删除或覆盖前先查看目标现状/);
+  assert.match(prompt, /无用临时文件\/日志/);
+  assert.match(prompt, /压缩后的摘要只保留历史结论/);
+  assert.match(prompt, /先核实仍存在再引用/);
 });
 
 // 回归：模型在正文末尾征询「要我继续吗」后停手，用户被迫连回多次「继续」

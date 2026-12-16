@@ -237,9 +237,9 @@ export function loadMemoryIndex(workspace?: string | null): string {
   const lines = rows.map((r) => `- [${r.id}] ${r.title}${r.tags ? ` (${r.tags})` : ''}${ws && r.workspace === '' ? ' ·通用' : ''}`);
   return [
     '<long_term_memory>',
-    '这些是跨会话记住的事实/偏好/经验（只有索引，标了 ·通用 的是跨项目记忆）。需要细节时用 memory_search 查全文；',
+    '这些是跨会话记住的事实/偏好/经验（只有索引，标了 ·通用 的是跨项目记忆）。需要细节时用 memory_search 查全文，提到文件/函数/配置时先核实仍存在再引用；',
     '发现记忆过时或错误时用 memory_save(id=...) 更新或 memory_delete 删除；',
-    '本轮学到值得长期记住的新事实时，主动 memory_save（自动按当前项目归档）。',
+    '只把跨会话且会改变后续行为的新事实主动 memory_save（自动按当前项目归档），不存已完成工作的流水账。',
     ...lines,
     '</long_term_memory>',
   ].join('\n');
