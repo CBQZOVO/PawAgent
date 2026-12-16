@@ -48,15 +48,21 @@ function serviceArgs(args: Record<string, unknown>): string[] {
     return checkPattern(s.trim(), '服务名');
   });
 }
-function cmdVec(args: Record<string, unknown>): string[] {
-  const command = reqStr(args, 'command', '命令');
-  if (command.includes('\0')) throw new Error('command 不能包含空字符');
+function optCmdVec(args: Record<string, unknown>): string[] {
+  const raw = typeof args.command === 'string' ? args.command.trim() : '';
+  if (!raw) return [];
+  if (raw.includes('\0')) throw new Error('command 不能包含空字符');
   const list = Array.isArray(args.args) ? args.args : [];
   const tail = list.map((v) => {
     if (typeof v !== 'string' || v.includes('\0')) throw new Error('args 必须是字符串数组');
     return v;
   });
-  return [command, ...tail];
+  return [raw, ...tail];
+}
+function cmdVec(args: Record<string, unknown>): string[] {
+  const vec = optCmdVec(args);
+  if (!vec.length) throw new Error('缺少 命令');
+  return vec;
 }
 function composeBase(args: Record<string, unknown>, ctx: Ctx): string[] {
   const argv = ['docker', 'compose'];
@@ -246,11 +252,19 @@ export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
           const image = checkPattern(reqStr(args, 'image', '镜像名'), '镜像名');
           const argv = ['docker', 'container', 'run'];
           if (args.detach === true) argv.push('-d'); else argv.push('--rm');
-          argv.push(image, ...cmdVec(args));
+          if (typeof args.target === 'string' && args.target.trim()) {
+            argv.push('--name', checkPattern(args.target.trim(), '容器名'));
+          }
+          // docker run 允许省略 command（使用镜像默认 ENTRYPOINT/CMD，如 postgres/redis）
+          argv.push(image, ...optCmdVec(args));
           return execCli(argv, id, ctx as Ctx, 'docker_container_manage', 180000);
         }
         const t = target(args, '容器名');
-        if (a === 'exec') return execCli(['docker', 'container', 'exec', t, ...cmdVec(args)], id, ctx as Ctx, 'docker_container_manage');
+        if (a === 'exec') {
+          const vec = optCmdVec(args);
+          if (!vec.length) throw new Error('缺少 命令');
+          return execCli(['docker', 'container', 'exec', t, ...vec], id, ctx as Ctx, 'docker_container_manage');
+        }
         const argv = ['docker', 'container', a];
         if (a === 'rm' && args.force === true) argv.push('-f');
         argv.push(t);

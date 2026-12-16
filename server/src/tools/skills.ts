@@ -4,7 +4,7 @@
 // 重点是**告诉模型什么时候该建技能、描述该怎么写**——技能能不能被正确触发，
 // 全靠 description 那一句；正文反而没那么难写。
 import type { ToolSchema } from '@paw/shared';
-import { createSkill, loadSkillContent, loadSkills } from '../skills.js';
+import { createSkill, loadSkillWithMeta, loadSkills } from '../skills.js';
 
 export const SKILL_TOOL_SCHEMAS: ToolSchema[] = [
   {
@@ -75,13 +75,13 @@ export async function executeSkillTool(name: string, args: Record<string, unknow
   if (name === 'load_skill') {
     const id = String(args.name ?? '').trim();
     if (!id) throw new Error('load_skill 需要 name 参数');
-    const content = await loadSkillContent(id, workspace);
-    if (content === null) {
+    const loaded = await loadSkillWithMeta(id, workspace);
+    if (!loaded) {
       const available = await loadSkills(workspace);
       const ids = available.map((s) => s.dir).join('、') || '（无）';
       throw new Error(`找不到技能 ${id}。可用技能：${ids}`);
     }
-    return `<skill name="${id}">\n${content}\n</skill>`;
+    return `<skill name="${id}" base_dir="${loaded.baseDir}">\n[技能目录：${loaded.baseDir}；正文中 references/、scripts/ 等相对路径均以此目录为根]\n\n${loaded.content}\n</skill>`;
   }
   if (name !== 'create_skill') throw new Error(`Unknown skill tool: ${name}`);
 

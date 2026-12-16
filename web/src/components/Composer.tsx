@@ -418,7 +418,7 @@ export default function Composer({
                 ? '会话进行中，输入内容将排队发送（输入 /btw 可并行只读提问）…  Enter 加入队列'
                 : isImageModel
                   ? '描述你想画的图…  Enter 生成（可附图片做图生图）'
-                  : '给 Paw 发消息…  @ 引用会话，Shift+Enter 换行'
+                  : '给 Paw 发消息，或用 @ 引用会话'
           }
           compactCompletion={!readingFiles && !attachments.length}
           skills={skills}
@@ -577,7 +577,6 @@ export default function Composer({
                 )}
               </div>
             )}
-            <WorkspacePicker variant="chip" />
           </div>
           {/* 主操作区：仅保留上下文用量、模型选择、发送/停止，保证极限窄宽下也能单行锚定在框内 */}
           <div className="composer-actions">
@@ -614,7 +613,10 @@ export default function Composer({
           </div>
         </div>
       </div>
-      <div className="footnote">内容由 AI 生成，重要信息请核对 Sources 链接</div>
+      <div className="composer-footer">
+        <WorkspacePicker variant="chip" />
+        <span className="footnote">AI 生成的内容可能有误，重要信息请核对来源</span>
+      </div>
       </div>
     </div>
   );

@@ -39,7 +39,7 @@ export default function GenericCard({ tool, busy, stopped }: CardProps) {
             <span>{tool.progress.label}</span>
             <span>{tool.progress.current}/{tool.progress.total}</span>
           </div>
-          <div className="todo-progress"><div className="todo-progress-fill" style={{ width: `${tool.progress.total ? Math.round(tool.progress.current / tool.progress.total * 100) : 0}%` }} /></div>
+          <div className="todo-progress"><div className={'todo-progress-fill' + (done && tool.ok !== false ? ' is-done' : '')} style={{ width: `${tool.progress.total ? Math.round(tool.progress.current / tool.progress.total * 100) : 0}%` }} /></div>
         </div>
       )}
       {open && tool.output && (

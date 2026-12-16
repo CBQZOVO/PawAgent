@@ -4,6 +4,7 @@ import {
   buildPreviewFileAttachment,
   collectPreviewFiles,
   findExistingPreviewFile,
+  resolveLocalFileLink,
   resolvePreviewAbsPath,
   type PreviewFile,
 } from '../src/lib/preview-files';
@@ -130,6 +131,23 @@ await test('回归：点击产物卡片预览相对路径 HTML（如 site/404.ht
 
   // 无工作区的裸相对路径返回 null
   assert.equal(resolveHtmlPreviewTarget('site/404.html', ''), null);
+});
+
+await test('回归：聊天里的工作区相对文件链接按本地文件打开，不再当作域名拼成 https 浏览器地址', () => {
+  const ws = '/Users/bollo/workspaces/gs-cloud/tax-otf';
+  const href = 'patch-comprehensive/output/Cloud60OTF20261216RE个税算税底稿与人员信息报送补丁.gs';
+  assert.equal(resolveLocalFileLink(href, ws), href);
+  // URL 编码的中文文件名要解码后交给预览面板
+  assert.equal(resolveLocalFileLink('patch-comprehensive/output/%E8%A1%A5%E4%B8%81.gs', ws), 'patch-comprehensive/output/补丁.gs');
+  // 工作区内绝对路径和 file:// 同样按本地文件处理
+  assert.equal(resolveLocalFileLink(`${ws}/output/a.gs`, ws), `${ws}/output/a.gs`);
+  assert.equal(resolveLocalFileLink('file:///Users/bollo/out/a%20b.gs', ws), '/Users/bollo/out/a b.gs');
+  // 显式网页链接、裸域名、同源根相对地址仍走原逻辑
+  assert.equal(resolveLocalFileLink('https://example.com/a.gs', ws), null);
+  assert.equal(resolveLocalFileLink('example.com/docs', ws), null);
+  assert.equal(resolveLocalFileLink('/api/fs/file', ws), null);
+  // 无路径的单文件相对链接（如 README.md）也是本地文件
+  assert.equal(resolveLocalFileLink('README.md', ws), 'README.md');
 });
 
 console.log(`\npreview-files: ${pass}/${total} passed`);

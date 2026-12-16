@@ -31,6 +31,68 @@ export function basenameOf(p: string): string {
   return p.split(/[\\/]/).pop() || p;
 }
 
+/** 常见顶级域名：用来区分 `example.com/docs` 这类裸网址和 `dir/file.gs` 这类本地相对路径 */
+const COMMON_TLDS = new Set([
+  'com', 'cn', 'net', 'org', 'io', 'dev', 'app', 'me', 'co', 'cc', 'tv', 'ai',
+  'info', 'biz', 'xyz', 'top', 'site', 'online', 'tech', 'store', 'shop', 'pro', 'club', 'vip',
+  'gov', 'edu', 'mil', 'int', 'mobi', 'asia', 'hk', 'tw', 'jp', 'uk', 'de', 'fr', 'ru', 'au', 'ca', 'us', 'in', 'sg', 'kr',
+]);
+const FILE_EXT_RE = /\.[a-z0-9][a-z0-9_-]{0,15}$/i;
+const LOCAL_ABS_RE = /^(?:[a-z]:[\\/]|\/(?:Users|home|Volumes|private|tmp|var|mnt|opt|srv|data)\/)/i;
+
+function decodeHrefPath(raw: string): string {
+  // 只解 URL 编码片段；裸 % 或非法编码保持原样，避免 decodeURIComponent 抛错
+  if (!/%[0-9a-f]{2}/i.test(raw)) return raw;
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+
+function isDomainLike(segment: string): boolean {
+  const host = segment.replace(/:\d+$/, '');
+  if (/^localhost$/i.test(host)) return true;
+  const m = /^(?:[a-z0-9-]+\.)+([a-z]{2,})$/i.exec(host);
+  return !!m && COMMON_TLDS.has(m[1].toLowerCase());
+}
+
+/**
+ * 把聊天正文里指向本机文件的链接解析成预览面板可用的路径；返回 null 表示按普通网址处理。
+ *
+ * Agent 常把产物写成工作区相对路径链接（如 `[补丁](patch-comprehensive/output/xxx.gs)`），
+ * 这类 href 没有协议头。之前交给 normalizeBrowserUrl 会补成 `https://patch-comprehensive/...`
+ * 打开空白浏览器页（2026-12-16 用户报的）。这里负责识别 `file://`、本机绝对路径、
+ * 相对路径文件链接，交给右侧文件预览面板打开，而不是当域名补全。
+ */
+export function resolveLocalFileLink(href: string, workspace?: string | null): string | null {
+  const raw = (href ?? '').trim();
+  if (!raw) return null;
+  if (/^file:/i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      let p = decodeURIComponent(u.pathname);
+      if (/^\/[a-z]:\//i.test(p)) p = p.slice(1); // file:///C:/x → C:/x
+      return p || null;
+    } catch { return null; }
+  }
+  // 显式协议（http/https/mailto/...）、协议相对地址、锚点、查询串都不是本地文件
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|[#?])/i.test(raw)) return null;
+
+  const path = decodeHrefPath(raw);
+  if (LOCAL_ABS_RE.test(path)) return path;
+
+  const ws = (workspace || '').replace(/[\\/]+$/, '');
+  if (path.startsWith('/')) {
+    // 工作区内的绝对路径；其它根相对路径（/api/...、/assets/...）仍按同源地址放行
+    return ws && (path === ws || path.startsWith(`${ws}/`) || path.startsWith(`${ws}\\`)) ? path : null;
+  }
+
+  if (/^\.{1,2}[\\/]/.test(path)) return path;
+  const segments = path.replace(/\\/g, '/').split('/');
+  const last = segments[segments.length - 1] || '';
+  if (!FILE_EXT_RE.test(last)) return null;
+  // 首段像域名（example.com/docs/a.md、localhost:3000）时别抢内置浏览器
+  if (isDomainLike(segments[0])) return null;
+  return path;
+}
+
 /** 归一化路径用于去重比较：去掉前导 ./ 并统一斜杠；若在 root 下则统一转为相对路径，避免同一文件因绝对/相对写法重复 */
 function normPathKey(p: string, root?: string): string {
   const s = p.replace(/\\/g, '/').replace(/^\.\//, '');

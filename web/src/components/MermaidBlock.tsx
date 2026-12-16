@@ -19,6 +19,9 @@ function getMermaid() {
         suppressErrorRendering: true,
         // base 主题 + Paw 浅色品牌调色板：柔蓝灰节点 / 清爽子图 / 清晰文字对比度
         theme: 'base',
+        // 关闭 htmlLabels（改用原生 SVG <text> 按实际 getBBox 撑开节点宽度），
+        // 避免 Mermaid 12 对无空格中文长标签按 200px wrappingWidth 截断裁剪，也避免 .answer 字体样式侵入 foreignObject
+        htmlLabels: false,
         themeVariables: {
           background: '#ffffff',
           primaryColor: '#eff6ff',
@@ -45,10 +48,11 @@ function getMermaid() {
         },
         flowchart: {
           curve: 'basis',
-          htmlLabels: true,
+          htmlLabels: false,
+          wrappingWidth: 360,
           nodeSpacing: 38,
           rankSpacing: 46,
-          padding: 14,
+          padding: 16,
         },
         sequence: {
           diagramMarginX: 24,

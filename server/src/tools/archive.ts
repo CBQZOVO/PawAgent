@@ -308,7 +308,14 @@ async function archiveList(args: Record<string, unknown>, workspace?: string | n
   return header + '\n' + lines.join('\n') + (omitted > 0 ? `\n…[省略 ${omitted} 条，可用 filter 或 max_entries 继续查看]` : '');
 }
 
+function detectUtf16Bom(data: Buffer): 'utf-16le' | 'utf-16be' | null {
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) return 'utf-16le';
+  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) return 'utf-16be';
+  return null;
+}
+
 function isBinaryBuffer(data: Buffer): boolean {
+  if (detectUtf16Bom(data)) return false;
   const sample = data.subarray(0, 4096);
   if (sample.includes(0)) return true;
   let ctrl = 0;
@@ -349,7 +356,10 @@ async function archiveRead(args: Record<string, unknown>, workspace?: string | n
     return `${label}\n二进制条目，base64：\n${data.toString('base64')}`;
   }
 
-  const fullText = decodeName(data, false, encoding);
+  const utf16Bom = detectUtf16Bom(data);
+  const fullText = utf16Bom
+    ? new TextDecoder(utf16Bom).decode(data.subarray(2)).replace(/\r\n/g, '\n')
+    : decodeName(data, false, encoding);
   const hasLinePagination = args.offset !== undefined || args.limit !== undefined;
   if (hasLinePagination) {
     const allLines = fullText.split('\n');

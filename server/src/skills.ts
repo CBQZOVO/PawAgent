@@ -110,23 +110,30 @@ export async function loadSkills(workspace?: string | null): Promise<SkillInfo[]
   return skills;
 }
 
-/** 读指定 skill 的 SKILL.md 全文（去掉 frontmatter），用于用户选中后注入。
- *  同名时优先读取项目级（.paw/skills → .agents/skills → ~/.paw/skill）。 */
-export async function loadSkillContent(id: string, workspace?: string | null): Promise<string | null> {
+/** 读指定 skill 的 SKILL.md 全文及其所在目录，供 load_skill 附带绝对 base_dir 避免模型猜错 ~/.paw/skills 路径 */
+export async function loadSkillWithMeta(id: string, workspace?: string | null): Promise<{ content: string; baseDir: string } | null> {
   // id 是目录名，防路径穿越：不允许斜杠和 ..，其余（含中文）都可以
   if (!/^[\w\u4e00-\u9fa5.-]+$/.test(id) || id.includes('..')) return null;
   const { roots } = await resolveSkillRoots(workspace);
   for (let i = roots.length - 1; i >= 0; i--) {
+    const baseDir = path.join(roots[i].dir, id);
     try {
-      let text = await readFile(path.join(roots[i].dir, id, 'SKILL.md'), 'utf-8');
+      let text = await readFile(path.join(baseDir, 'SKILL.md'), 'utf-8');
       if (text.startsWith('---')) {
         const end = text.indexOf('\n---', 3);
         if (end >= 0) text = text.slice(end + 4).trimStart();
       }
-      return text.trim();
+      return { content: text.trim(), baseDir };
     } catch { /* 当前层级没有，继续往下一层找 */ }
   }
   return null;
+}
+
+/** 读指定 skill 的 SKILL.md 全文（去掉 frontmatter），用于用户选中后注入。
+ *  同名时优先读取项目级（.paw/skills → .agents/skills → ~/.paw/skill）。 */
+export async function loadSkillContent(id: string, workspace?: string | null): Promise<string | null> {
+  const res = await loadSkillWithMeta(id, workspace);
+  return res ? res.content : null;
 }
 
 /** 生成注入到 user-context 的 <available_skills> 块（复用清单缓存的 mtime 指纹） */

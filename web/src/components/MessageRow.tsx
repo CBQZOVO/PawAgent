@@ -472,7 +472,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
           <button className="action-btn" onClick={copy} title={copied ? '已复制' : '复制'}>
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
-          {(m.model || fallbackModel) && <span className="action-model">🐾 {m.model || fallbackModel}</span>}
+          {(m.model || fallbackModel) && <span className="action-model">{m.model || fallbackModel}</span>}
         </div>
       ) : m.stopped ? (
         <div className="thinking stopped-hint">已停止生成</div>

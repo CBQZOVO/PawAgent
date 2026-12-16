@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Search, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, X } from 'lucide-react';
 import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
@@ -26,6 +26,7 @@ import MemoryPage from './components/MemoryPage';
 import DatabasePage from './components/DatabasePage';
 import PluginPageView, { type PluginBridgeAction } from './components/PluginPageView';
 import AgentFilePanel, { collectPreviewFiles, type PreviewFile } from './components/AgentFilePanel';
+import { resolveLocalFileLink } from './lib/preview-files';
 import type { TaskRunWithName } from './api/client';
 import IdePanel from './components/IdePanel';
 import WorktreeMergeModal from './components/WorktreeMergeModal';
@@ -483,6 +484,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 之前会从 localStorage 捡上次的目录，导致没选工作区切 IDE 也会被塞进某个项目里
   // （2026-11-22 用户报「为什么给我打开了第一个工作区」）。
   const [ideRoot, setIdeRoot] = useState<string | null>(null);
+  // 链接点击拦截里要读当前会话工作区；用 ref 避免流式更新 sessions 时反复解绑/重绑捕获监听
+  const linkWorkspaceRef = useRef('');
+  linkWorkspaceRef.current = sessions.find((s) => s.id === activeId)?.workspace || ideRoot || '';
   // IDE：聊天列宽（可拖，最小 460 保证气泡不被压扁）、全屏覆盖态、侧栏折叠
   const [chatWidth, setChatWidth] = useState(() => storedWidth('paw-ide-chat', CHAT_DEFAULT, CHAT_MIN, 1600));
   const [chatMax, setChatMax] = useState(false);
@@ -587,10 +591,21 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       const a = el?.closest?.('a[href]') as HTMLAnchorElement | null;
-      // 放行内置浏览器内部、显式 download 链接（如「导出会话 JSON」）以及同源相对路径/blob/data/锚点链接
+      // 放行内置浏览器内部、显式 download 链接（如「导出会话 JSON」）以及 blob/data/锚点链接
       if (!a || a.closest('.browser-panel') || a.hasAttribute('download')) return;
       const href = a.getAttribute('href')?.trim();
-      if (!href || href.startsWith('/') || href.startsWith('#') || /^(blob|data|mailto|tel):/i.test(href)) return;
+      if (!href || href.startsWith('#') || /^(blob|data|mailto|tel):/i.test(href)) return;
+      // 指向本机文件的链接（Agent 常写工作区相对路径）走右侧文件预览面板，不能当域名补全成 https 打开浏览器
+      const localFile = resolveLocalFileLink(href, linkWorkspaceRef.current);
+      if (localFile) {
+        e.preventDefault();
+        setBrowserOpen(false);
+        setWidgetPanel(null);
+        setFilePanelOpen(true);
+        setPreviewRequest({ id: Date.now() + Math.random(), path: localFile });
+        return;
+      }
+      if (href.startsWith('/')) return;
       const url = normalizeBrowserUrl(href);
       if (!url) return;
       e.preventDefault();
@@ -1456,6 +1471,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 长会话（那个跑崩的有 167 个工具卡片）全量渲染时，每帧流式更新都要 diff 整棵树，
   // 是白屏（Blink 堆 Fatal）的主要压力来源。
   const msgTotal = active?.messages.length ?? 0;
+  const showStarters = msgTotal === 0 && !active?.handoffFrom && !btwState;
   // 直接反向查找，避免每帧为几千条消息分配并反转一个新数组
   const contextTurn = active ? active.messages.findLast((m) => m.role === 'user') : undefined;
   const contextLive = activeId ? contextReadings.get(activeId) : undefined;
@@ -2385,14 +2401,15 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         {mode === 'ide' && !chatMax && (
           <div className="col-resizer chat-resizer" title="拖动调整对话区宽度（双击还原）" {...chatResize} />
         )}
-        <div className="chat-col" ref={chatColRef} style={mode === 'ide' && !chatMax ? { flexBasis: chatWidth } : undefined}>
+        <div className={'chat-col' + (msgTotal === 0 ? ' is-empty' : '')} ref={chatColRef} style={mode === 'ide' && !chatMax ? { flexBasis: chatWidth } : undefined}>
         <header className="topbar">
-          <Tips label={sideCollapsed ? '展开侧栏' : '收起侧栏'}>
-            <button className="topbar-icon topbar-side-toggle" aria-label={sideCollapsed ? '展开侧栏' : '收起侧栏'}
-              onClick={toggleSide}>
-              {sideCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-            </button>
-          </Tips>
+          {sideCollapsed && (
+            <Tips label="展开侧栏">
+              <button className="topbar-icon topbar-side-toggle" aria-label="展开侧栏" onClick={toggleSide}>
+                <PanelLeftOpen size={18} />
+              </button>
+            </Tips>
+          )}
           {(active?.source === 'subagent' || active?.parentId) && (
             <button className="topbar-back" title="返回主会话" onClick={() => void returnFromSubagent()}>
               <ArrowLeft size={13} /> 返回主会话
@@ -2445,21 +2462,23 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             <button
               type="button"
               className="topbar-merge-btn"
+              aria-label={`合回 ${active.worktreeBaseBranch || '主分支'}`}
               disabled={allRunningIds.has(active.id)}
               title={`预检并将隔离分支 ${active.worktreeBranch} 合回 ${active.worktreeBaseBranch || '主分支'}`}
               onClick={() => setMergeModalSessionId(active.id)}
             >
-              <GitMerge size={13} /> 合回 {active.worktreeBaseBranch || '主分支'}
+              <GitMerge size={15} /><span>合回 {active.worktreeBaseBranch || '主分支'}</span>
             </button>
           )}
           {active && !active.spawnedFrom && !active.parentId && active.source !== 'subagent' && (active.worktreeSource || active.workspace || ideRoot) && (
             <button
               type="button"
               className="topbar-spawn-btn"
+              aria-label="派生并行任务"
               title="从当前会话派生一个独立的 worktree 并行任务在后台执行"
               onClick={() => setSpawnModalOpen(true)}
             >
-              <GitBranch size={13} /> 派生并行任务
+              <GitBranch size={15} /><span>派生并行任务</span>
             </button>
           )}
           {active?.permission?.mode === 'plan' && (
@@ -2535,41 +2554,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               e.preventDefault();
               void filesFromDataTransfer(e.dataTransfer).then((files) => { if (files.length) void addFiles(files); });
             }}>
-            {!active || active.messages.length === 0 ? (
+            {!active || msgTotal === 0 ? (
               <div className="empty">
-                <div className="empty-badge" aria-hidden="true"><span>🐾</span></div>
-                <h1>{active?.handoffFrom ? `继续推进「${active.title}」` : '嗨，我是 Paw'}</h1>
-                <p>
-                  {active?.handoffFrom
-                    ? '交接单已准备就绪，在下方检视或补充你的下一步指令即可无缝继续。'
-                    : '读代码、查资料、跑命令、调接口与管理长任务——随时吩咐。'}
-                </p>
-                {!active?.handoffFrom && (
-                  <div className="empty-prompts">
-                    {[
-                      { title: '梳理项目结构', desc: '快速定位核心模块与调用链路', text: '帮我梳理当前工作区的项目目录结构和核心代码入口' },
-                      { title: '排查代码或报错', desc: '定位根因并给出最小修复方案', text: '帮我分析下面这段报错的原因并给出修复建议：\n' },
-                      { title: '联网调研对比', desc: '检索最新资料并附可核对来源', text: '帮我上网调研并对比以下方案的优缺点：' },
-                      { title: '整理今日日志', desc: '汇总近期工作进展与待办事项', text: '帮我查看最近的工作日志和记忆，整理一份今日进展摘要' },
-                    ].map((p) => (
-                      <button
-                        key={p.title}
-                        type="button"
-                        className="empty-prompt-card"
-                        onClick={() => {
-                          const cur = inputRef.current || '';
-                          const next = cur.trim() ? `${cur}\n${p.text}` : p.text;
-                          inputRef.current = next;
-                          setInput(next);
-                          setTimeout(() => focusRef.current?.focus(), 20);
-                        }}
-                      >
-                        <strong>{p.title}</strong>
-                        <span>{p.desc}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <PawPrint className="empty-mark" size={36} strokeWidth={1.8} aria-hidden="true" />
+                <h1>{active?.handoffFrom ? `继续推进「${active.title}」` : '今天想做点什么？'}</h1>
+                {active?.handoffFrom && <p>交接单已准备就绪，在下方检查或补充下一步指令。</p>}
               </div>
             ) : (
               <>
@@ -2703,6 +2692,33 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           onDeleteQueued={deleteQueued}
           onSend={send} onStop={stop}
         />
+        {showStarters && (
+          <div className="empty-prompts">
+            {[
+              { icon: FolderTree, title: '梳理项目结构', desc: '快速定位核心模块与调用链路', text: '帮我梳理当前工作区的项目目录结构和核心代码入口' },
+              { icon: SquareTerminal, title: '排查代码或报错', desc: '定位根因并给出最小修复方案', text: '帮我分析下面这段报错的原因并给出修复建议：\n' },
+              { icon: Globe, title: '联网调研对比', desc: '检索最新资料并附可核对来源', text: '帮我上网调研并对比以下方案的优缺点：' },
+              { icon: FileText, title: '整理今日日志', desc: '汇总近期工作进展与待办事项', text: '帮我查看最近的工作日志和记忆，整理一份今日进展摘要' },
+            ].map(({ icon: Icon, title, desc, text }) => (
+              <button
+                key={title}
+                title={desc}
+                type="button"
+                className="empty-prompt-card"
+                onClick={() => {
+                  const cur = inputRef.current || '';
+                  const next = cur.trim() ? `${cur}\n${text}` : text;
+                  inputRef.current = next;
+                  setInput(next);
+                  setTimeout(() => focusRef.current?.focus(), 20);
+                }}
+              >
+                <Icon size={18} strokeWidth={1.7} aria-hidden="true" />
+                {title}
+              </button>
+            ))}
+          </div>
+        )}
         </div>
         {widgetPanel && !browserOpen && (
           <>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, FolderPlus, FolderOpen, Pencil, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronDown, FolderPlus, FolderOpen, Pencil, Plus, Search, X } from 'lucide-react';
 import { getWorkspace, setWorkspace, removeWorkspace as removeWorkspaceApi, pickWorkspaceFolder, WORKSPACE_CHANGED, type WorkspaceInfo } from '../api/client';
 import Tips from './Tips';
 import { useImeGuard } from '../lib/ime';
@@ -60,9 +60,10 @@ export default function WorkspacePicker({ variant = 'chip' }: { variant?: 'plus'
           <button className="ws-add-btn" aria-label="添加工作区" onClick={() => void pickFolder()}><Plus size={16} strokeWidth={2.2} /></button>
         </Tips>
       ) : (
-        <button className={'ws-chip' + (info?.root ? ' set' : '')} onClick={() => setOpen((v) => !v)} title={info?.root || '切换工作区'}>
+        <button className={'ws-chip' + (info?.root ? ' set' : '')} aria-expanded={open} onClick={() => setOpen((v) => !v)} title={info?.root || '切换工作区'}>
           <FolderOpen size={13} />
           <span>{info?.root ? basename(info.root) : '工作区'}</span>
+          <ChevronDown size={13} aria-hidden="true" />
         </button>
       )}
       {open && (

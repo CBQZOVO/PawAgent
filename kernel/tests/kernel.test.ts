@@ -10,6 +10,7 @@ import {
   detectPrematureStop,
   inspectContext,
   compactMessages,
+  deriveSubagentDisplayName,
   type AgentEvent,
   type ChatMessage,
   type StreamChatFn,
@@ -487,6 +488,11 @@ assert.equal(rtRes.isError, false);
     '思考内容原样透传',
   );
   assert.ok(forwarded.some((e) => e.type === 'tool_start'), '工具事件仍正常透传');
+
+  // 回归：子代理未传 description 或与代理名相同时自动从 prompt 首句提取短标题，避免满屏 code-review · code-review
+  assert.equal(deriveSubagentDisplayName(undefined, 'code-review', '【审查】核对补丁包 XML 与事务边界。顺便看下日志'), '核对补丁包 XML 与事务边界');
+  assert.equal(deriveSubagentDisplayName('code-review', 'code-review', '# 检查算税取数接口\n详细内容'), '检查算税取数接口');
+  assert.equal(deriveSubagentDisplayName('自定义标题', 'code-review', '任意任务'), '自定义标题');
 
   // 验收：子代理启动即落初始子会话，运行过程中也同步中间快照（支持运行中点开查看实时详情）
   const savedSnapshots: Array<{ msgCount: number; blocks: number; hasFinalText: boolean }> = [];

@@ -121,4 +121,12 @@ test('Mermaid 导出 PNG：正确解析 viewBox 尺寸、生成合法文件名�
   assert.match(src, /title="导出高清 PNG 图片"/, '工具栏应提供导出 PNG 按钮');
 });
 
+test('回归：Mermaid 流程图禁用 htmlLabels 并隔离 .answer 样式，避免中文长标签被 200px 裁剪显示不全', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/components/MermaidBlock.tsx', import.meta.url)), 'utf-8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
+  assert.match(src, /htmlLabels:\s*false/, '应关闭 htmlLabels，使用原生 SVG getBBox 精确撑开节点宽度');
+  assert.doesNotMatch(src, /htmlLabels:\s*true/, '不能保留 htmlLabels: true 导致无空格中文被 200px foreignObject 裁切');
+  assert.match(css, /\.mermaid-stage p,\s*\.mermaid-lightbox-stage p\s*\{\s*margin:\s*0;\s*\}/, '必须重置 Mermaid 容器内 p 的外边距，避免 .answer p 侵入');
+});
+
 console.log(`${pass}/${total} 通过`);

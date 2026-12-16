@@ -29,7 +29,7 @@ export default function TodoCard({ tool, busy, stopped }: CardProps) {
       </button>
       {open && (
         <div className="todo-body">
-          <div className="todo-progress"><div className="todo-progress-fill" style={{ width: `${pct}%` }} /></div>
+          <div className="todo-progress"><div className={'todo-progress-fill' + (pct >= 100 ? ' is-done' : '')} style={{ width: `${pct}%` }} /></div>
           {todos.map((t, i) => {
             const item = t as { id?: string; content?: string; status?: string; dependsOn?: string[] };
             return (

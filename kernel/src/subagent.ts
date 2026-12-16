@@ -101,6 +101,23 @@ function roundsFor(def: SubagentDef): number | undefined {
   return def.maxRounds && def.maxRounds > 0 ? def.maxRounds : undefined;
 }
 
+/** 为子代理生成可读短名：未传 description 或与代理类型同名时，自动从 prompt 首句提取，避免满屏 `code-review · code-review` */
+export function deriveSubagentDisplayName(
+  description: string | undefined,
+  agentName: string,
+  prompt: string,
+): string {
+  const desc = (description || '').trim();
+  if (desc && desc !== agentName) return desc.slice(0, 40);
+  const firstLine = prompt
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[#>*\-\s]+/, '').replace(/^【[^】]{1,12}】\s*/, '').trim())
+    .find(Boolean);
+  if (!firstLine) return agentName.slice(0, 40);
+  const clause = firstLine.split(/[。！？!?;；]/)[0]?.trim() || firstLine;
+  return clause.slice(0, 28) || agentName.slice(0, 40);
+}
+
 export async function runSubagent(
   args: SubagentArgs,
   toolCallId: string,
@@ -118,7 +135,7 @@ export async function runSubagent(
   }
 
   const runId = `sub-${uid()}`;
-  const shortName = String(args.description || name).slice(0, 40);
+  const shortName = deriveSubagentDisplayName(args.description, def.name, prompt);
   const maxRounds = roundsFor(def);
   const emit = opts.emit || (() => {});
   const t0 = Date.now();

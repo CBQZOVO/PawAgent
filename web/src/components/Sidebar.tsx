@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom';
 import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
   Database, Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
-  MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plug, Plus,
-  Search, Shield, Sparkles, Trash2, X,
+  MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PawPrint, Plug,
+  Search, Shield, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react';
 import type { Session, SessionPermission, SessionSearchResult } from '@paw/shared';
 import { getWorkspace, searchSessionsApi, setWorkspace, WORKSPACE_CHANGED, type PluginPageInfo, type SearchProvider, type WorkspaceInfo } from '../api/client';
@@ -18,8 +18,8 @@ import { groupTasksByWorkspace, summarizeTaskCounts, type SessionTaskStatus } fr
 import { buildInboxItems, type InboxItemKind } from '../lib/inbox';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 
-/** 侧栏宽度：Agent 默认 260px；IDE 模式固定 360px 起步，可拖到 440px */
-const SIDE_DEFAULT_WIDTH = 260;
+/** 侧栏宽度：Agent 默认 304px；IDE 模式固定 360px 起步，可拖到 440px */
+const SIDE_DEFAULT_WIDTH = 304;
 const SIDE_MIN_WIDTH = 220;
 const SIDE_MAX_WIDTH = 560;
 export const SIDE_IDE_WIDTH = 360;
@@ -174,9 +174,11 @@ function Sidebar({
     try { localStorage.setItem(SIDE_VIEW_KEY, v); } catch { /* ignore */ }
   };
   const [wsInfo, setWsInfo] = useState<WorkspaceInfo | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<{ key: string; left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -553,60 +555,96 @@ function Sidebar({
       <div className="side-head">
         <div className="side-top">
           <div className="brand">
-            <span className="brand-mark">🐾</span>
+            <PawPrint size={20} strokeWidth={2} aria-hidden="true" />
             <span>Paw</span>
           </div>
-          <button className="side-collapse-btn" aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-            title={collapsed ? '展开侧栏' : '收起侧栏'} onClick={onToggleCollapse}>
-            {collapsed ? <PanelLeftOpen size={16} strokeWidth={2.1} /> : <PanelLeftClose size={16} strokeWidth={2.1} />}
-          </button>
+          <div className="side-top-actions">
+            <Tips label={searchOpen ? '收起搜索' : '搜索会话与消息'}>
+              <button
+                type="button"
+                className={'side-head-icon' + (searchOpen || searchQuery ? ' active' : '')}
+                aria-label="搜索会话与消息"
+                onClick={() => {
+                  if (searchOpen && !searchQuery) {
+                    setSearchOpen(false);
+                  } else {
+                    setSearchOpen(true);
+                    setTimeout(() => searchInputRef.current?.focus(), 0);
+                  }
+                }}
+              >
+                <Search size={18} strokeWidth={1.9} />
+              </button>
+            </Tips>
+            {onImportSessions && (
+              <>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) onImportSessions(file);
+                  }}
+                />
+                <Tips label="导入会话 JSON">
+                  <button
+                    type="button"
+                    className="side-head-icon"
+                    aria-label="导入会话"
+                    onClick={() => importInputRef.current?.click()}
+                  >
+                    <Import size={18} strokeWidth={1.9} />
+                  </button>
+                </Tips>
+              </>
+            )}
+            <Tips label={collapsed ? '展开侧栏' : '收起侧栏'}>
+              <button className="side-head-icon" aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+                onClick={onToggleCollapse}>
+                {collapsed ? <PanelLeftOpen size={18} strokeWidth={1.9} /> : <PanelLeftClose size={18} strokeWidth={1.9} />}
+              </button>
+            </Tips>
+          </div>
         </div>
         <div className="side-new-row">
           <button className="new-btn" onClick={onNew}>
-            <Plus size={15} /> 新会话
+            <SquarePen size={18} strokeWidth={1.9} />
+            <span>新会话</span>
           </button>
-          {onImportSessions && (
-            <>
-              <input
-                ref={importInputRef}
-                type="file"
-                accept=".json,application/json"
-                hidden
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (file) onImportSessions(file);
-                }}
-              />
-              <Tips label="导入会话 JSON">
-                <button
-                  type="button"
-                  className="side-import-btn"
-                  aria-label="导入会话"
-                  onClick={() => importInputRef.current?.click()}
-                >
-                  <Import size={15} />
-                </button>
-              </Tips>
-            </>
-          )}
         </div>
-        <div className="side-search">
-          <Search size={13} className="side-search-icon" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && searchQuery) setSearchQuery(''); }}
-            placeholder="搜索会话与消息…"
-            aria-label="搜索会话与历史消息"
-          />
-          {searchQuery && (
-            <button type="button" className="side-search-clear" aria-label="清空搜索" onClick={() => setSearchQuery('')}>
+        {(searchOpen || searchQuery) && (
+          <div className="side-search">
+            <Search size={13} className="side-search-icon" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (searchQuery) setSearchQuery('');
+                  else setSearchOpen(false);
+                }
+              }}
+              placeholder="搜索会话与消息…"
+              aria-label="搜索会话与历史消息"
+            />
+            <button
+              type="button"
+              className="side-search-clear"
+              aria-label={searchQuery ? '清空搜索' : '关闭搜索'}
+              onClick={() => {
+                if (searchQuery) setSearchQuery('');
+                else setSearchOpen(false);
+              }}
+            >
               <X size={12} />
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
       {!trimmedQuery && (
         <div className="side-fixed-nav">
@@ -616,13 +654,12 @@ function Sidebar({
             onClick={toggleNavOpen}
             aria-expanded={navOpen}
           >
-            <ChevronDown size={13} className={'side-nav-chev' + (navOpen ? '' : ' collapsed')} />
+            <LayoutGrid size={18} strokeWidth={1.8} />
             <span>工具与自动化</span>
-            {!navOpen && navItems.find((i) => i.active) ? (
+            {!navOpen && navItems.find((i) => i.active) && (
               <span className="side-nav-active-pill">{navItems.find((i) => i.active)!.label}</span>
-            ) : (
-              <span className="side-nav-count">{navItems.length}</span>
             )}
+            <ChevronDown size={15} className={'side-nav-chev' + (navOpen ? '' : ' collapsed')} />
           </button>
           {navOpen && (
             <div className="side-nav-list">
@@ -668,7 +705,7 @@ function Sidebar({
               className={'side-view-btn' + (sideView === 'tasks' ? ' active' : '')}
               onClick={() => changeSideView('tasks')}
             >
-              <ListTodo size={13} /> 任务
+              <ListTodo size={16} /> 任务
               {activeTaskCount > 0 && (
                 <span className={'side-view-badge' + (taskCounts.waiting > 0 ? ' waiting' : '')}>
                   {activeTaskCount}
@@ -682,7 +719,7 @@ function Sidebar({
               className={'side-view-btn' + (sideView === 'inbox' ? ' active' : '')}
               onClick={() => changeSideView('inbox')}
             >
-              <Inbox size={13} /> 收件箱
+              <Inbox size={16} /> 收件箱
               {inboxItems.length > 0 && (
                 <span className={'side-view-badge' + (inboxUrgentCount > 0 ? ' waiting' : '')}>
                   {inboxItems.length}
@@ -820,25 +857,41 @@ function Sidebar({
         ) : (
           <div className="task-board">
             <div className="task-board-top">
-              <div className="task-board-filters" role="group" aria-label="任务状态筛选">
-                {([
+              {(() => {
+                const hasSpecialStatus = taskCounts.running > 0 || taskCounts.waiting > 0 || taskCounts.error > 0 || taskFilter !== 'all';
+                if (!hasSpecialStatus) {
+                  return (
+                    <div className="task-board-section-title">
+                      <span>项目与会话</span>
+                      {taskCounts.total > 0 && <span className="task-filter-count">{taskCounts.total}</span>}
+                    </div>
+                  );
+                }
+                const pills = ([
                   ['all', '全部', taskCounts.total],
                   ['running', '运行中', taskCounts.running],
                   ['waiting', '待输入', taskCounts.waiting],
                   ['done', '已完成', taskCounts.done],
                   ['error', '出错', taskCounts.error],
-                ] as Array<[SessionTaskStatus | 'all', string, number]>).map(([k, label, count]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={'task-filter-pill' + (taskFilter === k ? ' active' : '') + (k !== 'all' ? ` st-${k}` : '')}
-                    onClick={() => setTaskFilter(k)}
-                  >
-                    <span>{label}</span>
-                    <span className="task-filter-count">{count}</span>
-                  </button>
-                ))}
-              </div>
+                ] as Array<[SessionTaskStatus | 'all', string, number]>).filter(([k, , count]) =>
+                  k === 'all' || taskFilter === k || count > 0,
+                );
+                return (
+                  <div className="task-board-filters" role="group" aria-label="任务状态筛选">
+                    {pills.map(([k, label, count]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={'task-filter-pill' + (taskFilter === k ? ' active' : '') + (k !== 'all' ? ` st-${k}` : '')}
+                        onClick={() => setTaskFilter(k)}
+                      >
+                        <span>{label}</span>
+                        <span className="task-filter-count">{count}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
               <WorkspacePicker variant="plus" />
             </div>
             {taskGroups.length === 0 ? (
@@ -868,7 +921,7 @@ function Sidebar({
                             : '无工作区会话（把会话拖到这里可移出工作区）'}
                         >
                           <ChevronDown size={13} className={'task-ws-chevron' + (isCollapsed ? ' collapsed' : '')} />
-                          <Folder size={13} />
+                          <Folder size={17} />
                           <span className="ws-folder-name">{group.label}</span>
                           <span className="task-ws-summary">
                             {group.counts.waiting > 0 && <span className="task-mini-pill st-waiting">{group.counts.waiting}待</span>}
@@ -908,21 +961,31 @@ function Sidebar({
                             const busy = runningIds.has(s.id);
                             const mode: SessionPermission['mode'] = s.permission?.mode ?? 'default';
                             const sMenuKey = `session:${s.id}`;
+                            const showIndicator = status !== 'done';
+                            const showMeta = status !== 'done' || Boolean(s.worktreeBranch);
                             return (
                               <div
                                 key={s.id}
                                 role="button"
                                 tabIndex={0}
                                 {...sessionDragProps(s.id)}
-                                className={'task-row' + (s.id === activeId ? ' active' : '') + ` st-${status}` + (sessionDragId === s.id ? ' dragging' : '')}
+                                className={
+                                  'task-row'
+                                  + (s.id === activeId ? ' active' : '')
+                                  + ` st-${status}`
+                                  + (showMeta ? ' has-meta' : ' compact')
+                                  + (sessionDragId === s.id ? ' dragging' : '')
+                                }
                                 onClick={() => onSelect(s.id)}
                                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(s.id); } }}
                               >
-                                <span className="task-row-indicator" aria-label={TASK_STATUS_LABEL[status]}>
-                                  {status === 'running'
-                                    ? <span className="session-spin" />
-                                    : <span className={`task-status-dot st-${status}`} />}
-                                </span>
+                                {showIndicator && (
+                                  <span className="task-row-indicator" aria-label={TASK_STATUS_LABEL[status]}>
+                                    {status === 'running'
+                                      ? <span className="session-spin" />
+                                      : <span className={`task-status-dot st-${status}`} />}
+                                  </span>
+                                )}
                                 <div className="task-row-body">
                                   <div className="task-row-title-row">
                                     <span className="task-row-title">{s.title}</span>
@@ -931,16 +994,23 @@ function Sidebar({
                                         {mode === 'plan' ? <Eye size={11} /> : <Shield size={11} />}
                                       </span>
                                     )}
-                                  </div>
-                                  <div className="task-row-meta">
-                                    <span className={`task-status-tag st-${status}`}>{TASK_STATUS_LABEL[status]}</span>
-                                    {s.worktreeBranch && (
-                                      <span className="task-branch-tag" title={`worktree 隔离分支：${s.worktreeBranch}`}>
-                                        <GitBranch size={10} /> {s.worktreeBranch}
-                                      </span>
+                                    {!showMeta && (
+                                      <span className="task-time task-time-inline">{formatRelTime(s.updatedAt)}</span>
                                     )}
-                                    <span className="task-time">{formatRelTime(s.updatedAt)}</span>
                                   </div>
+                                  {showMeta && (
+                                    <div className="task-row-meta">
+                                      {status !== 'done' && (
+                                        <span className={`task-status-tag st-${status}`}>{TASK_STATUS_LABEL[status]}</span>
+                                      )}
+                                      {s.worktreeBranch && (
+                                        <span className="task-branch-tag" title={`worktree 隔离分支：${s.worktreeBranch}`}>
+                                          <GitBranch size={10} /> {s.worktreeBranch}
+                                        </span>
+                                      )}
+                                      <span className="task-time">{formatRelTime(s.updatedAt)}</span>
+                                    </div>
+                                  )}
                                 </div>
                                 {busy ? (
                                   onStopSession && (

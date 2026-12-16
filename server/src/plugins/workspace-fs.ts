@@ -54,9 +54,18 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
         if (st && st.size > 8 * 1024 * 1024) {
           throw new Error(`文件超过 8MB（${(st.size / 1024 / 1024).toFixed(1)}MB），read_file 不支持整读；请用 run_command 的 head/tail/grep 分段查看`);
         }
-        const full = await readFile(abs, 'utf-8');
-        if (full.includes('\u0000')) {
-          throw new Error(`该文件包含二进制数据（${abs}），read_file 只用于纯文本代码/配置；图片请改用 read_image，Office/PDF 文档请改用 document_text，zip/jar/.skill 请改用 archive_list / archive_read / archive_extract`);
+        const rawBuf = await readFile(abs);
+        let full: string;
+        if (rawBuf.length >= 2 && rawBuf[0] === 0xff && rawBuf[1] === 0xfe) {
+          // UTF-16LE BOM 文本（如 Windows / .NET 生成的 patch.xml）：含 0x00 字节但并非二进制
+          full = new TextDecoder('utf-16le').decode(rawBuf.subarray(2)).replace(/\r\n/g, '\n');
+        } else if (rawBuf.length >= 2 && rawBuf[0] === 0xfe && rawBuf[1] === 0xff) {
+          full = new TextDecoder('utf-16be').decode(rawBuf.subarray(2)).replace(/\r\n/g, '\n');
+        } else {
+          full = rawBuf.toString('utf-8');
+          if (full.includes('\u0000')) {
+            throw new Error(`该文件包含二进制数据（${abs}），read_file 只用于纯文本代码/配置；图片请改用 read_image，Office/PDF 文档请改用 document_text，zip/jar/.skill 请改用 archive_list / archive_read / archive_extract`);
+          }
         }
         const lines = full.split('\n');
         const offset = Math.max(1, Number(args.offset) || 1);

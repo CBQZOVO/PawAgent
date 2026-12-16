@@ -181,13 +181,14 @@ async function createWindow() {
     minHeight: 600,
     title: 'Paw',
     icon: APP_ICON,
-    backgroundColor: '#f3f6fb',
-    // WorkBuddy 同款：隐藏原生标题栏，红绿灯内嵌到侧栏顶部，侧栏背景直达窗口顶
+    // 让原生材质透过网页的透明侧栏，主内容由 .main 自己铺白底。
     ...(process.platform === 'darwin' ? {
+      backgroundColor: '#00000000',
+      vibrancy: 'sidebar',
+      visualEffectState: 'active',
       titleBarStyle: 'hiddenInset',
-      // y=20：54px 高的顶栏里垂直居中（灯高 14），跟标题文字同一条中线
-      trafficLightPosition: { x: 14, y: 20 },
-    } : {}),
+      trafficLightPosition: { x: 14, y: 24 },
+    } : { backgroundColor: '#f3f6fb' }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       backgroundThrottling: false,

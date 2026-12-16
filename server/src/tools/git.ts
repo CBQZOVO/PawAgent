@@ -4,7 +4,7 @@
 // push 通过 git_push 工具提供（不支持 force），revert 通过 git_revert 提供；两者都强制弹授权卡片。
 // 不做 reset --hard 这类改写历史的破坏性操作。
 import { exec } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -166,6 +166,15 @@ function resolveGitTarget(
 ): { cwd: string; file?: string; files?: string[] } {
   const rawFile = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
   const rawFiles = Array.isArray(args.files) ? args.files.map(String).filter(Boolean) : undefined;
+  // 模型常把单个文件路径直接传给 git_log / git_diff 的 path 参数：
+  // 直接当作 exec cwd 会触发 spawn ENOTDIR，自动拆成父目录 + 目标文件。
+  if (explicitPath && existsSync(baseCwd)) {
+    try {
+      if (statSync(baseCwd).isFile()) {
+        return { cwd: path.dirname(baseCwd), file: rawFile || path.basename(baseCwd), files: rawFiles };
+      }
+    } catch { /* ignore stat errors */ }
+  }
   if (explicitPath || existsSync(path.join(baseCwd, '.git'))) {
     return { cwd: baseCwd, file: rawFile, files: rawFiles };
   }

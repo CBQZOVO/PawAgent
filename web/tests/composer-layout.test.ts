@@ -141,7 +141,77 @@ test('happy：侧栏工具菜单可折叠并持久化，工作区分组去外框
   assert.match(css, /\.empty-prompt-card\s*\{[^}]*box-shadow:\s*none/);
   const activeTaskRule = css.split('\n.task-row.active {')[1]?.split('}')[0] ?? '';
   assert.doesNotMatch(activeTaskRule, /inset\s+\d+px\s+0/, '回归：圆角任务行选中态不得使用左侧 inset 阴影导致圆角折弯');
-  assert.match(activeTaskRule, /background:\s*#fff/);
+  assert.match(activeTaskRule, /background:\s*var\(--side-selected\)/);
 });
 
-console.log(`\n${pass}/6 composer-layout tests passed`);
+test('happy：保留轻量导航、无框顶栏、圆形主操作和可折叠侧栏搜索', () => {
+  const sidebarSrc = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  assert.match(css, /\.new-btn\s*\{[^}]*background:\s*transparent/, '新会话入口应为扁平轻量导航行，不使用高饱和渐变块');
+  assert.match(css, /\.send-btn\s*\{[^}]*background:\s*var\(--brand\)/, '发送按钮跟随主色');
+  assert.match(css, /\.topbar-icon\s*\{[^}]*border:\s*1px solid transparent/, '顶栏图标应为无边框幽灵按钮');
+  assert.match(css, /\.chat-col\.is-empty\s+\.messages\s*\{[^}]*justify-content:\s*safe center/, '空会话欢迎态应垂直居中留白');
+  assert.match(sidebarSrc, /const \[searchOpen, setSearchOpen\] = useState\(false\)/, '侧栏搜索栏默认折叠，点击顶栏搜索图标展开');
+});
+
+test('回归：工具进度条不依赖主色，工作区分组带分隔线与树状缩进导轨且行尾操作 hover 显隐', () => {
+  const sidebarSrc = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  const progressRule = css.split('\n.todo-progress-fill {')[1]?.split('}')[0] ?? '';
+  assert.doesNotMatch(progressRule, /var\(--brand\)/, '进度条填充色不应随主色改变');
+  assert.match(css, /\.todo-progress-fill\.is-done\s*\{[^}]*background:\s*#22C55E/, '完成态进度条应呈柔和绿色');
+  assert.match(css, /\.task-ws-group \+ \.task-ws-group\s*\{[^}]*border-top:/, '相邻工作区分组之间应有清晰分隔线');
+  assert.match(css, /\.task-ws-list\s*\{[^}]*border-left:/, '工作区下会话列表应有树状缩进导轨线以区分层级');
+  assert.match(css, /\.task-ws-actions\s*\{[^}]*opacity:\s*0/, '工作区行尾操作按钮默认隐藏，hover 再显现');
+  assert.match(sidebarSrc, /showMeta \? ' has-meta' : ' compact'/, '已完成普通会话行应采用紧凑单行展示');
+});
+
+test('回归：隐藏的项目操作不应占用项目名宽度，展开工具列表后仍能滚动查看会话', () => {
+  const actions = css.split('\n.task-ws-actions {')[1]?.split('}')[0] ?? '';
+  assert.match(actions, /max-width:\s*0/);
+  assert.match(css, /\.task-ws-head:focus-within \.task-ws-actions\s*\{[^}]*max-width:\s*max-content/);
+  const tools = css.split('\n.side-nav-list {')[1]?.split('}')[0] ?? '';
+  assert.match(tools, /max-height:/);
+  assert.match(tools, /overflow-y:\s*auto/);
+});
+
+test('happy：输入框保留模式、模型和发送操作，工作区在下方独立切换', () => {
+  const html = renderComposer();
+  const [editor, footer] = html.split('class="composer-footer"');
+  assert.match(editor!, /composer-mode-group.*model-btn-name.*send-btn/);
+  assert.doesNotMatch(editor!, /class="ws-picker"/);
+  assert.match(footer ?? '', /ws-picker.*ws-chip.*footnote/);
+});
+
+test('回归：侧栏颜色来自窗口背后，不能将渐变画进侧栏或白色对话区', () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
+  assert.match(rule('html.paw-mac'), /background:\s*transparent/);
+  assert.match(rule('.paw-mac .sidebar'), /background:\s*transparent/);
+  assert.match(rule('.sidebar'), /background:\s*var\(--side\)/);
+  assert.match(rule('.main'), /background:\s*var\(--bg\)/);
+  for (const selector of ['.sidebar', '.paw-mac .sidebar', '.chat-col']) {
+    assert.doesNotMatch(rule(selector), /gradient\(/, selector);
+  }
+  assert.match(rule('.bubble'), /background:\s*var\(--bubble-bg\)/);
+});
+
+test('回归：新会话输入框居中后窄分栏中的上下文菜单不能超出窗口上沿', () => {
+  const menu = css.split('\n.chat-col.is-empty .context-meter-menu {')[1]?.split('}')[0] ?? '';
+  assert.match(menu, /max-height:[^;]*vh/);
+  assert.match(menu, /overflow-y:\s*auto/);
+});
+
+test('回归：任务和收件箱胶囊应铺满侧栏内宽、两项等宽且外框清晰', () => {
+  const track = css.split('\n.side-view-switch {')[1]?.split('}')[0] ?? '';
+  assert.doesNotMatch(track, /width:\s*fit-content|align-self:\s*flex-start/);
+  assert.match(track, /margin:\s*\d+px var\(--side-inset\) \d+px/);
+  assert.match(track, /display:\s*grid/);
+  assert.match(track, /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(track, /border:\s*1px solid (?!transparent)/);
+  assert.match(css, /\.side-view-btn\.active\s*\{[^}]*background:\s*var\(--bg\)[^}]*box-shadow:/);
+});
+
+test('回归：侧栏会话选中时不应额外加粗标题', () => {
+  assert.doesNotMatch(css, /\.task-row\.active(?:\s+\.task-row-title)?\s*\{[^}]*font-weight:/);
+  assert.doesNotMatch(css, /\.session-item\.active\b[^{]*\{[^}]*font-weight:/);
+});
+
+console.log(`\n${pass}/14 composer-layout tests passed`);

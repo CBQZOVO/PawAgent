@@ -18,13 +18,13 @@ const LOCAL_SIG = 0x04034b50;
 const CENTRAL_SIG = 0x02014b50;
 const EOCD_SIG = 0x06054b50;
 
-function makeZip(entries: { name: string; text: string; method?: 0 | 8; versionMadeBy?: number; extAttr?: number }[]): Buffer {
+function makeZip(entries: { name: string; text?: string; buf?: Buffer; method?: 0 | 8; versionMadeBy?: number; extAttr?: number }[]): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const e of entries) {
     const name = Buffer.from(e.name, 'utf8');
-    const content = Buffer.from(e.text, 'utf8');
+    const content = e.buf ?? Buffer.from(e.text ?? '', 'utf8');
     const raw = e.method === 8 ? deflateRawSync(content) : content;
     const flags = 0x0800; // UTF-8 文件名，覆盖会话里 unzip 中文乱码的场景
 
@@ -206,6 +206,23 @@ try {
     }, root);
     assert.match(filtered, /config\/app\.yml:2:/);
     assert.ok(!filtered.includes('docs/notes.txt'));
+  });
+
+  await test('回归：UTF-16LE BOM 文本（如 patch.xml）在 archive_read 与 read_file 中正常解码而非误判为二进制', async () => {
+    const xml = '<?xml version="1.0" encoding="utf-16"?>\r\n<Patch name="算税底稿补丁" />\r\n';
+    const utf16Buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
+    const utf16Zip = path.join(root, 'patch.gs');
+    await writeFile(utf16Zip, makeZip([{ name: 'patch.xml', buf: utf16Buf }]));
+    const arcOut = await executeArchiveTool('archive_read', { path: utf16Zip, entry: 'patch.xml', offset: 1, limit: 5 }, root);
+    assert.match(arcOut, /算税底稿补丁/);
+
+    const diskXml = path.join(root, 'patch.xml');
+    await writeFile(diskXml, utf16Buf);
+    const { workspaceFsPlugin } = await import('../src/plugins/workspace-fs.js');
+    const readTool = workspaceFsPlugin.tools?.find((t) => t.schema.name === 'read_file');
+    assert.ok(readTool);
+    const fsOut = await readTool.execute({ path: diskXml, limit: 5 }, 'rf-utf16', { workspace: root });
+    assert.match(String(fsOut), /算税底稿补丁/);
   });
 } finally {
   await rm(root, { recursive: true, force: true });

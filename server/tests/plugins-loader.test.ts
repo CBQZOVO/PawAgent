@@ -157,10 +157,41 @@ try {
   await writeFile(path.join(root, 'secret.yaml'), 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: demo\nstringData:\n  key: value\n');
   assert.match(await dv.execute({ file: 'Dockerfile' }, 'dv2', devopsCtx) as string, /校验通过/);
   assert.match(await kv.execute({ file: 'secret.yaml' }, 'kv2', devopsCtx) as string, /校验通过/);
-  // command 必须真正被消费，不能把 args 当命令执行
+  // command 必须真正被消费，不能把 args 当命令执行；但 docker run 允许省略 command（使用镜像默认 CMD）
   const containerManage = dockerPlugin.tools?.find((t) => t.schema.name === 'docker_container_manage');
   assert.ok(containerManage);
   await assert.rejects(() => containerManage.execute({ action: 'exec', target: 'web', args: ['-la'] }, 'dm1', devopsCtx), /缺少 命令/);
+  const runErr = await containerManage
+    .execute({ action: 'run', image: 'nonexistent-paw-image:0', target: 'paw-test-c', detach: true }, 'dm2', devopsCtx)
+    .then(() => '')
+    .catch((e: Error) => e.message);
+  assert.ok(!/缺少 命令/.test(runErr), `回归：docker_container_manage run 不应因省略 command 报缺少命令，实际：${runErr}`);
+
+  // 回归：git_log 传入单个文件路径时应自动拆成父目录 + 目标文件，不再报 spawn ENOTDIR
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execAsync = promisify(execFile);
+  const gitRepo = path.join(root, 'git-file-log');
+  await mkdir(gitRepo, { recursive: true });
+  await execAsync('git', ['init', '-q', gitRepo]);
+  await execAsync('git', ['-C', gitRepo, 'config', 'user.email', 'test@paw.local']);
+  await execAsync('git', ['-C', gitRepo, 'config', 'user.name', 'paw-test']);
+  const demoFile = path.join(gitRepo, 'Service.java');
+  await writeFile(demoFile, 'class Service {}\n');
+  await execAsync('git', ['-C', gitRepo, 'add', '.']);
+  await execAsync('git', ['-C', gitRepo, 'commit', '-m', 'init service']);
+  const { executeGitTool } = await import('../src/tools/git.js');
+  const logOut = await executeGitTool('git_log', { path: demoFile, count: 5 }, gitRepo);
+  assert.match(logOut, /init service/);
+
+  // 回归：load_skill 返回必须包含技能绝对目录 base_dir，避免模型猜错 ~/.paw/skills 触发 ENOENT
+  const skillDir = path.join(root, '.paw', 'skills', 'demo-skill');
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: Demo Skill\ndescription: demo\n---\n详见 references/guide.md');
+  const { executeSkillTool } = await import('../src/tools/skills.js');
+  const skillOut = await executeSkillTool('load_skill', { name: 'demo-skill' }, root);
+  assert.match(skillOut, new RegExp(`base_dir="${skillDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  assert.match(skillOut, /技能目录：/);
 
   const { evaluateToolPermissionVerdict } = await import('../src/agent/permission.js');
   for (const name of ['docker_compose_manage', 'docker_system_prune', 'k8s_apply', 'k8s_delete']) {

@@ -47,6 +47,7 @@ Paw 按 ADE 的六大核心部件构建完整闭环：
    - **Diff 逐行审查回注**：在 IDE 模式打开文件与 `git HEAD` 的 Diff 视图，点击行号槽或选中代码右键「添加审查评论」，支持跨文件累积并高亮标记已评论行，点「发回会话」自动整理成带相对路径、精准行号与源码片段的反馈消息注入当前会话让 Agent 精准修复。
    - **无污染冲突预检与合回**：worktree 会话顶栏提供「合回 `<baseBranch>`」预检弹窗，使用 `git merge-tree --write-tree` 在纯内存中检测冲突（**绝不污染主仓库工作区**），支持点击变更文件直达 Diff 审查；主仓库有未提交改动或存在冲突时拒绝强合，冲突时一键「同步主分支到当前分支并交由 Agent 解冲突」；默认 **Squash Merge**（支持切换 Merge Commit），合并后可选自动清理 worktree/分支并归档会话。
 6. **逃生口与可插拔生态**
+   - **会话工作区**：点击输入框下方的文件夹名称切换工作区；输入 `@` 引用其他会话，`Shift+Enter` 换行，`Enter` 发送。
    - **ADE / IDE 双模式**：`ADE` 模式专注并行任务编排、异步收件箱与全屏对话统筹；`IDE` 模式展开文件树、Monaco 代码编辑器、Diff 审查、Markdown/图片/PDF/腾讯文档 Office 预览与内置 `node-pty` 真实终端，随时人工接管。
    - **免编译外置插件**：将 `.mjs` 插件放入 `~/.paw/plugins/` 即可热加载，扩展工具、自定义会话部件（Widget）、侧栏页面与后端路由。
    - **生态与自动化**：原生支持 STDIO / HTTP MCP、本地 `SKILL.md`、通用 HTTP 系统连接、统一凭证管理（`0600` 密文隔离、按引用注入与自动脱敏）、工作区记忆/工作日志与定时任务（Cron）。
@@ -70,7 +71,7 @@ pnpm build
 pnpm dev
 ```
 
-1. 打开 http://127.0.0.1:8787 （桌面端执行 `pnpm build && pnpm desktop`）。
+1. 打开 http://127.0.0.1:8787 （桌面端执行 `pnpm build && pnpm desktop`）。macOS 桌面端的侧栏使用系统半透明材质，网页端使用浅色实底。
 2. 首次启动在登录页选择模型平台（内置 Paw / OpenAI / DeepSeek / Kimi / Kimi Code / 硅基流动 / 通义千问 / 腾讯云 TokenHub / 智谱 GLM / MiniMax / 海岳大模型），填入 API Key 即可进入；自建网关选 **「自定义网关…」** 填写 `GATEWAY_URL`。验证通过后自动保存至 `~/.paw/gateway-config.json`，后续免登录。
    > **Kimi Code（会员订阅）**：Key 与 Kimi 开放平台不通用，需从 Kimi Code 会员账号获取。官方要求保持工具真实身份标识，Paw 请求携带 `User-Agent: Paw/1.0`，使用该端点存在被风控的风险，请自行评估。
 3. 在侧栏 **「任务」** 视图点右上角 **「+」** 选一个本地 Git 仓库，即可发起普通会话或点击分组头分支图标开启并行 worktree 会话；顶栏右上角可随时切换 **ADE / IDE** 模式。
