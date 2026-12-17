@@ -386,6 +386,84 @@ ipcMain.handle('paw:notify', (_e, payload) => {
   showSystemNotification(payload);
 });
 
+// 用后台隐藏窗口打开本地腾讯文档 editor_sdk 预览页并分页截图，让没装 LibreOffice 的机器也能视觉核验。
+async function renderOfficePreviewInHiddenWindow({ url, outdir, maxPages = 6, waitMs = 12_000, width = 1280, height = 960 }) {
+  fs.mkdirSync(outdir, { recursive: true });
+  const renderWin = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      offscreen: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  try {
+    await renderWin.loadURL(url);
+    const deadline = Date.now() + waitMs;
+    // 轮询等待 editor_sdk 画布或文档正文渲染完成，避免截到加载中白屏
+    while (Date.now() < deadline) {
+      const ready = await renderWin.webContents.executeJavaScript(`(() => {
+        const canvases = Array.from(document.querySelectorAll('canvas'));
+        const hasCanvas = canvases.some((c) => c.width >= 200 && c.height >= 200);
+        const textLen = (document.body && document.body.innerText ? document.body.innerText.trim().length : 0);
+        const loading = !!document.querySelector('[class*="loading"], [class*="spinner"]');
+        return (hasCanvas || textLen > 20) && !loading;
+      })()`).catch(() => false);
+      if (ready) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await new Promise((r) => setTimeout(r, 600));
+
+    const images = [];
+    let prevHash = '';
+    const isSlide = /\/static\/slide\//.test(url);
+    for (let i = 1; i <= maxPages; i++) {
+      const img = await renderWin.webContents.capturePage();
+      const png = img.toPNG();
+      const hash = require('node:crypto').createHash('md5').update(png).digest('hex');
+      if (i > 1 && hash === prevHash) break;
+      prevHash = hash;
+      const outPath = path.join(outdir, `page-${String(i).padStart(2, '0')}.png`);
+      await fs.promises.writeFile(outPath, png);
+      images.push(outPath);
+      if (i >= maxPages) break;
+
+      // 翻到下一页：PPT 发 PageDown，Word/表格滚动主视口容器
+      if (isSlide) {
+        renderWin.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'PageDown' });
+        renderWin.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'PageDown' });
+        await new Promise((r) => setTimeout(r, 450));
+      } else {
+        const moved = await renderWin.webContents.executeJavaScript(`(() => {
+          const all = [document.scrollingElement, ...Array.from(document.querySelectorAll('div, main, section'))].filter(Boolean);
+          let best = null;
+          let bestDelta = 0;
+          for (const el of all) {
+            const delta = (el.scrollHeight || 0) - (el.clientHeight || 0);
+            if (delta > bestDelta && el.clientHeight >= 200) {
+              bestDelta = delta;
+              best = el;
+            }
+          }
+          if (!best) return false;
+          const before = best.scrollTop;
+          best.scrollTop = Math.min(best.scrollHeight - best.clientHeight, before + Math.round(best.clientHeight * 0.92));
+          return best.scrollTop > before + 4;
+        })()`).catch(() => false);
+        if (!moved) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    return { ok: true, engine: 'editor_sdk', totalCaptured: images.length, images };
+  } finally {
+    if (!renderWin.isDestroyed()) renderWin.destroy();
+  }
+}
+
 let browserBridge = null;
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
@@ -393,6 +471,7 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin') app.dock.setIcon(APP_ICON);
   browserBridge = startBrowserBridge(app, {
     notify: showSystemNotification,
+    onRenderOffice: renderOfficePreviewInHiddenWindow,
     onInterceptUpdate: (state) => {
       if (win && !win.isDestroyed()) win.webContents.send('paw:intercept-update', state);
     },

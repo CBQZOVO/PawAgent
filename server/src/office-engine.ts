@@ -7,7 +7,7 @@
 // - 下载或启动失败只返回明确错误，不抛异常、不阻塞主流程。
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -326,4 +326,80 @@ export function installOfficeEngine(): Promise<OfficeStatus> {
     })().finally(() => { installing = null; });
   }
   return installing;
+}
+
+export type OfficeRenderResult = {
+  ok: boolean;
+  engine: 'editor_sdk';
+  url: string;
+  totalCaptured: number;
+  images: string[];
+};
+
+export type OfficeRenderOptions = {
+  absPath: string;
+  outdir: string;
+  maxPages?: number;
+  waitMs?: number;
+  width?: number;
+  height?: number;
+  bridgeFile?: string;
+};
+
+/**
+ * 通过腾讯文档 editor_sdk + Paw 桌面端隐藏窗口（browser-bridge /render-office）渲染本地文档截图。
+ * 用于未安装 LibreOffice 的机器完成文档视觉核验。
+ */
+export async function renderOfficeViaBridge(opts: OfficeRenderOptions): Promise<OfficeRenderResult> {
+  const url = buildPreviewUrl(opts.absPath, 'readonly');
+  const status = await getOfficeStatus();
+  if (!status.available) {
+    const err = new Error(status.error || 'Office 引擎不可用') as Error & { code?: string };
+    err.code = status.needsDownload ? 'OFFICE_ENGINE_MISSING' : 'OFFICE_ENGINE_UNAVAILABLE';
+    throw err;
+  }
+  const bridgePath = opts.bridgeFile
+    || process.env.PAW_BROWSER_BRIDGE_FILE?.trim()
+    || path.join(officeDataDir(), 'browser-bridge.json');
+  if (!existsSync(bridgePath)) {
+    const err = new Error('Paw 桌面端控制桥未就绪（需在 Paw 桌面应用中运行才能使用隐藏窗口渲染）') as Error & { code?: string };
+    err.code = 'OFFICE_BRIDGE_UNAVAILABLE';
+    throw err;
+  }
+  let bridge: { port?: number; token?: string };
+  try {
+    bridge = JSON.parse(readFileSync(bridgePath, 'utf-8')) as { port?: number; token?: string };
+  } catch (e) {
+    throw new Error(`无法读取桌面端控制桥配置：${(e as Error).message}`);
+  }
+  if (!bridge?.port || !bridge?.token) {
+    throw new Error('桌面端控制桥配置无效（缺少 port 或 token）');
+  }
+  const resp = await fetch(`http://127.0.0.1:${bridge.port}/render-office`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bridge.token}`,
+    },
+    body: JSON.stringify({
+      url,
+      outdir: opts.outdir,
+      maxPages: opts.maxPages ?? 6,
+      waitMs: opts.waitMs ?? 12_000,
+      width: opts.width ?? 1280,
+      height: opts.height ?? 960,
+    }),
+    signal: AbortSignal.timeout((opts.waitMs ?? 12_000) + 15_000),
+  });
+  const data = await resp.json().catch(() => ({})) as { ok?: boolean; error?: string; images?: string[]; totalCaptured?: number };
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.error || `隐藏窗口渲染失败（HTTP ${resp.status}）`);
+  }
+  return {
+    ok: true,
+    engine: 'editor_sdk',
+    url,
+    totalCaptured: data.totalCaptured ?? (data.images?.length || 0),
+    images: data.images || [],
+  };
 }

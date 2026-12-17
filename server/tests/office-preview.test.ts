@@ -7,7 +7,7 @@ import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buildPreviewUrl, downloadOfficeBinary, getOfficeDownloadProgress, getOfficeStatus, installOfficeEngine, resolveOfficeBinary } from '../src/office-engine.js';
+import { buildPreviewUrl, downloadOfficeBinary, getOfficeDownloadProgress, getOfficeStatus, installOfficeEngine, renderOfficeViaBridge, resolveOfficeBinary } from '../src/office-engine.js';
 
 let pass = 0;
 let total = 0;
@@ -336,6 +336,67 @@ try {
       assert.equal((st.mode & 0o111) !== 0, true, '下载后的二进制必须带可执行位');
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  await test('无 LibreOffice 视觉核验：renderOfficeViaBridge 经 editor_sdk 与桌面控制桥返回截图列表', async () => {
+    // 1) 模拟本地 editor_sdk 静态页端口（probeEngine 命中 /static/doc/pc.html）
+    const sdkServer = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body>ok</body></html>');
+    });
+    await new Promise<void>((r) => sdkServer.listen(0, '127.0.0.1', r));
+    const sdkAddr = sdkServer.address();
+    if (!sdkAddr || typeof sdkAddr === 'string') throw new Error('sdk addr unavailable');
+
+    // 2) 模拟桌面端 browser-bridge /render-office
+    let gotAuth = '';
+    let gotBody: { url?: string; outdir?: string; maxPages?: number } = {};
+    const outDir = path.join(root, 'rendered');
+    const bridgeServer = createServer((req, res) => {
+      gotAuth = String(req.headers.authorization || '');
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        gotBody = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as typeof gotBody;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          engine: 'editor_sdk',
+          totalCaptured: 2,
+          images: [path.join(outDir, 'page-01.png'), path.join(outDir, 'page-02.png')],
+        }));
+      });
+    });
+    await new Promise<void>((r) => bridgeServer.listen(0, '127.0.0.1', r));
+    const bridgeAddr = bridgeServer.address();
+    if (!bridgeAddr || typeof bridgeAddr === 'string') throw new Error('bridge addr unavailable');
+
+    const bridgeFile = path.join(root, 'bridge.json');
+    await writeFile(bridgeFile, JSON.stringify({ port: bridgeAddr.port, token: 'secret-token' }));
+    const prevPort = process.env.PAW_OFFICE_PORT;
+    process.env.PAW_OFFICE_PORT = String(sdkAddr.port);
+    try {
+      const sampleDoc = path.join(root, 'demo.docx');
+      await writeFile(sampleDoc, 'stub');
+      const res = await renderOfficeViaBridge({
+        absPath: sampleDoc,
+        outdir: outDir,
+        maxPages: 4,
+        bridgeFile,
+      });
+      assert.equal(res.engine, 'editor_sdk');
+      assert.equal(res.totalCaptured, 2);
+      assert.equal(res.images.length, 2);
+      assert.equal(gotAuth, 'Bearer secret-token');
+      assert.ok(gotBody.url?.startsWith(`http://127.0.0.1:${sdkAddr.port}/static/doc/pc.html?`));
+      assert.equal(gotBody.outdir, outDir);
+      assert.equal(gotBody.maxPages, 4);
+    } finally {
+      if (prevPort === undefined) delete process.env.PAW_OFFICE_PORT;
+      else process.env.PAW_OFFICE_PORT = prevPort;
+      await new Promise<void>((r) => sdkServer.close(() => r()));
+      await new Promise<void>((r) => bridgeServer.close(() => r()));
     }
   });
 

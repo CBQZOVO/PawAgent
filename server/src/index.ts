@@ -119,7 +119,7 @@ import { runTask, startScheduler } from './scheduler.js';
 import { loadSearchConfig, saveSearchKeys, saveSearchProvider, type SearchProviderName } from './tools/web-search.js';
 import { DATA_DIR } from './paths.js';
 import { notifyDone } from './notify.js';
-import { buildPreviewUrl, getOfficeDownloadProgress, getOfficeStatus, installOfficeEngine } from './office-engine.js';
+import { buildPreviewUrl, getOfficeDownloadProgress, getOfficeStatus, installOfficeEngine, renderOfficeViaBridge } from './office-engine.js';
 
 const DEFAULT_GATEWAY_URL = 'https://api.inspurai.cc';
 // 网关配置（GATEWAY_URL / GATEWAY_KEY）统一存于 ~/.paw/gateway-config.json（0600 权限）
@@ -511,6 +511,50 @@ app.get('/api/office/preview', async (c) => {
     }, 503);
   }
   return c.json({ url });
+});
+// 无 LibreOffice 机器的视觉核验通道：通过腾讯文档 editor_sdk + 桌面端隐藏窗口渲染文档截图
+app.post('/api/office/render', async (c) => {
+  const body = await c.req.json().catch(() => ({})) as {
+    path?: string;
+    outdir?: string;
+    maxPages?: number;
+    waitMs?: number;
+    width?: number;
+    height?: number;
+  };
+  const raw = typeof body.path === 'string' ? body.path.trim() : '';
+  const outdir = typeof body.outdir === 'string' ? body.outdir.trim() : '';
+  if (!raw) return c.json({ error: '缺少 path' }, 400);
+  if (!outdir) return c.json({ error: '缺少 outdir' }, 400);
+
+  let abs: string;
+  try {
+    abs = await resolveToolPath(raw);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  try {
+    const s = await stat(abs);
+    if (!s.isFile()) return c.json({ error: `不是文件：${abs}` }, 400);
+  } catch {
+    return c.json({ error: `文件不存在：${abs}`, code: 'OFFICE_FILE_NOT_FOUND' }, 404);
+  }
+
+  try {
+    const result = await renderOfficeViaBridge({
+      absPath: abs,
+      outdir,
+      maxPages: body.maxPages,
+      waitMs: body.waitMs,
+      width: body.width,
+      height: body.height,
+    });
+    return c.json(result);
+  } catch (e) {
+    const err = e as Error & { code?: string };
+    const status = err.code === 'OFFICE_ENGINE_MISSING' || err.code === 'OFFICE_ENGINE_UNAVAILABLE' || err.code === 'OFFICE_BRIDGE_UNAVAILABLE' ? 503 : 500;
+    return c.json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, status);
+  }
 });
 
 // IDE 终端：默认 shell / 起始目录 / 当前会话数（真正的连接走 /api/terminal 的 WebSocket）

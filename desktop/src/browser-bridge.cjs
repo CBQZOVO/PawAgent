@@ -730,8 +730,18 @@ async function execSafePageScript(wc, wrappedScript) {
   return res;
 }
 
+function isLocalOfficePreviewUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.pathname.startsWith('/static/');
+  } catch {
+    return false;
+  }
+}
+
 function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
+  const onRenderOffice = typeof options?.onRenderOffice === 'function' ? options.onRenderOffice : null;
   const onInterceptUpdate = typeof options?.onInterceptUpdate === 'function' ? options.onInterceptUpdate : null;
   const onOpenUrl = typeof options?.onOpenUrl === 'function' ? options.onOpenUrl : null;
   const onWillDownload = typeof options?.onWillDownload === 'function' ? options.onWillDownload : null;
@@ -1622,6 +1632,30 @@ function startBrowserBridge(app, options = {}) {
         return sendJson(res, 200, { ok: true });
       }
 
+      // 隐藏窗口渲染本地腾讯文档 editor_sdk 预览页并输出 PNG，供无 LibreOffice 机器做视觉核验。
+      // 不依赖用户打开内置浏览器标签页；仅放行本机回环 /static/ URL，杜绝 SSRF。
+      if (req.method === 'POST' && urlPath === '/render-office') {
+        if (!onRenderOffice) {
+          return sendJson(res, 501, { error: 'Desktop office render handler not configured' });
+        }
+        if (!isLocalOfficePreviewUrl(body.url)) {
+          return sendJson(res, 400, { error: '仅允许渲染本地 editor_sdk 预览 URL（http://127.0.0.1:<port>/static/...）' });
+        }
+        const outdir = typeof body.outdir === 'string' && body.outdir.trim() ? body.outdir.trim() : '';
+        if (!outdir) {
+          return sendJson(res, 400, { error: '缺少 outdir' });
+        }
+        const result = await onRenderOffice({
+          url: body.url,
+          outdir,
+          maxPages: Math.min(20, Math.max(1, Number(body.maxPages) || 6)),
+          waitMs: Math.min(30_000, Math.max(1500, Number(body.waitMs) || 12_000)),
+          width: Math.min(2400, Math.max(640, Number(body.width) || 1280)),
+          height: Math.min(2400, Math.max(480, Number(body.height) || 960)),
+        });
+        return sendJson(res, 200, result);
+      }
+
       const view = resolveView(body.tab_id);
       if (!view) {
         return sendJson(res, 404, { error: '当前没有打开的内置浏览器标签页：请先调用 open_browser 打开页面' });
@@ -2444,4 +2478,5 @@ module.exports = {
   buildEvalScript,
   wrapSafePageScript,
   DOM_TRAVERSAL_HELPER,
+  isLocalOfficePreviewUrl,
 };
