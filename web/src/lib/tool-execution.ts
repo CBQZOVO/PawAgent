@@ -2,6 +2,17 @@ import { toolStepSummary, type ContentBlock, type ToolCallBlock } from '@paw/sha
 import { containsMermaidBlock } from './markdown-mermaid';
 import { parseCliFixedTable } from './extra-cards';
 
+export function fmtDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return s ? `${m}m${s}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm ? `${h}h${rm}m` : `${h}h`;
+}
+
 /** 纯探查类工具：只读、无副作用 */
 export const PROBE_TOOLS = new Set([
   'read_file', 'list_dir', 'search_file', 'search_content',

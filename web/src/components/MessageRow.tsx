@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useState } from 'react';
 import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
@@ -8,7 +8,7 @@ import { interleavePermissionAsks } from '../lib/session-sync';
 import { attachmentKey, chipLabel, isDbContextAttachment, isPastedTextAttachment } from '../lib/attachments';
 import { buildUserMessageCopyPayload, saveComposerClipboard } from '../lib/composer-clipboard';
 import { hasBrowserScreenshotOutput } from '../lib/browser-card';
-import { activeRunStatusLabel, foldGroupLabel, groupExecutionBlocks, summarizeSubagentGroup } from '../lib/tool-execution';
+import { fmtDuration, foldGroupLabel, groupExecutionBlocks, summarizeSubagentGroup } from '../lib/tool-execution';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
 import MessageEditor from './composer/MessageEditor';
@@ -20,18 +20,6 @@ import { WidgetCard, type WidgetHostApi } from './WidgetFrame';
 import DeliverableCards from './DeliverableCards';
 
 /** 一条消息：用户气泡右对齐（带复制）；助手 = 思考折叠 + 工具卡片 + 正文 + 底部工具条 */
-/** 耗时显示：45s / 2m3s / 1h2m（跟 CodeBuddy 一致，不显示毫秒） */
-function fmtDuration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000));
-  if (total < 60) return `${total}s`;
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  if (m < 60) return s ? `${m}m${s}s` : `${m}m`;
-  const h = Math.floor(m / 60);
-  const rm = m % 60;
-  return rm ? `${h}h${rm}m` : `${h}h`;
-}
-
 /** 单块思考：每段独立折叠，不会因为后面的工具/正文又被并回顶部那一块 */
 function ReasoningBlock({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
@@ -93,13 +81,6 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   const [closedSubGroups, setClosedSubGroups] = useState<Set<string>>(new Set());
   // 轮次折叠（整轮过程收起）是否展开
   const [turnOpen, setTurnOpen] = useState(false);
-  // 流式期间的实时计时（每秒一次，结束后改用 m.durationMs）
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!streaming) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [streaming]);
   // 用户消息原地编辑（气泡变输入框）
   const [editing, setEditing] = useState(false);
 
@@ -295,13 +276,6 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   );
   return (
     <div className="row assistant-row" data-message-id={m.id}>
-      {streaming && blocks.length > 0 && (
-        <div className="run-status-banner">
-          <span className="run-status-dot" aria-hidden="true" />
-          <span className="run-status-text">{activeRunStatusLabel(blocks)}</span>
-          <span className="run-status-elapsed">已运行 {fmtDuration(now - m.ts)}</span>
-        </div>
-      )}
       {/* 新消息用 content 里的 reasoning 块按顺序穿插渲染；只有存量消息才回退到 m.reasoning */}
       {!blocks.some((b) => b.type === 'reasoning') && <ReasoningBlock text={m.reasoning || ''} />}
       {turnFold && (
@@ -449,7 +423,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
               <Play size={12} /> 批准计划并开始执行
             </button>
           )}
-          {streaming && <span className="generating-hint"><LoadingDots /> 生成中… {fmtDuration(now - m.ts)}</span>}
+          {streaming && <span className="generating-hint"><LoadingDots /> 生成中…</span>}
           {m.stopped && <span className="generating-hint stopped-hint">已停止{m.durationMs ? ` · ${fmtDuration(m.durationMs)}` : ''}</span>}
           {!streaming && !m.stopped && m.durationMs && !turnFold ? (
             onOpenTrace ? (
@@ -478,7 +452,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
         <div className="thinking stopped-hint">已停止生成</div>
       ) : streaming ? (
         <div className="thinking">
-          <LoadingDots /> 深度思考中… {fmtDuration(now - m.ts)}
+          <LoadingDots /> 深度思考中…
         </div>
       ) : null}
     </div>

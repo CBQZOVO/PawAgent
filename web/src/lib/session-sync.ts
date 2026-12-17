@@ -33,6 +33,8 @@ export function createEventBuffer(apply: (batch: AgentEvent[]) => void) {
 }
 
 type ToolBlock = Extract<ContentBlock, { type: 'tool-call' }>;
+// 开始事件不带服务端时间，只有收到直播事件的客户端能估算耗时。
+export type LocalSubagent = NonNullable<ToolBlock['subagent']> & { receivedAt?: number };
 
 const isToolBlock = (b: ContentBlock): b is ToolBlock => b.type === 'tool-call';
 const isWidgetBlock = (b: ContentBlock): b is WidgetBlock => b.type === 'widget';
@@ -90,7 +92,8 @@ export function applyEventsToMessage(hit: ViewMessage, events: AgentEvent[]): Vi
       if (!isToolBlock(cur)) continue;
       const t: ToolBlock = { ...cur };
       if (ev.type === 'subagent_start') {
-        t.subagent = { id, name: ev.name, agentName: ev.agentName, status: 'running', steps: [] };
+        const sub: LocalSubagent = { id, name: ev.name, agentName: ev.agentName, status: 'running', steps: [], receivedAt: Date.now() };
+        t.subagent = sub;
       } else if (ev.type === 'subagent_event' && t.subagent) {
         const sub = { ...t.subagent, steps: [...t.subagent.steps] };
         const inner = ev.event;

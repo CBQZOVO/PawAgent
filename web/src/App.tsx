@@ -16,6 +16,7 @@ import Composer, { type BtwState, type QueuedMessage } from './components/Compos
 import ChatFindBar from './components/ChatFindBar';
 import { isChatFindShortcut } from './lib/chat-find';
 import MessageRow from './components/MessageRow';
+import AgentHud from './components/AgentHud';
 import type { PermissionAskItem } from './components/PermissionCard';
 import TracePanel from './components/TracePanel';
 import Sidebar, { type SessionFinishStatus } from './components/Sidebar';
@@ -1471,6 +1472,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 长会话（那个跑崩的有 167 个工具卡片）全量渲染时，每帧流式更新都要 diff 整棵树，
   // 是白屏（Blink 堆 Fatal）的主要压力来源。
   const msgTotal = active?.messages.length ?? 0;
+  const lastMessage = active?.messages.at(-1);
   const showStarters = msgTotal === 0 && !active?.handoffFrom && !btwState;
   // 直接反向查找，避免每帧为几千条消息分配并反转一个新数组
   const contextTurn = active ? active.messages.findLast((m) => m.role === 'user') : undefined;
@@ -2197,6 +2199,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 查看运行中的子代理会话或后台派生并行会话时定时拉取最新快照；刚结束时再补拉一次最终结论
   const viewingBgRunning = Boolean(active && bgRunningIds.has(active.id) && !runningIds.has(active.id));
   const viewingLiveRemote = viewingRunningSubagent || viewingBgRunning;
+  // 当前正在查看的会话是否处于活跃生成中（含本会话前台/后台运行 + 运行中的子代理会话）
+  const activeStreaming = allRunningIds.has(activeId) || viewingRunningSubagent;
   const prevViewingSubRef = useRef<{ id: string; live: boolean } | null>(null);
   useEffect(() => {
     const curId = active?.id || '';
@@ -2573,7 +2577,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                     ? active.messages[gi - 1]
                     : undefined;
                   return <MessageRow key={m.id} m={m} fallbackModel={model}
-                    streaming={allRunningIds.has(activeId) && gi === msgTotal - 1 && m.role === 'assistant'}
+                    streaming={activeStreaming && gi === msgTotal - 1 && m.role === 'assistant'}
                     workspace={active.workspace ?? ideRoot ?? null}
                     onOpenSession={(id) => void openSubagentSession(id, active.id)}
                     onPreviewAttachment={(a) => {
@@ -2590,18 +2594,26 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                       setBrowserOpen(false);
                       setFilePanelOpen(true);
                     }}
-                    onRewind={runningIds.has(active.id) ? undefined : (text, atts) => rewindTo(active.id, m.id, text, atts)}
+                    onRewind={activeStreaming ? undefined : (text, atts) => rewindTo(active.id, m.id, text, atts)}
                     onRevert={() => setRevertAsk({ sid: active.id, msgId: m.id })}
-                    onFork={!runningIds.has(active.id) && !active.parentId && active.source !== 'subagent' ? () => setForkAsk({ sid: active.id, msgId: m.id }) : undefined}
+                    onFork={!activeStreaming && !active.parentId && active.source !== 'subagent' ? () => setForkAsk({ sid: active.id, msgId: m.id }) : undefined}
                     onAnswerAsk={(text) => answerAsk(active.id, text)}
                     permissionAsks={permissionAsks.get(m.id)}
                     onDecidePermission={(id, dec) => void handleDecidePermission(id, dec)}
                     onAllowGlobal={(ask) => setGlobalAllowAsk(ask)}
                     onOpenTrace={turnUserMsg ? () => void handleOpenTrace(active.id, turnUserMsg.id) : undefined}
-                    planApproval={active.permission?.mode === 'plan' && gi === msgTotal - 1 && !runningIds.has(active.id) && !m.error}
+                    planApproval={active.permission?.mode === 'plan' && gi === msgTotal - 1 && !activeStreaming && !m.error}
                     onApprovePlan={() => void handleApprovePlan(active.id)}
                     widgetHost={widgetHost} />;
                 })}
+                {viewingRunningSubagent && lastMessage?.role !== 'assistant' && (
+                  <div className="row assistant-row">
+                    <div className="thinking">
+                      <span className="loading-dots" aria-label="生成中"><i /><i /><i /></span>
+                      {' '}子代理生成中…
+                    </div>
+                  </div>
+                )}
                 {active.handoffTo && (
                   <div className="handoff-to-banner">
                     <span>已交接至新会话「{active.handoffTo.title}」</span>
@@ -2628,6 +2640,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             {handoffBusyIds.has(activeId) ? '正在提炼会话交接单…' : compactingIds.has(activeId) ? '正在压缩上下文…' : compactNotice?.text}
           </div>
         ) : null}
+        {lastMessage?.role === 'assistant' && (
+          <AgentHud key={`${activeId}:${lastMessage.id}`} message={lastMessage} running={activeStreaming} />
+        )}
         <Composer
           compacting={compactingIds.has(activeId) || handoffBusyIds.has(activeId)}
           contextSessionId={activeId} contextTurn={contextTurn} contextMessages={active?.messages ?? []} contextReading={contextLive && contextLive.turnId === contextTurn?.id ? contextLive.reading : undefined}

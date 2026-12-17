@@ -820,12 +820,25 @@ button { font-family: inherit; cursor: pointer; }
 .reason-body p:first-child { margin-top: 11px; }
 .reason-body p:last-child { margin-bottom: 11px; }
 
-/* 轻量运行状态条：流式进行中让用户一眼看懂当前动作与耗时，无多余动画 */
+.agent-hud {
+  width: min(var(--conversation-width, 860px), 100% - 2 * var(--chat-gutter, 12px));
+  margin: 0 auto; flex: none; min-width: 0; container-type: inline-size;
+  font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums;
+}
 .run-status-banner {
-  display: flex; align-items: center; gap: 8px;
-  padding: 0 2px 8px; margin-bottom: 10px;
-  border-bottom: 1px solid var(--line-light);
-  font-size: 13px; color: var(--text-regular);
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  cursor: pointer; border-radius: 8px; color: var(--text-regular); list-style: none;
+}
+.run-status-banner::-webkit-details-marker { display: none; }
+.run-status-banner:hover, .agent-hud[open] { background: var(--soft); }
+.agent-hud[open] summary svg { transform: rotate(180deg); }
+.hud-body { padding: 4px 10px 8px; line-height: 1.75; overflow-wrap: anywhere; overflow: auto; max-height: min(24vh, 210px); }
+.hud-agent, .hud-tools { display: flex; gap: 0 12px; flex-wrap: wrap; }
+.hud-agent { justify-content: space-between; }
+.hud-tools { border-top: 1px solid var(--line-light); margin-top: 4px; padding-top: 4px; }
+@container (max-width: 420px) {
+  .run-status-banner { flex-wrap: wrap; gap: 2px 6px; }
+  .run-status-banner .run-status-text { flex-basis: 70px; }
 }
 .run-status-dot {
   width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;

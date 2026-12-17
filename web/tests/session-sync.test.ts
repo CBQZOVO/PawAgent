@@ -1,6 +1,9 @@
 // 启动合并测试：服务端为真相源，本地新建保留，已删会话不复活。
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import AgentHud from '../src/components/AgentHud.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
@@ -14,6 +17,72 @@ const test = (label: string, fn: () => void) => {
   catch (e) { console.error('✗', label, '\n  ', (e as Error).message); process.exitCode = 1; }
 };
 const s = (id: string): Session => ({ id, title: id, messages: [], updatedAt: 1 });
+
+const hud = (message: ViewMessage, running: boolean) => renderToStaticMarkup(createElement(AgentHud, { message, running }));
+
+test('happy：Agent HUD 按本轮工具块统计并行调用、子代理耗时和最新清单', () => {
+  const m = applyEventsToMessage({ id: 'm', role: 'assistant', ts: Date.now(), content: [] }, [
+    { type: 'tool_start', id: 't1', name: 'todo_write', args: { todos: [{ content: '旧清单', status: 'in_progress' }] } },
+    { type: 'tool_done', id: 't1', name: 'todo_write', ok: true, output: 'ok' },
+    { type: 'tool_start', id: 't2', name: 'todo_write', args: { todos: [{ content: '读需求', status: 'completed' }, { content: '写测试', status: 'in_progress' }] } },
+    { type: 'tool_done', id: 't2', name: 'todo_write', ok: true, output: 'ok' },
+    { type: 'subagent_start', id: 'a', name: '探查', agentName: 'general', task: 'x' },
+    { type: 'subagent_start', id: 'b', name: '审查', agentName: 'code-review', task: 'y' },
+    { type: 'subagent_done', id: 'a', status: 'completed', seconds: 65, rounds: 1, summary: 'ok' },
+  ]);
+  const html = hud(m, true);
+  assert.match(html, /<details class="agent-hud"><summary/);
+  assert.match(html, /工具 4/);
+  assert.match(html, /todo_write × 2/);
+  assert.match(html, /子代理 2/);
+  assert.match(html, /已完成 1m5s/);
+  assert.match(html, /运行中 约 \d+s/);
+  assert.match(html, /任务 1\/2/);
+  assert.match(html, /进行中：写测试/);
+  assert.doesNotMatch(html, /旧清单/);
+  assert.match(hud({ ...m, todos: undefined }, true), /任务 1\/2/);
+});
+
+test('回归：Agent HUD 排除 user_steer 合成提醒', () => {
+  const html = hud({ id: 'm', role: 'assistant', ts: 1, content: [
+    { type: 'tool-call', id: 's', name: 'user_steer', ok: true },
+    { type: 'tool-call', id: 'r', name: 'read_file', ok: true },
+  ] }, false);
+  assert.match(html, /本轮工具 1 次/);
+  assert.doesNotMatch(html, /user_steer/);
+});
+
+test('回归：Agent HUD 排除被拒绝和未确认的清单，回放保留最近成功清单', () => {
+  const m = applyEventsToMessage({ id: 'm', role: 'assistant', ts: Date.now(), content: [] }, [
+    { type: 'tool_start', id: 't1', name: 'todo_write', args: { todos: [{ content: '有效任务', status: 'in_progress' }] } },
+    { type: 'tool_done', id: 't1', name: 'todo_write', ok: true, output: 'ok' },
+    { type: 'tool_start', id: 't2', name: 'todo_write', args: { todos: [{ content: '拒绝任务', status: 'in_progress' }] } },
+    { type: 'tool_done', id: 't2', name: 'todo_write', ok: false, output: 'error' },
+  ]);
+  for (const snapshot of [m, { ...m, todos: undefined }]) {
+    assert.match(hud(snapshot, true), /进行中：有效任务/);
+    assert.doesNotMatch(hud(snapshot, true), /拒绝任务/);
+  }
+  assert.doesNotMatch(hud({ ...m, content: m.content.slice(1) }, true), /任务/);
+  assert.match(hud({ ...m, content: [] }, true), /任务 0\/1/);
+  const pending = applyEventsToMessage(m, [
+    { type: 'tool_start', id: 't3', name: 'todo_write', args: { todos: [{ content: '待确认', status: 'in_progress' }] } },
+  ]);
+  assert.match(hud(pending, true), /进行中：有效任务/);
+});
+
+test('Agent HUD：终态优先于滞后的运行标记，缺少开始事件不猜耗时，空轮无历史数据', () => {
+  const m: ViewMessage = { id: 'm', role: 'assistant', ts: 1, content: [
+    { type: 'tool-call', name: 'subagent', id: 't', subagent: { id: 'a', name: '探查', agentName: 'general', status: 'running', steps: [] } },
+  ] };
+  assert.doesNotMatch(hud(m, true), /约 /);
+  const html = hud({ ...m, stopped: true, durationMs: 3210 }, true);
+  assert.match(html, /已停止 · 耗时 3s/);
+  assert.match(html, /未返回结果/);
+  assert.doesNotMatch(html, /运行中|run-status-dot/);
+  assert.match(hud({ ...m, error: 'err' }, true), /出错/);
+  assert.equal(hud({ ...m, id: 'next', content: [] }, false), '');
+});
 
 test('两边都有 → 服务端版本胜出', () => {
   const server = [{ ...s('a'), title: '服务端标题' }];
@@ -507,10 +576,19 @@ test('回归：查看后台运行中的派生并行会话时按 allRunningIds �
   const sideSrc = readFileSync(fileURLToPath(new URL('../src/components/Sidebar.tsx', import.meta.url)), 'utf-8');
   assert.match(appSrc, /const viewingBgRunning = Boolean\(active && bgRunningIds\.has\(active\.id\) && !runningIds\.has\(active\.id\)\);/);
   assert.match(appSrc, /const viewingLiveRemote = viewingRunningSubagent \|\| viewingBgRunning;/);
-  assert.match(appSrc, /streaming=\{allRunningIds\.has\(activeId\) && gi === msgTotal - 1 && m\.role === 'assistant'\}/);
+  assert.match(appSrc, /const activeStreaming = allRunningIds\.has\(activeId\) \|\| viewingRunningSubagent;/);
+  assert.match(appSrc, /streaming=\{activeStreaming && gi === msgTotal - 1 && m\.role === 'assistant'\}/);
   assert.match(appSrc, /busy=\{allRunningIds\.has\(activeId\)\}/);
   assert.match(appSrc, /stopSessionApi\(sid\)/);
   assert.match(sideSrc, /task-stop-btn/);
+});
+
+test('回归：查看运行中的子代理会话时应展示生成中标识，工具卡片和底部状态条不误判为已停止', () => {
+  const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8');
+  assert.match(appSrc, /const activeStreaming = allRunningIds\.has\(activeId\) \|\| viewingRunningSubagent;/);
+  assert.match(appSrc, /streaming=\{activeStreaming && gi === msgTotal - 1 && m\.role === 'assistant'\}/);
+  assert.match(appSrc, /<AgentHud[^>]*running=\{activeStreaming\}/);
+  assert.match(appSrc, /viewingRunningSubagent && lastMessage\?\.role !== 'assistant'/);
 });
 
 console.log(`\n${pass} 通过`);

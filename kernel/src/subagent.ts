@@ -164,7 +164,7 @@ export async function runSubagent(
     '- 你的工具权限在启动时就固定了，无法提升；不在白名单里的工具会被直接拒绝，不要尝试。',
     wantStructured
       ? `- 完成后必须调用 structured_output 工具提交结构化结果，参数 data 必须符合这个 JSON Schema：\n${JSON.stringify(args.output_schema)}\n提交前自查必填字段和类型；提交后无需再输出正文。`
-      : '- 完成后用一段话汇报结论（先结论后证据），不要寒暄、不要提问。',
+      : '- 完成后按指定格式汇报；未指定格式时用一段话汇报结论（先结论后证据）。不要寒暄、不要提问。',
   ].join('\n');
 
   let status: SubagentStatus = 'completed';

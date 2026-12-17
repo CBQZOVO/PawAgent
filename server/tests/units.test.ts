@@ -217,7 +217,9 @@ test('技能 + 图片 + 文件三件套：顺序追加，互不覆盖', () => {
 
 // ---------- 子代理 ----------
 import { AsyncQueue } from '../src/agent/queue.js';
-import { loadSubagents } from '../src/agent/agents.js';
+import { loadSubagents, loadSubagentsBlock } from '../src/agent/agents.js';
+import { fileURLToPath } from 'node:url';
+import { formatSubagentsBlock, loadSubagentsFromDirs } from '@paw/kernel';
 import { executeTool } from '../src/tools/index.js';
 
 const atest = async (label: string, fn: () => Promise<void>) => {
@@ -339,8 +341,11 @@ await atest('happy：code-explorer 具备完整只读探查工具（文档/图�
   assert.match(ce!.prompt, /web_fetch/, '提示词应说明网页抓取');
 });
 
-await atest('内置 code-review 使用主模型，权限仅限只读代码、目录和差异探查', async () => {
-  const reviewer = (await loadSubagents(null)).find((d) => d.name === 'code-review');
+// loadSubagents(null) 仍会读取 ~/pawagent，同名用户配置不应影响内置审查断言。
+const loadBuiltinAgents = () => loadSubagentsFromDirs([fileURLToPath(new URL('../agents/', import.meta.url))]);
+
+await atest('回归：用户同名配置不影响内置 code-review 主模型和只读权限检查', async () => {
+  const reviewer = (await loadBuiltinAgents()).find((d) => d.name === 'code-review');
   assert.ok(reviewer);
   assert.equal(reviewer.model, undefined);
   assert.deepEqual([...reviewer.tools].sort(), [
@@ -355,6 +360,50 @@ await atest('内置 code-review 使用主模型，权限仅限只读代码、目
   assert.match(reviewer.prompt, /P0 阻断/);
   assert.match(reviewer.prompt, /水平 IDOR/);
   assert.match(reviewer.prompt, /反序列化与缓存投毒/);
+});
+
+await atest('happy：一次 code-review 派单先验收需求再审质量，分别返回结论', async () => {
+  const { runSubagent } = await import('@paw/kernel');
+  const block = formatSubagentsBlock(await loadBuiltinAgents());
+  assert.match(block, /- code-review：.*同一任务.*用户原始需求与验收条件.*已有验证结果/);
+  const prompt = '需求：空列表显示提示。验收：空列表显示暂无数据。';
+  const report = '需求验收结论：通过，list.ts:12 显示暂无数据。\n代码质量结论：通过，未发现问题。';
+  let calls = 0;
+  const result = await runSubagent({ subagent_name: 'code-review', prompt }, 'review-test', {
+    loadDefs: loadBuiltinAgents,
+    createStreamChat: () => ({
+      model: 'demo',
+      streamChat: async function* ({ messages }) {
+        calls++;
+        const system = String(messages.find((m) => m.role === 'system')?.content);
+        assert.match(system, /第一阶段：需求验收[\s\S]*逐项核对[\s\S]*文件:行号[\s\S]*第二阶段：代码质量/);
+        assert.match(system, /需求验收结论.*代码质量结论.*证据不足.*不得判通过/);
+        assert.ok(messages.some((m) => m.role === 'user' && m.content === prompt));
+        yield { content: report };
+      },
+    }),
+    tools: { getSchemas: () => [], execute: async () => assert.fail('无需调用工具') },
+  });
+  assert.equal(result.isError, false, result.content);
+  assert.equal(calls, 1);
+  assert.ok(result.content.includes(report));
+});
+
+await atest('工作区同名 code-review 保留自定义派单说明、权限与正文', async () => {
+  const { mkdir } = await import('node:fs/promises');
+  const box = await mkdtemp(path.join(tmpdir(), 'paw-review-'));
+  try {
+    const dir = path.join(box, '.pawagent');
+    await mkdir(dir);
+    await fsWrite(path.join(dir, 'code-review.md'), '---\nname: code-review\ndescription: 本地审查\ntools: read_file\n---\n按本地规则检查');
+    const reviewers = (await loadSubagents(box)).filter((d) => d.name === 'code-review');
+    assert.equal(reviewers.length, 1);
+    assert.equal(reviewers[0].prompt, '按本地规则检查');
+    assert.deepEqual(reviewers[0].tools, ['read_file']);
+    assert.match(await loadSubagentsBlock(box), /^- code-review：本地审查$/m);
+  } finally {
+    await rm(box, { recursive: true, force: true });
+  }
 });
 
 await atest('内置 skill-evaluator 只读，用于 Darwin Skill 独立评分', async () => {
