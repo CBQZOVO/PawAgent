@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { messageText, type ContentBlock, type Session, type ViewMessage } from '@paw/shared';
 import { applyEventsToMessage, applyToolDone, createEventBuffer, interleavePermissionAsks, isSubagentSessionRunning, mergeSessions, resolveSubagentCardVisible, stopRunningSubagents, visibleSubagentSteps } from '../src/lib/session-sync.js';
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
+import { formatMessageTime, formatMessageTimeFull } from '../src/lib/tool-execution.js';
+import { resolveStickOnScroll } from '../src/hooks/useStickToBottom.js';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
 let pass = 0;
@@ -589,6 +591,38 @@ test('回归：查看运行中的子代理会话时应展示生成中标识，�
   assert.match(appSrc, /streaming=\{activeStreaming && gi === msgTotal - 1 && m\.role === 'assistant'\}/);
   assert.match(appSrc, /<AgentHud[^>]*running=\{activeStreaming\}/);
   assert.match(appSrc, /viewingRunningSubagent && lastMessage\?\.role !== 'assistant'/);
+});
+
+test('happy：每轮对话常驻显示具体时间，当天显示 HH:mm，跨天显示 YYYY-MM-DD HH:mm', () => {
+  const now = new Date(2026, 11, 18, 10, 0, 0).getTime();
+  const sameDay = new Date(2026, 11, 18, 9, 3, 5).getTime();
+  const prevDay = new Date(2026, 11, 17, 22, 15, 9).getTime();
+  assert.equal(formatMessageTime(sameDay, now), '09:03');
+  assert.equal(formatMessageTime(prevDay, now), '2026-12-17 22:15');
+  assert.equal(formatMessageTimeFull(sameDay), '2026-12-18 09:03:05');
+  assert.equal(formatMessageTime(0, now), '');
+  const cssSrc = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
+  const userMetaRule = cssSrc.split('\n.user-meta {')[1]?.split('}')[0] ?? '';
+  assert.doesNotMatch(userMetaRule, /opacity:\s*0/, '用户消息时间所在 .user-meta 应常驻显示，不再默认透明隐藏');
+});
+
+test('回归：点开子代理再返回主会话时，切会话保护窗口屏蔽伪 scroll，确保同步并持续滚到底部', () => {
+  // 模拟从子代理切回长主会话：scrollHeight 突增而 scrollTop 仍在顶部，保护窗口内不能把 stick 置为 false
+  const guarded = resolveStickOnScroll({ scrollHeight: 12000, scrollTop: 0, clientHeight: 800 }, true, true);
+  assert.equal(guarded.ignored, true);
+  assert.equal(guarded.stick, true, 'reset 保护窗口内的伪 scroll 不得打断粘底');
+  assert.equal(guarded.away, false);
+  // 保护窗口结束后用户真正上翻才退出粘底
+  const userUp = resolveStickOnScroll({ scrollHeight: 12000, scrollTop: 4000, clientHeight: 800 }, false, true);
+  assert.equal(userUp.ignored, false);
+  assert.equal(userUp.stick, false);
+  assert.equal(userUp.away, true);
+  // 接线检查：reset 同步置底并开启保护窗口，App 用 useLayoutEffect 在绘制前触发 reset
+  const hookSrc = readFileSync(fileURLToPath(new URL('../src/hooks/useStickToBottom.ts', import.meta.url)), 'utf-8');
+  const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8');
+  assert.match(hookSrc, /resettingRef\.current = true/);
+  assert.match(hookSrc, /if \(el\) el\.scrollTop = el\.scrollHeight/);
+  assert.match(appSrc, /useLayoutEffect\(\(\) => \{ bottom\.reset\(\); setLoadedFrom\(null\); \}, \[activeId\]\)/);
 });
 
 console.log(`\n${pass} 通过`);

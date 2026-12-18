@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, X } from 'lucide-react';
 import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
@@ -809,11 +809,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 按批数算会让顶部不断裁掉消息，正在翻历史的视图被一条条顶走。
   const [loadedFrom, setLoadedFrom] = useState<number | null>(null);
   // 输入法组字守卫：Enter 确认候选词时不能当成发送
-  // 切会话回到跟随态：上个会话翻在半路，别把这个状态带进新会话
-  useEffect(() => { bottom.reset(); setLoadedFrom(null); }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 切会话回到跟随态：用 useLayoutEffect 在绘制前同步置底并开启保护窗口，避免 DOM 替换引发的伪 scroll 把 stick 关掉
+  useLayoutEffect(() => { bottom.reset(); setLoadedFrom(null); }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
   // 从任务/工具等页面回到聊天：消息区是重新挂载的，目标会话可能就是当前 activeId
   //（上面那个 effect 不会跑），统一在回到聊天页时强制回到底部跟随态
-  useEffect(() => { if (page === 'chat') bottom.reset(); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => { if (page === 'chat') bottom.reset(); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 顶部“新会话”：普通会话，不挂任何工作区 */
   const startNewChat = (workspace: string | null) => {

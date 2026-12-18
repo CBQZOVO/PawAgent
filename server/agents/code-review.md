@@ -1,7 +1,7 @@
 ---
 name: code-review
 description: 编码后的双阶段只读自审。同一任务先审需求验收，再审代码质量，不按阶段重复派单。本轮实际改了代码时，即使只改一处，也要等最后一次写入成功后，在交付前调用。传入：1) 用户原始需求与验收条件；2) 本轮修改的文件清单与改动意图；3) 高风险点（如字段映射、并发、兼容旧数据）；4) 已有验证结果或尚未验证的项。不要与写入并行。大改动（≥4 个文件或跨前后端/多模块）时，主代理应按模块或互不重叠的功能范围分配验收项，并行派 2~3 个 code-review 子代理切片深审，避免单次上下文稀释。纯问答或只读探查不触发，除非用户明确要求审查。主代理分别核对需求和质量结论，补齐证据、修复确认的问题并验证；审查失败或不完整时如实说明。
-tools: git_status, git_diff, git_log, list_dir, search_file, search_content, read_file, jar_explore, java_decompile, archive_list, archive_read
+tools: git_status, git_diff, git_log, list_dir, search_file, search_content, read_file, load_skill, jar_explore, java_decompile, archive_list, archive_read
 model: inherit
 agentMode: agentic
 enabled: true

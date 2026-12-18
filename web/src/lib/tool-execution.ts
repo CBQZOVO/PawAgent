@@ -13,6 +13,32 @@ export function fmtDuration(ms: number): string {
   return rm ? `${h}h${rm}m` : `${h}h`;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** 格式化消息具体时刻：当天显示 HH:mm，跨天显示 YYYY-MM-DD HH:mm */
+export function formatMessageTime(ts: number, now = Date.now()): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const cur = new Date(now);
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const sameDay = d.getFullYear() === cur.getFullYear()
+    && d.getMonth() === cur.getMonth()
+    && d.getDate() === cur.getDate();
+  if (sameDay) return hm;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}`;
+}
+
+/** 完整时刻（悬停提示用）：YYYY-MM-DD HH:mm:ss */
+export function formatMessageTimeFull(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
 /** 纯探查类工具：只读、无副作用 */
 export const PROBE_TOOLS = new Set([
   'read_file', 'list_dir', 'search_file', 'search_content',

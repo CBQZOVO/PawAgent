@@ -329,6 +329,7 @@ await atest('happy：code-explorer 具备完整只读探查工具（文档/图�
   // 网页：web_search 找资料 + web_fetch 抓正文
   assert.ok(ce!.tools.includes('web_search'));
   assert.ok(ce!.tools.includes('web_fetch'), 'code-explorer 应能抓取指定页面正文');
+  assert.ok(ce!.tools.includes('load_skill'), 'code-explorer 应能按需加载技能');
   // 仍不给 shell 与写 git（保持只读探查定位，落地执行交给 general）
   assert.ok(!ce!.tools.includes('run_command'), '仍不给 shell');
   for (const t of ['git_commit', 'git_push', 'git_revert']) {
@@ -350,7 +351,7 @@ await atest('回归：用户同名配置不影响内置 code-review 主模型和
   assert.equal(reviewer.model, undefined);
   assert.deepEqual([...reviewer.tools].sort(), [
     'archive_list', 'archive_read', 'git_diff', 'git_log', 'git_status',
-    'jar_explore', 'java_decompile', 'list_dir', 'read_file', 'search_content', 'search_file',
+    'jar_explore', 'java_decompile', 'list_dir', 'load_skill', 'read_file', 'search_content', 'search_file',
   ]);
   assert.ok(!reviewer.tools.includes('write_file'));
   assert.ok(!reviewer.tools.includes('edit_file'));
@@ -433,6 +434,7 @@ await atest('happy：内置 general 可加载，具备读+写+命令+验证全�
   assert.ok(g!.tools.includes('run_command'), 'general 应能跑命令验证');
   assert.ok(g!.tools.includes('git_diff'), 'general 应能看差异');
   assert.ok(g!.tools.includes('todo_write'), 'general 应能维护任务清单');
+  assert.ok(g!.tools.includes('load_skill'), 'general 应能按需加载技能');
   // 硬边界：不能递归派生、不给破坏性 git 入口
   assert.ok(!g!.tools.includes('subagent'), '不能递归派生');
   for (const t of ['git_push', 'git_commit', 'git_revert']) {

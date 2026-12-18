@@ -8,7 +8,7 @@ import { interleavePermissionAsks } from '../lib/session-sync';
 import { attachmentKey, chipLabel, isDbContextAttachment, isPastedTextAttachment } from '../lib/attachments';
 import { buildUserMessageCopyPayload, saveComposerClipboard } from '../lib/composer-clipboard';
 import { hasBrowserScreenshotOutput } from '../lib/browser-card';
-import { fmtDuration, foldGroupLabel, groupExecutionBlocks, summarizeSubagentGroup } from '../lib/tool-execution';
+import { fmtDuration, foldGroupLabel, formatMessageTime, formatMessageTimeFull, groupExecutionBlocks, summarizeSubagentGroup } from '../lib/tool-execution';
 import Markdown from './Markdown';
 import AttachmentHoverArea from './AttachmentHoverArea';
 import MessageEditor from './composer/MessageEditor';
@@ -110,7 +110,8 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   const displaySkills = [...new Set([...(parsedUser?.skillIds || []), ...(m.skillIds || [])])];
 
   if (m.role === 'user') {
-    const timeText = new Date(m.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    const timeText = formatMessageTime(m.ts);
+    const timeFull = formatMessageTimeFull(m.ts);
     // 附件全部做成 inline chip 放在气泡内（WorkBuddy 同款：图片也只是「图标 + 名字」，
     // 不是缩略图）。挂在气泡外会显得像「空消息 + 一张卡片」，也跟文字脱节。
     const bubbleAtts = m.attachments ?? [];
@@ -202,27 +203,29 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
               )}
             </div>
           ) : null}
-          {/* 时间 + 复制 / 重新生成 / 编辑：平时淡出，hover 气泡才亮 */}
+          {/* 具体时间常驻显示，操作按钮 hover 气泡时亮起 */}
           <div className="user-meta">
-            <span className="user-time">{timeText}</span>
-            <button className="user-act" onClick={copy} title={copied ? '已复制' : '复制'}>
-              {copied ? <Check size={12} /> : <Copy size={12} />}
-            </button>
-            {onRevert && (
-              <button className="user-act" onClick={onRevert} title="将对话及产物回退到此消息前">
-                <CornerUpLeft size={12} />
+            {timeText && <span className="user-time" title={timeFull}>{timeText}</span>}
+            <span className="user-meta-actions">
+              <button className="user-act" onClick={copy} title={copied ? '已复制' : '复制'}>
+                {copied ? <Check size={12} /> : <Copy size={12} />}
               </button>
-            )}
-            {onFork && (
-              <button className="user-act" onClick={onFork} title="从此消息分叉出新会话（原会话保留）">
-                <ArrowRightLeft size={12} />
-              </button>
-            )}
-            {onRewind && (
-              <button className="user-act" onClick={startEdit} title="编辑">
-                <Pencil size={12} />
-              </button>
-            )}
+              {onRevert && (
+                <button className="user-act" onClick={onRevert} title="将对话及产物回退到此消息前">
+                  <CornerUpLeft size={12} />
+                </button>
+              )}
+              {onFork && (
+                <button className="user-act" onClick={onFork} title="从此消息分叉出新会话（原会话保留）">
+                  <ArrowRightLeft size={12} />
+                </button>
+              )}
+              {onRewind && (
+                <button className="user-act" onClick={startEdit} title="编辑">
+                  <Pencil size={12} />
+                </button>
+              )}
+            </span>
           </div>
         </div>
       </div>
@@ -447,6 +450,11 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
           {(m.model || fallbackModel) && <span className="action-model">{m.model || fallbackModel}</span>}
+          {(() => {
+            const at = !streaming && m.durationMs != null ? m.ts + m.durationMs : m.ts;
+            const text = formatMessageTime(at);
+            return text ? <span className="msg-time" title={formatMessageTimeFull(at)}>{text}</span> : null;
+          })()}
         </div>
       ) : m.stopped ? (
         <div className="thinking stopped-hint">已停止生成</div>
