@@ -1702,6 +1702,22 @@ await atest('apiBase & parseModelList：兼容标准 OpenAI / 带版本后缀网
   assert.deepEqual(parseModelList(null), []);
 });
 
+await atest('回归：同名模型默认只取首条，分组展示保留各组首条的倍率和视觉能力', async () => {
+  const { parseModelList } = await import('../src/gateway/client.js');
+  const data = [
+    { id: 'm', owned_by: 'A', rate_multiplier: 1, capabilities: { vision: false } },
+    { id: 'm', owned_by: 'B', rate_multiplier: 2, capabilities: { vision: true } },
+    { id: 'm', owned_by: 'A', rate_multiplier: 3 },
+    { id: 'm' },
+    { id: 'm', owned_by: '其它' },
+  ];
+  const nested = { data: { models: data.map((item) => ({ info: { data: [item] } })) } };
+  for (const payload of [{ data }, nested]) {
+    assert.deepEqual(parseModelList(payload), [data[0]]);
+    assert.deepEqual(parseModelList(payload, 'group-id'), [data[0], data[1], data[3]]);
+  }
+});
+
 // 回归：run_command 超时错误只说「超时」，模型不知道 timeout_ms 可调、也不知道该改后台
 // （历史教训：长扫描命令反复撞默认 30s 上限时，模型原样重试而不用 timeout_ms/background）
 await atest('回归：run_command 超时错误必须给出可恢复指引（timeout_ms / background / 缩小范围）', async () => {

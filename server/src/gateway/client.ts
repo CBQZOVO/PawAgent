@@ -74,7 +74,7 @@ function extractVisionCapability(item: Record<string, unknown>): boolean | null 
  * - 嵌套多模型网关：{ data: { models: [{ name, info: { data: [{ id, ... }] } }] } }
  * 部分嵌套网关的模型 info 是鉴权错误对象（无 data），直接跳过。
  */
-export function parseModelList(json: unknown): ModelInfoLite[] {
+export function parseModelList(json: unknown, mode: 'id' | 'group-id' = 'id'): ModelInfoLite[] {
   const root = json as { data?: unknown } | null;
   let raw: unknown[] = [];
   if (Array.isArray(root?.data)) {
@@ -91,8 +91,11 @@ export function parseModelList(json: unknown): ModelInfoLite[] {
     if (!item || typeof item !== 'object') continue;
     const rawObj = item as Record<string, unknown>;
     const m = item as ModelInfoLite;
-    if (typeof m.id !== 'string' || !m.id.trim() || seen.has(m.id)) continue;
-    seen.add(m.id);
+    if (typeof m.id !== 'string' || !m.id.trim()) continue;
+    // 实际请求只传裸名，默认保留首条；仅展示时区分各组的倍率和能力。
+    const key = mode === 'group-id' ? JSON.stringify([m.owned_by || '其它', m.id]) : m.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
     const vision = extractVisionCapability(rawObj);
     out.push(vision === undefined ? m : { ...m, capabilities: { ...m.capabilities, vision } });
   }

@@ -1431,12 +1431,12 @@ app.get('/api/models', async (c) => {
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) throw new Error(`gateway HTTP ${r.status}`);
-    const parsed = parseModelList(await r.json());
+    const parsed = parseModelList(await r.json(), 'group-id');
     const models = parsed.map((m) => ({
       id: m.id,
       group: m.owned_by || '其它',
       rate: m.rate_multiplier ?? null,
-      vision: isVisionSupported(m.id, parsed),
+      vision: isVisionSupported(m.id, [m]),
     }));
     // default 只在网关真返回该模型时才给：本地配置的模型可能已没权限
     const def = models.some((m) => m.id === cfg.model) ? cfg.model : (models[0]?.id ?? null);
