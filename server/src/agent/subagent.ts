@@ -36,7 +36,8 @@ export async function runSubagentTool(
   return runSubagent(args, toolCallId, {
     loadDefs: () => loadSubagents(ctx.workspace),
     createStreamChat: (modelOverride) => {
-      const subCfg: GatewayConfig = { ...ctx.cfg, model: modelOverride || ctx.cfg.model };
+      const subCfg: GatewayConfig = modelOverride && modelOverride !== ctx.cfg.model
+        ? { ...ctx.cfg, model: modelOverride, modelChannel: undefined } : ctx.cfg;
       return {
         model: subCfg.model,
         streamChat: (s) => streamChat(subCfg, s.messages, s.tools, s.images, s.signal),

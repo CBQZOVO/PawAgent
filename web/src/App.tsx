@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, X } from 'lucide-react';
-import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type ScheduledTask, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
+import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
-  PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type PluginPageInfo, type SearchProvider, type WidgetInfo,
+  PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type ScheduledTask, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { createEventBuffer, isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
 import { clearAttachments, createDbContextAttachment, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
-import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
+import { modelChoice, type ModelChoice, lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
 import { useAttachments } from './hooks/useAttachments';
 import { useSessions } from './hooks/useSessions';
 import Composer, { type BtwState, type QueuedMessage } from './components/Composer';
@@ -130,7 +130,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 已发往 /api/chat/steer 但尚未被内核确认消费的插话；若本轮提前结束未消费则自动回滚回队首
   const inFlightSteersRef = useRef<Map<string, { sid: string; item: QueuedMessage }>>(new Map());
   /** 空串 = 还没拿到可用模型列表。别硬编码模型名：没权限时按钮还挂着它，误导用户 */
-  const [model, setModel] = useState('');
+  const [choice, setModel] = useState<ModelChoice>({ model: '' });
+  const { model, modelChannel } = choice;
   const [models, setModels] = useState<ModelInfo[]>([]);
   const modelsRef = useRef<ModelInfo[]>([]);
   modelsRef.current = models;
@@ -166,25 +167,25 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   // 按会话隔离的输入草稿（含文本、附件、技能、引用会话、系统连接）与模型选择：切走时保存当前会话的，切回时恢复目标会话的，互不串扰
   const draftsRef = useRef<Map<string, SessionDraft>>(new Map());
   // 模型选择要跨刷新保留：SQLite 不存输入偏好，单独落 localStorage，冷启动也能带回
-  const sessionModelsRef = useRef<Map<string, string>>(null as unknown as Map<string, string>);
-  if (!sessionModelsRef.current) sessionModelsRef.current = new Map(Object.entries(loadSessionModels()));
-  const lastModelRef = useRef<string>(null as unknown as string);
-  if (lastModelRef.current === null) lastModelRef.current = loadLastModel();
+  const sessionModelsRef = useRef<Map<string, ModelChoice>>(null as unknown as Map<string, ModelChoice>);
+  if (!sessionModelsRef.current) sessionModelsRef.current = new Map(Object.entries(loadSessionModels()).map(([id, value]) => [id, modelChoice(value)]));
+  const lastModelRef = useRef<ModelChoice | null>(null);
+  if (lastModelRef.current === null) lastModelRef.current = modelChoice(loadLastModel());
   const inputRef = useRef(input);
   inputRef.current = input;
   const attachmentsRef = useRef<Attachment[]>([]);
   const selectedSkillsRef = useRef<string[]>([]);
   const referencedSessionsRef = useRef<SessionRef[]>([]);
   const selectedConnectionRef = useRef<string | null>(null);
-  const modelRef = useRef(model);
-  modelRef.current = model;
+  const modelRef = useRef(choice);
+  modelRef.current = choice;
   const persistSessionModels = () => saveSessionModels(Object.fromEntries(sessionModelsRef.current));
-  const rememberSessionModel = (id: string, mdl: string) => {
+  const rememberSessionModel = (id: string, mdl: ModelChoice) => {
     sessionModelsRef.current.set(id, mdl);
     persistSessionModels();
   };
-  const rememberLastModel = (mdl: string) => {
-    if (!mdl) return;
+  const rememberLastModel = (mdl: ModelChoice) => {
+    if (!mdl.model) return;
     lastModelRef.current = mdl;
     saveLastModel(mdl);
   };
@@ -195,18 +196,18 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   /** 模型列表异步到达或会话详情补齐后应用模型：
    *  优先级 = 该会话显式记住的模型 > 该会话历史消息最后用过的模型 > 当前模型 > 上次全局模型。
    *  列表还没加载完时不动，等 refreshModels 再补一次，避免先点会话后加载列表的竞态。 */
-  const applySessionModel = (id: string, available: string[], messagesOverride?: ViewMessage[]) => {
+  const applySessionModel = (id: string, available: ModelInfo[], messagesOverride?: ViewMessage[], defaultId?: string | null) => {
     if (!available.length) return;
     const saved = id ? sessionModelsRef.current.get(id) : undefined;
     const msgModel = id
       ? lastMessageModel(messagesOverride ?? sessionsRef.current.find((s) => s.id === id)?.messages)
       : undefined;
-    const next = resolvePreferredModel(
-      [saved, msgModel, modelRef.current, lastModelRef.current],
+    const next = modelChoice(resolvePreferredModel(
+      [saved, msgModel, modelRef.current, lastModelRef.current, defaultId],
       available,
-      modelRef.current,
-    );
-    if (next && next !== modelRef.current) {
+      { model: available[0].id },
+    ));
+    if (next.model !== modelRef.current.model || next.modelChannel !== modelRef.current.modelChannel) {
       modelRef.current = next;
       setModel(next);
     }
@@ -235,7 +236,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setSelectedConnection(next.connectionCode);
       if (inputRef.current !== next.text) { inputRef.current = next.text; setInput(next.text); }
       // 切走时不盲目把当前模型写入旧会话：避免刚浏览一个尚未加载完的历史会话，就把默认/上个会话的模型污染给它
-      applySessionModel(id, modelsRef.current.map((m) => m.id));
+      applySessionModel(id, modelsRef.current);
     }
     currentSession.current = id;
     setActiveIdRaw(id);
@@ -734,7 +735,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     void ensureLoaded(activeId).then((full) => {
       if (cancelled || !full || currentSession.current !== activeId) return;
       // 老会话/清缓存后的会话只有摘要时没有 messages，正文拉回来后按最后一条消息补恢复模型
-      applySessionModel(activeId, modelsRef.current.map((m) => m.id), full.messages);
+      applySessionModel(activeId, modelsRef.current, full.messages);
     });
     return () => { cancelled = true; };
   }, [ready, activeId]);
@@ -749,20 +750,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       if (d.models?.length) {
         modelsRef.current = d.models;
         setModels(d.models);
-        const available = d.models.map((m) => m.id);
-        const sid = currentSession.current;
-        const saved = sid ? sessionModelsRef.current.get(sid) : undefined;
-        const msgModel = sid ? lastMessageModel(sessionsRef.current.find((s) => s.id === sid)?.messages) : undefined;
-        // 只从网关实际返回的列表里选：会话记忆 > 会话历史消息模型 > 当前已选 > 上次全局模型 > 网关默认 > 列表第一个
-        const next = resolvePreferredModel(
-          [saved, msgModel, modelRef.current, lastModelRef.current, d.default],
-          available,
-          d.models[0].id,
-        );
-        if (next !== modelRef.current) {
-          modelRef.current = next;
-          setModel(next);
-        }
+        applySessionModel(currentSession.current, d.models, undefined, d.default);
       } else if (!d.error) {
         modelsRef.current = [];
         setModels([]);
@@ -938,10 +926,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setTitleEditing(false);
   };
   /** 同一会话的标题生成 single-flight：自动兜底和手动重生成不会并发打两次模型 */
-  const requestTitle = (sid: string, text: string): Promise<string> => {
+  const requestTitle = (sid: string, text: string, selected = sessionModelsRef.current.get(sid) ?? choice): Promise<string> => {
     const pending = titleGenRef.current.get(sid);
     if (pending) return pending;
-    const p = generateTitleApi(text, model).finally(() => { titleGenRef.current.delete(sid); });
+    const p = generateTitleApi(text, selected.model, selected.modelChannel).finally(() => { titleGenRef.current.delete(sid); });
     titleGenRef.current.set(sid, p);
     return p;
   };
@@ -969,7 +957,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
 
   /** 发送核心：往指定会话发一条消息（新对话时 sid 传空）。send 和定时任务"立即运行"共用 */
   const dispatch = async (
-    text: string, mdl: string, atts: Attachment[], skills: string[], sid?: string,
+    text: string, selected: ModelChoice, atts: Attachment[], skills: string[], sid?: string,
     source?: 'task', taskId?: string,
     /** 显式指定历史基线：编辑/重发时用截断后的消息，别去读服务端还没更新的旧数据 */
     historyBase?: ViewMessage[],
@@ -982,6 +970,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     /** 用户通过 @会话 引用的其他会话 */
     sessionRefs?: SessionRef[],
   ) => {
+    const { model: mdl } = selected;
     if (!text && !atts.length && !handoff && !sessionRefs?.length) return;
     const isExistingSession = !!sid && sessions.some((s) => s.id === sid);
     const lockKey = isExistingSession ? sid! : '__creating__';
@@ -1037,8 +1026,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         dispatchingIdsRef.current.delete('__creating__');
         dispatchingIdsRef.current.add(targetId);
         if (mdl) {
-          rememberSessionModel(targetId, mdl);
-          rememberLastModel(mdl);
+          rememberSessionModel(targetId, selected);
+          rememberLastModel(selected);
         }
         // 并行会话：把全局工作区/IDE 根同步到检出路径。后续轮次“当前激活会话跟随全局工作区”，
         // 不同步的话第二条消息会落回旧工作区目录。
@@ -1050,8 +1039,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           return;
         }
         if (mdl) {
-          rememberSessionModel(sid!, mdl);
-          rememberLastModel(mdl);
+          rememberSessionModel(sid!, selected);
+          rememberLastModel(selected);
         }
         // 当前激活会话跟随用户界面选中的工作区（含 Composer 工作区芯片切换）；
         // 后台排队会话继续使用该会话自身绑定的工作区，避免切走查看其它会话时串工作区。
@@ -1066,6 +1055,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     }
     const effectiveText = text || (handoff ? '请基于交接单继续推进下一步工作。' : (sessionRefs?.length ? `请阅读并参考引用的会话：${sessionRefs.map((r) => `「${r.title}」`).join('、')}` : ''));
     const userMsg: ViewMessage = {
+      ...selected,
       id: uid(), role: 'user', content: [{ type: 'text', text: effectiveText }], ts: Date.now(),
       attachments: atts.length ? atts : undefined,
       skillIds: skills.length ? skills : undefined,
@@ -1073,7 +1063,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       handoff: handoff || undefined,
       referencedSessions: sessionRefs?.length ? sessionRefs : undefined,
     };
-    const assistantMsg: ViewMessage = { id: uid(), role: 'assistant', content: [], ts: Date.now(), model: mdl };
+    const assistantMsg: ViewMessage = { id: uid(), role: 'assistant', content: [], ts: Date.now(), ...selected };
     const runId = source === 'task' && taskId ? `run-${uid()}` : undefined;
     // 历史用完整消息（会话消息按需加载；拿不到详情就用内存里的）
     const base = historyBase ?? (await ensureLoaded(targetId!))?.messages ?? sessions.find((s) => s.id === targetId)?.messages ?? [];
@@ -1116,7 +1106,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     });
     try {
       for await (const ev of streamChat(history, {
-        model: mdl, signal: ctrl.signal, attachments: atts, skillIds: skills,
+        ...selected, signal: ctrl.signal, attachments: atts, skillIds: skills,
         connectionCode: connectionCode || undefined,
         workspace: ws, taskRun: runId && taskId ? { taskId, runId } : undefined,
         sessionId: targetId, turnId: userMsg.id,
@@ -1344,7 +1334,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       // 只覆盖「还是兜底标题」的会话——用户在这期间手动改过就不动。
       if (isFirstMessage && source !== 'task' && !existingSession?.handoffFrom) {
         const fallback = titleFromText(effectiveText);
-        void requestTitle(targetId!, effectiveText).then((t) => {
+        void requestTitle(targetId!, effectiveText, selected).then((t) => {
           if (!t) return;
           setSessions((prev) => prev.map((s) => s.id === targetId && s.title === fallback ? { ...s, title: t } : s));
           setBgToasts((prev) => prev.map((toast) => toast.sessionId === targetId && toast.title === fallback ? { ...toast, title: t } : toast));
@@ -1381,7 +1371,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       // 编辑的正好是本会话第一条用户消息时，标题跟着改
       title: kept.some((m) => m.role === 'user') ? x.title : titleFromText(text),
     } : x));
-    await dispatch(text, msg.model || model, useAtts, msg.skillIds || [], sid, undefined, undefined, kept, msg.connectionCode);
+    await dispatch(text, modelChoice(lastMessageModel([msg]) ?? choice), useAtts, msg.skillIds || [], sid, undefined, undefined, kept, msg.connectionCode);
     return true;
   };
 
@@ -1464,7 +1454,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       });
       return marked ? { ...s, messages, updatedAt: Date.now() } : s;
     }));
-    await dispatch(text, model, [], [], sid);
+    await dispatch(text, choice, [], [], sid);
     return true;
   };
 
@@ -1530,7 +1520,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       const session = await ensureLoaded(sid);
       if (!session?.messages.length) throw new Error('当前会话没有可压缩的消息');
       const lastUser = [...session.messages].reverse().find((m) => m.role === 'user');
-      const result = await compactContext(sid, model, toChatMessages(session.messages), session.workspace ?? null, lastUser?.id);
+      const result = await compactContext(sid, model, toChatMessages(session.messages), session.workspace ?? null, lastUser?.id, modelChannel);
       const reading = result.reading;
       if (reading && lastUser) setContextReadings((prev) => new Map(prev).set(sid, { turnId: lastUser.id, reading }));
       if (currentSession.current === sid) {
@@ -1562,7 +1552,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       const res = await createHandoff({
         sessionId: sid,
         title: session.title,
-        model,
+        ...choice,
         messages: toChatMessages(session.messages),
         viewMessages: session.messages,
         goal: goal?.trim() || undefined,
@@ -1582,9 +1572,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       } : s));
       setHandoffDrafts((prev) => new Map(prev).set(newSid, res.handoff));
       if (res.inherited.model && models.some((m) => m.id === res.inherited.model)) {
-        modelRef.current = res.inherited.model;
-        setModel(res.inherited.model);
-        rememberSessionModel(newSid, res.inherited.model);
+        const inherited = { model: res.inherited.model, modelChannel: res.inherited.modelChannel
+          ?? (res.inherited.model === model ? modelChannel : undefined) };
+        modelRef.current = inherited;
+        setModel(inherited);
+        rememberSessionModel(newSid, inherited);
       }
       setSelectedSkills(res.inherited.skillIds || []);
       setSelectedConnection(res.inherited.connectionCode || null);
@@ -1643,7 +1635,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       }
       const payload = [...historyMsgs, { role: 'user' as const, content: q }];
       for await (const ev of streamBtw(payload, {
-        model: model || undefined,
+        model: model || undefined, modelChannel,
         workspace: active?.workspace ?? null,
         signal: ctrl.signal,
       })) {
@@ -1727,7 +1719,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       if (!r.ok && r.error !== '会话不存在') throw new Error(r.error || '切换模式失败');
       const applied = r.permission ?? nextPerm;
       syncSessionPermission(sid, applied);
-      void dispatch('已批准上述计划，请按计划开始执行', model, [], [], sid, undefined, undefined, undefined, undefined, undefined, applied);
+      void dispatch('已批准上述计划，请按计划开始执行', choice, [], [], sid, undefined, undefined, undefined, undefined, undefined, applied);
     } catch (e) {
       setError((e as Error).message || '批准计划失败');
     }
@@ -1930,7 +1922,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         referencedSessions: sentSessionRefs.length ? sentSessionRefs : undefined,
         connectionCode: selectedConnection || undefined,
         handoff: activeDraft,
-        model,
+        ...choice,
         createdAt: Date.now(),
       };
       if (activeDraft) {
@@ -1972,7 +1964,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setReferencedSessions([]);
     setSelectedConnection(null); // 连接只对这一条消息生效，不能悄悄注入后续消息
     debugLog(`SEND content="${text.slice(0, 120)}" atts=[${sentAttachments.map((a) => a.name).join(', ')}]`);
-    void dispatch(text, model, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft, undefined, sentSessionRefs.length ? sentSessionRefs : undefined);
+    void dispatch(text, choice, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft, undefined, sentSessionRefs.length ? sentSessionRefs : undefined);
   };
   widgetSendRef.current = send;
 
@@ -2018,7 +2010,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (res.injected) return;
     inFlightSteersRef.current.delete(item.id);
     // 服务端确认当前无运行中轮次：直接正常发送
-    void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+    void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
   };
 
   /** 中断当前输出并立即发送指定队列消息（若当前空闲则直接发送） */
@@ -2029,7 +2021,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (!item) return;
     const ctrl = abortMap.current.get(sid);
     if (!ctrl && !dispatchingIdsRef.current.has(sid)) {
-      void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+      void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
       return;
     }
     pendingInterruptSendRef.current.set(sid, item);
@@ -2072,7 +2064,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       for (const [sid, item] of [...pendingInterruptSendRef.current]) {
         if (runningIds.has(sid) || dispatchingIdsRef.current.has(sid)) continue;
         pendingInterruptSendRef.current.delete(sid);
-        void dispatch(item.text, item.model, item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+        void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
       }
     }
     if (autoDrainIdsRef.current.size === 0) return;
@@ -2088,7 +2080,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         else next.delete(sid);
         return next;
       });
-      void dispatch(head.text, head.model, head.attachments, head.skillIds, sid, undefined, undefined, undefined, head.connectionCode, head.handoff, undefined, head.referencedSessions);
+      void dispatch(head.text, modelChoice(head), head.attachments, head.skillIds, sid, undefined, undefined, undefined, head.connectionCode, head.handoff, undefined, head.referencedSessions);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningIds, queues, sessions, interruptSendTick]);
@@ -2098,7 +2090,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setTaskPanel(false);
     setPage('chat');
     nextWorkspaceRef.current = { value: null };
-    void dispatch(task.prompt, task.model, [], task.skillIds || [], undefined, 'task', task.id); // 新建会话并标记来源
+    void dispatch(task.prompt, modelChoice(task), [], task.skillIds || [], undefined, 'task', task.id); // 新建会话并标记来源
   };
 
   const stopSessionById = useCallback((sid: string) => {
@@ -2669,7 +2661,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           btwState={btwState}
           onStopBtw={() => { btwAbortRef.current?.abort(); }}
           onCloseBtw={() => { btwAbortRef.current?.abort(); setBtwState(null); }}
-          input={input} attachments={attachments} readingFiles={readingFiles} busy={allRunningIds.has(activeId)} model={model} models={models}
+          input={input} attachments={attachments} readingFiles={readingFiles} busy={allRunningIds.has(activeId)} model={model} modelChannel={modelChannel} models={models}
           modelMenu={modelMenu} modelSearch={modelSearch} modelsRefreshing={modelsRefreshing}
           selectedSkills={selectedSkills} focusRef={focusRef}
           sessions={sessions}
@@ -2692,12 +2684,13 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           onToggleModel={toggleModelMenu}
           onCloseModel={() => setModelMenu(false)}
           onModelSearch={setModelSearch}
-          onSelectModel={(id) => {
-            modelRef.current = id;
-            setModel(id);
-            rememberLastModel(id);
+          onSelectModel={(id, channel) => {
+            const next = modelChoice({ model: id, modelChannel: channel });
+            modelRef.current = next;
+            setModel(next);
+            rememberLastModel(next);
             // 模型选择按会话记忆：切回该会话时恢复，不把别的会话的选择带过来
-            if (currentSession.current) rememberSessionModel(currentSession.current, id);
+            if (currentSession.current) rememberSessionModel(currentSession.current, next);
             setModelMenu(false); setModelSearch('');
           }}
           queuedMessages={activeId ? (queues.get(activeId) || []) : []}
@@ -2813,7 +2806,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         <SpawnSessionModal
           parentSessionId={active?.id}
           workspace={(active?.worktreeSource || active?.workspace || ideRoot)!}
-          model={model}
+          model={model} modelChannel={modelChannel}
           onClose={() => setSpawnModalOpen(false)}
           onSpawned={(s) => {
             setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);

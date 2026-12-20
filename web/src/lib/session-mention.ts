@@ -4,6 +4,7 @@ export interface SessionOption {
   updatedAt: number;
   workspace?: string;
   source?: 'task' | 'subagent';
+  parentId?: string;
   worktreeBranch?: string;
   archived?: boolean;
 }
@@ -107,7 +108,8 @@ export function filterSessionCandidates(
 
   for (const s of sessions) {
     if (!s.id || s.id === currentSessionId) continue;
-    if (s.source === 'subagent') continue;
+    // 仅保留普通对话会话：排除定时任务（含自动记忆/工作日志类定时任务）、子代理等系统派生会话
+    if (s.source || s.parentId) continue;
     if (!q) {
       scored.push({ session: s, score: 1 });
       continue;

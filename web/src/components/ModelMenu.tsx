@@ -6,10 +6,11 @@ import ModelLogo from './ModelLogo';
 
 /** 输入栏右侧的模型选择：按钮 + 搜索下拉（受控组件） */
 export default function ModelMenu({
-  model, models, open, search, refreshing,
+  model, modelChannel, models, open, search, refreshing,
   onToggle, onClose, onSearch, onSelect,
 }: {
   model: string;
+  modelChannel?: string;
   models: ModelInfo[];
   open: boolean;
   search: string;
@@ -17,7 +18,7 @@ export default function ModelMenu({
   onToggle: () => void;
   onClose: () => void;
   onSearch: (s: string) => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, modelChannel?: string) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -28,17 +29,23 @@ export default function ModelMenu({
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [open, onClose]);
-  const groups = models
+  const keyOf = (m: ModelInfo) => JSON.stringify([m.group, m.id]);
+  const options = Array.from(new Map(models.map((m) => [keyOf(m), m])).values());
+  const matches = options.filter((m) => m.id === model);
+  const selected = modelChannel ? matches.find((m) => m.group === modelChannel)
+    : matches.length === 1 ? matches[0] : undefined;
+  const label = matches.length > 1 ? `${model} · ${modelChannel || '自动'}` : model || '模型不可用';
+  const groups = options
     .filter((m) => m.id.toLowerCase().includes(search.toLowerCase()))
     .reduce<Record<string, ModelInfo[]>>((g, m) => {
       (g[m.group] ||= []).push(m);
       return g;
-    }, {});
+    }, Object.create(null));
   return (
     <div className="model-wrap" ref={wrapRef}>
-      <button className="model-btn" onClick={onToggle} title={model || '模型不可用'}>
+      <button className="model-btn" onClick={onToggle} title={label}>
         {model && <ModelLogo model={model} size={16} />}
-        <span className="model-btn-name">{model || '模型不可用'}</span><ChevronDown size={12} />
+        <span className="model-btn-name">{label}</span><ChevronDown size={12} />
       </button>
       {open && (
         <div className="model-menu popup-up">
@@ -53,14 +60,14 @@ export default function ModelMenu({
                 <div className="model-group">{group}</div>
                 {list.map((m) => (
                   <button
-                    key={m.id}
-                    className={'popup-item' + (m.id === model ? ' selected' : '')}
-                    onClick={() => onSelect(m.id)}
+                    key={keyOf(m)}
+                    className={'popup-item' + (m === selected ? ' selected' : '')}
+                    onClick={() => onSelect(m.id, m.group || undefined)}
                   >
                     <span className="model-item-name"><ModelLogo model={m.id} size={15} /> {m.id}</span>
                     {m.rate != null && <span title="网关渠道倍率（非单价）" className="model-rate">×{m.rate}</span>}
                     {(m.vision ?? canSeeImages(m.id)) && <span title="支持读图" className="vision-mark"><Eye size={12} /></span>}
-                    {m.id === model && <Check size={13} />}
+                    {m === selected && <Check size={13} />}
                   </button>
                 ))}
               </div>

@@ -49,15 +49,29 @@ export function saveSessions(sessions: Session[]): void {
   }
 }
 
-export function loadSessionModels(): Record<string, string> {
+export interface ModelChoice { model: string; modelChannel?: string }
+type StoredModel = string | ModelChoice;
+
+export function modelChoice(value: StoredModel): ModelChoice {
+  if (typeof value === 'string') return { model: value };
+  const { model, modelChannel } = value;
+  return modelChannel ? { model, modelChannel } : { model };
+}
+
+function isChoice(value: unknown): value is ModelChoice {
+  const v = value as Partial<ModelChoice> | null;
+  return typeof v?.model === 'string' && !!v.model && (v.modelChannel === undefined || typeof v.modelChannel === 'string');
+}
+
+export function loadSessionModels(): Record<string, StoredModel> {
   try {
     const raw = localStorage.getItem(MODEL_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
+    const out: Record<string, StoredModel> = {};
     for (const [id, model] of Object.entries(parsed)) {
-      if (typeof model === 'string' && model) out[id] = model;
+      if ((typeof model === 'string' && model) || isChoice(model)) out[id] = model;
     }
     return out;
   } catch {
@@ -65,7 +79,7 @@ export function loadSessionModels(): Record<string, string> {
   }
 }
 
-export function saveSessionModels(models: Record<string, string>): void {
+export function saveSessionModels(models: Record<string, StoredModel>): void {
   try {
     localStorage.setItem(MODEL_KEY, JSON.stringify(models));
   } catch {
@@ -73,28 +87,33 @@ export function saveSessionModels(models: Record<string, string>): void {
   }
 }
 
-export function loadLastModel(): string {
+export function loadLastModel(): StoredModel {
   try {
-    return localStorage.getItem(LAST_MODEL_KEY) || '';
+    const raw = localStorage.getItem(LAST_MODEL_KEY) || '';
+    if (!raw.startsWith('{')) return raw;
+    const parsed: unknown = JSON.parse(raw);
+    return isChoice(parsed) ? parsed : raw;
   } catch {
     return '';
   }
 }
 
-export function saveLastModel(model: string): void {
+export function saveLastModel(model: StoredModel): void {
   if (!model) return;
   try {
-    localStorage.setItem(LAST_MODEL_KEY, model);
+    localStorage.setItem(LAST_MODEL_KEY, typeof model === 'string' ? model : JSON.stringify(model));
   } catch {
     /* 隐私模式/超配额就算了 */
   }
 }
 
 /** 从历史消息里倒序提取最近一次实际用过的模型（老会话/清缓存后也能还原） */
-export function lastMessageModel(messages?: readonly ViewMessage[]): string | undefined {
+export function lastMessageModel(messages?: readonly ViewMessage[]): StoredModel | undefined {
   if (!messages?.length) return undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]?.model;
+    const msg = messages[i];
+    if (isChoice(msg) && msg.modelChannel) return modelChoice(msg);
+    const m = msg?.model;
     if (typeof m === 'string' && m) return m;
   }
   return undefined;
@@ -102,20 +121,23 @@ export function lastMessageModel(messages?: readonly ViewMessage[]): string | un
 
 /** 按优先级挑第一个仍在可用列表里的模型；列表未就绪或全不可用时返回 fallback */
 export function resolvePreferredModel(
-  candidates: readonly (string | null | undefined)[],
-  available: readonly string[],
-  fallback: string,
-): string {
+  candidates: readonly (StoredModel | null | undefined)[],
+  available: readonly (string | { id: string; group: string })[],
+  fallback: StoredModel,
+): StoredModel {
   if (!available.length) return fallback;
   for (const c of candidates) {
-    if (c && available.includes(c)) return c;
+    if (!c) continue;
+    const { model, modelChannel } = modelChoice(c);
+    if (available.some((m) => typeof m === 'string' ? m === model
+      : m.id === model && (!modelChannel || m.group === modelChannel))) return c;
   }
   return fallback;
 }
 
 /** 网关模型列表会变：只恢复仍然可用的模型，否则沿用当前选择或兜底默认 */
-export function resolveSessionModel(saved: string | undefined, available: string[], fallback: string): string {
-  return resolvePreferredModel([saved], available, fallback);
+export function resolveSessionModel(saved: StoredModel | undefined, available: string[], fallback: string): string {
+  return modelChoice(resolvePreferredModel([saved], available, fallback)).model;
 }
 
 /** 最近几轮带工具调用的助手消息保留精简后的真实 tool_calls + tool 结果对 */

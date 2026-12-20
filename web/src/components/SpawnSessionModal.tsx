@@ -11,13 +11,14 @@ import { spawnSessionApi } from '../api/client';
 export default function SpawnSessionModal({
   parentSessionId,
   workspace,
-  model,
+  model, modelChannel,
   onClose,
   onSpawned,
 }: {
   parentSessionId?: string;
   workspace: string;
   model?: string;
+  modelChannel?: string;
   onClose: () => void;
   onSpawned: (session: Session) => void;
 }) {
@@ -46,7 +47,7 @@ export default function SpawnSessionModal({
         branchSlug: branchSlug.trim() || undefined,
         ownedPaths: ownedPaths.length ? ownedPaths : undefined,
         useWorktree,
-        model: model || undefined,
+        model: model || undefined, modelChannel,
       });
       onSpawned(res.session);
       onClose();

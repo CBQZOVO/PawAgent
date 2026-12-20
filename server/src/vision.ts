@@ -11,10 +11,10 @@
 // 注意：部分渠道（qoder 系等）强制流式（非流式返回 heartbeat+SSE 无法解析），
 // 所以统一用 stream:true 收集 delta。
 import { canSeeImages } from '@paw/shared';
-import { apiBase, parseModelList, type GatewayConfig, type ModelInfoLite } from './gateway/client.js';
+import { apiBase, channelHeaders, parseModelList, type GatewayConfig, type ModelInfoLite } from './gateway/client.js';
 import { isImageModel } from './tools/image-gen.js';
 
-type GatewayLike = Pick<GatewayConfig, 'baseUrl' | 'apiKey'>;
+type GatewayLike = Pick<GatewayConfig, 'baseUrl' | 'apiKey' | 'modelChannel'> & Partial<Pick<GatewayConfig, 'model'>>;
 
 const LIST_CACHE_MS = 10 * 60 * 1000;
 const LIGHTWEIGHT_MODEL_RE = /(?:^|[-_/])(flashx?|mini|lite|haiku|nano|fast)(?:$|[-_/\d])/i;
@@ -23,11 +23,12 @@ const DESCRIBE_PROMPT = '这张图里画的是什么？用简体中文详细描�
 /** read_image 工具用的提问词：截图类图片要的是完整转写，不是 150 字概括 */
 export const READ_IMAGE_PROMPT = '请用简体中文详细描述这张图。先说明图的类型（截图/照片/图表/流程图等），再按从上到下、从左到右的顺序完整转写画面里的所有文字（保留原文，不要翻译、改写或省略），表格按行列还原，最后说明布局、颜色、标注、报错弹窗等关键视觉信息。看不清的内容明确说看不清，不要猜测。';
 
-let listCache: { baseUrl: string; at: number; models: ModelInfoLite[] } | null = null;
+let listCache: { baseUrl: string; apiKey: string; grouped: boolean; at: number; models: ModelInfoLite[] } | null = null;
 
 /** 网关当前可用的模型列表（含 capabilities.vision 与 rate_multiplier）；拿不到就当空 */
-export async function listGatewayModels(gateway: GatewayLike): Promise<ModelInfoLite[]> {
-  if (listCache && listCache.baseUrl === gateway.baseUrl && Date.now() - listCache.at < LIST_CACHE_MS) {
+export async function listGatewayModels(gateway: GatewayLike, grouped = false): Promise<ModelInfoLite[]> {
+  if (listCache && listCache.baseUrl === gateway.baseUrl && listCache.apiKey === gateway.apiKey
+      && listCache.grouped === grouped && Date.now() - listCache.at < LIST_CACHE_MS) {
     return listCache.models;
   }
   let models: ModelInfoLite[] = [];
@@ -37,12 +38,12 @@ export async function listGatewayModels(gateway: GatewayLike): Promise<ModelInfo
       signal: AbortSignal.timeout(10000),
     });
     if (r.ok) {
-      models = parseModelList(await r.json());
+      models = parseModelList(await r.json(), grouped ? 'group-id' : 'id');
     }
   } catch { /* 列表拿不到不影响主流程 */ }
   // 仅缓存非空结果：拉取失败或暂时返回空列表时不缓存 10 分钟，下次立刻重试
   if (models.length > 0) {
-    listCache = { baseUrl: gateway.baseUrl, at: Date.now(), models };
+    listCache = { baseUrl: gateway.baseUrl, apiKey: gateway.apiKey, grouped, at: Date.now(), models };
   }
   return models;
 }
@@ -63,8 +64,10 @@ export function isVisionSupported(modelId: string, models?: ModelInfoLite[]): bo
 
 /** 异步判定模型是否支持读图（自动读取网关缓存的 capabilities.vision） */
 export async function modelCanSeeImages(modelId: string, gateway: GatewayLike): Promise<boolean> {
-  const models = await listGatewayModels(gateway);
-  return isVisionSupported(modelId, models);
+  const channel = (!gateway.model || gateway.model === modelId) && typeof gateway.modelChannel === 'string'
+    && gateway.modelChannel.trim() ? gateway.modelChannel : undefined;
+  const models = await listGatewayModels(gateway, !!channel);
+  return isVisionSupported(modelId, channel ? models.filter((m) => (m.owned_by || '其它') === channel) : models);
 }
 
 /**
@@ -83,11 +86,11 @@ export async function resolveVisionModel(
   const override = process.env.PAW_VISION_MODEL?.trim();
   if (override && !excluded(override)) return override;
 
-  const models = await listGatewayModels(gateway);
-  if (mainModel && isVisionSupported(mainModel, models) && !excluded(mainModel)) {
+  if (mainModel && !excluded(mainModel) && await modelCanSeeImages(mainModel, gateway)) {
     return mainModel;
   }
 
+  const models = await listGatewayModels(gateway);
   const candidates = models.filter((m) =>
     !excluded(m.id)
     && !isImageModel(m.id)
@@ -140,7 +143,8 @@ async function callVisionOnce(
   if (typeof maxTokens === 'number') payload.max_tokens = maxTokens;
   const resp = await fetch(apiBase(gateway.baseUrl) + '/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gateway.apiKey}`, 'User-Agent': 'Paw/1.0' },
+    headers: { ...channelHeaders(model === gateway.model ? gateway.modelChannel : undefined),
+      'Content-Type': 'application/json', Authorization: `Bearer ${gateway.apiKey}`, 'User-Agent': 'Paw/1.0' },
     body: JSON.stringify(payload),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
   });
@@ -199,19 +203,26 @@ export async function describeImage(
 ): Promise<string> {
   const prompt = opts.prompt ?? DESCRIBE_PROMPT;
   const maxTokens = opts.maxTokens;
-  const primary = await resolveVisionModel(gateway, opts.mainModel);
-  const first = await callVisionOnce(primary, dataUrl, gateway, prompt, maxTokens, signal);
+  // 自动兜底不带渠道头，首轮和重试都要排除绑定的裸名，避免绕到同名的其它渠道。
+  const tried = new Set<string>();
+  const boundModel = gateway.modelChannel?.trim() && (gateway.model || opts.mainModel);
+  if (boundModel) tried.add(boundModel.toLowerCase());
+  const autoGateway = { baseUrl: gateway.baseUrl, apiKey: gateway.apiKey };
+  const useMain = opts.mainModel && gateway.modelChannel && !process.env.PAW_VISION_MODEL?.trim()
+    && await modelCanSeeImages(opts.mainModel, gateway);
+  const primary = useMain ? opts.mainModel! : await resolveVisionModel(autoGateway, gateway.modelChannel ? undefined : opts.mainModel, tried);
+  const first = await callVisionOnce(primary, dataUrl, useMain ? gateway : autoGateway, prompt, maxTokens, signal);
   if (first.content) return first.content;
 
   // 正文为空（常见原因：思考模型把 max_tokens 全花在 reasoning_content 上导致 finish_reason=length）
   // → 换一个其它视觉模型重试一次，避免 read_image 静默返回空串
   let fallback: VisionCallResult | null = null;
-  const tried = new Set([primary.toLowerCase()]);
+  tried.add(primary.toLowerCase());
   if (!signal?.aborted) {
     try {
       const alt = await resolveVisionModel(gateway, undefined, tried);
       if (alt && !tried.has(alt.toLowerCase())) {
-        fallback = await callVisionOnce(alt, dataUrl, gateway, prompt, maxTokens, signal);
+        fallback = await callVisionOnce(alt, dataUrl, autoGateway, prompt, maxTokens, signal);
         if (fallback.content) return fallback.content;
       }
     } catch { /* 没有备选视觉模型或兜底模型失败时，继续走下方 reasoning 回退或报错 */ }

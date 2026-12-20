@@ -22,6 +22,7 @@ export interface QueuedMessage {
   connectionCode?: string;
   handoff?: HandoffContext;
   model: string;
+  modelChannel?: string;
   createdAt: number;
 }
 
@@ -40,7 +41,7 @@ const PERMISSION_MODES: ReadonlyArray<{ mode: SessionPermission['mode']; label: 
 
 /** 输入区：队列卡片 + /btw 旁路卡片 + textarea + 附件/技能 chip + 上传/技能/模型/发送 */
 export default function Composer({
-  input, attachments, readingFiles, busy, compacting, model, models, modelMenu, modelSearch, modelsRefreshing,
+  input, attachments, readingFiles, busy, compacting, model, modelChannel, models, modelMenu, modelSearch, modelsRefreshing,
   contextSessionId, contextTurn, contextMessages, contextReading, selectedSkills, selectedConnection, onSelectConnection, focusRef,
   sessions = [], referencedSessions = [], onAddReferencedSession, onRemoveReferencedSession,
   permissionMode, onSetPermissionMode,
@@ -57,6 +58,7 @@ export default function Composer({
   busy: boolean;
   compacting: boolean;
   model: string;
+  modelChannel?: string;
   models: ModelInfo[];
   modelMenu: boolean;
   modelSearch: string;
@@ -111,7 +113,7 @@ export default function Composer({
   onToggleModel: () => void;
   onCloseModel: () => void;
   onModelSearch: (s: string) => void;
-  onSelectModel: (id: string) => void;
+  onSelectModel: (id: string, modelChannel?: string) => void;
   onSend: (text: string) => void;
   onStop: () => void;
 }) {
@@ -584,7 +586,7 @@ export default function Composer({
               turn={contextTurn} messages={contextMessages} live={contextReading}
               disabled={busy || compacting} onCompact={onCompact} onHandoff={onHandoff} />
             <ModelMenu
-              model={model} models={models} open={modelMenu} search={modelSearch} refreshing={modelsRefreshing}
+              model={model} modelChannel={modelChannel} models={models} open={modelMenu} search={modelSearch} refreshing={modelsRefreshing}
               onToggle={onToggleModel} onClose={onCloseModel} onSearch={onModelSearch} onSelect={onSelectModel}
             />
             <div className="composer-submit">

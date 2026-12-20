@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, Check, ChevronDown, ChevronRight, Clock, Play, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import type { ScheduledTask, TaskRun } from '@paw/shared';
-import { getModels, getSkills, getTaskRuns, getTasks, putTask, delTask, type ModelInfo } from '../api/client';
+import type { TaskRun } from '@paw/shared';
+import { getModels, getSkills, getTaskRuns, getTasks, putTask, delTask, type ModelInfo, type ScheduledTask } from '../api/client';
 import ModelMenu from './ModelMenu';
 import Markdown from './Markdown';
 
@@ -45,7 +45,7 @@ function buildCron(f: TaskForm): string {
 }
 
 interface TaskForm {
-  name: string; prompt: string; model: string; skillIds: string[];
+  name: string; prompt: string; model: string; modelChannel?: string; skillIds: string[];
   repeat: ScheduledTask['repeat']; time: string;
   weekdays: number[]; dayOfMonth: number; month: number; dayOfYear: number;
   intervalMinutes: number; startDate: string; endDate: string; wecomPush: boolean;
@@ -111,7 +111,7 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
     setEditId(t.id);
     setEditBase(t);
     setEditing({
-      name: t.name, prompt: t.prompt, model: t.model, skillIds: t.skillIds || [],
+      name: t.name, prompt: t.prompt, model: t.model, modelChannel: t.modelChannel, skillIds: t.skillIds || [],
       repeat: t.repeat, time: t.time, weekdays: t.weekdays || [], dayOfMonth: t.dayOfMonth || 1,
       month: t.month || 1, dayOfYear: t.dayOfYear || 1, intervalMinutes: t.intervalMinutes || 60,
       startDate: t.startDate || '', endDate: t.endDate || '', wecomPush: !!t.wecomPush,
@@ -126,7 +126,7 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
     try {
       const t: ScheduledTask = {
         id: editId || uid(), name: editing.name || '未命名任务',
-        prompt: editing.prompt, model: editing.model, skillIds: editing.skillIds,
+        prompt: editing.prompt, model: editing.model, modelChannel: editing.modelChannel, skillIds: editing.skillIds,
         repeat: editing.repeat, time: editing.time, weekdays: editing.weekdays,
         dayOfMonth: editing.dayOfMonth, month: editing.month, dayOfYear: editing.dayOfYear,
         intervalMinutes: editing.intervalMinutes,
@@ -210,10 +210,10 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
                   <span style={{ flex: 1 }} />
                   {/* 模型选择：复用主输入栏的 ModelMenu */}
                   <ModelMenu
-                    model={editing.model} models={models} open={showModel} search={modelSearch} refreshing={false}
+                    model={editing.model} modelChannel={editing.modelChannel} models={models} open={showModel} search={modelSearch} refreshing={false}
                     onToggle={() => setShowModel((v) => !v)} onClose={() => setShowModel(false)}
                     onSearch={setModelSearch}
-                    onSelect={(id) => { setEditing({ ...editing, model: id }); setShowModel(false); setModelSearch(''); }}
+                    onSelect={(id, modelChannel) => { setEditing({ ...editing, model: id, modelChannel }); setShowModel(false); setModelSearch(''); }}
                   />
                 </div>
               </div>

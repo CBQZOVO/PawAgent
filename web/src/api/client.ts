@@ -3,6 +3,7 @@ import { normalizeMessage, type AgentEvent, type Attachment, type ChatMessage, t
 
 export interface StreamChatOptions {
   model?: string;
+  modelChannel?: string;
   signal?: AbortSignal;
   attachments?: Attachment[];
   skillIds?: string[];
@@ -34,10 +35,10 @@ export async function getContextReading(sessionId: string, turnId: string, since
   return (await response.json()).reading ?? null;
 }
 
-export async function compactContext(sessionId: string, model: string, messages: ChatMessage[], workspace: string | null, turnId?: string) {
+export async function compactContext(sessionId: string, model: string, messages: ChatMessage[], workspace: string | null, turnId?: string, modelChannel?: string) {
   const response = await fetch('/api/context/compact', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, model, messages, workspace, turnId }),
+    body: JSON.stringify({ sessionId, model, modelChannel, messages, workspace, turnId }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -59,6 +60,7 @@ export interface HandoffResponse {
   inherited: {
     workspace?: string | null;
     model?: string;
+    modelChannel?: string;
     skillIds: string[];
     connectionCode?: string;
   };
@@ -68,6 +70,7 @@ export async function createHandoff(params: {
   sessionId: string;
   title: string;
   model: string;
+  modelChannel?: string;
   messages: ChatMessage[];
   viewMessages: ViewMessage[];
   goal?: string;
@@ -135,7 +138,7 @@ export async function* streamChat(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      messages, model: opts.model, attachments: opts.attachments,
+      messages, model: opts.model, modelChannel: opts.modelChannel, attachments: opts.attachments,
       skillIds: opts.skillIds, connectionCode: opts.connectionCode,
       workspace: opts.workspace, taskRun: opts.taskRun,
       sessionId: opts.sessionId, turnId: opts.turnId,
@@ -195,12 +198,12 @@ export async function steerChat(
 /** /btw 只读旁路问答：独立 SSE 流，不落库、不调工具、不干扰主会话 */
 export async function* streamBtw(
   messages: ChatMessage[],
-  opts: { model?: string; workspace?: string | null; signal?: AbortSignal } = {},
+  opts: { model?: string; modelChannel?: string; workspace?: string | null; signal?: AbortSignal } = {},
 ): AsyncGenerator<AgentEvent> {
   const resp = await fetch('/api/chat/btw', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages, model: opts.model, workspace: opts.workspace }),
+    body: JSON.stringify({ messages, model: opts.model, modelChannel: opts.modelChannel, workspace: opts.workspace }),
     signal: opts.signal,
   });
   if (!resp.ok) {
@@ -426,12 +429,12 @@ export async function getUsageApi(sessionId: string, signal?: AbortSignal): Prom
 }
 
 /** 会话标题：第二次模型调用。失败返回空串，调用方保留字符串兜底标题。 */
-export async function generateTitleApi(text: string, model?: string): Promise<string> {
+export async function generateTitleApi(text: string, model?: string, modelChannel?: string): Promise<string> {
   try {
     const r = await fetch('/api/title', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, model }),
+      body: JSON.stringify({ text, model, modelChannel }),
     });
     if (!r.ok) return '';
     const d = await r.json() as { title?: string };
@@ -699,6 +702,7 @@ export async function spawnSessionApi(req: {
   ownedPaths?: string[];
   useWorktree?: boolean;
   model?: string;
+  modelChannel?: string;
 }): Promise<{ ok: true; session: Session; info: { sessionId: string; worktreeBranch?: string } }> {
   const r = await fetch('/api/sessions/spawn', {
     method: 'POST',
@@ -720,11 +724,12 @@ export async function stopSessionApi(sessionId: string): Promise<{ ok: boolean; 
 }
 
 // 定时任务
-export async function getTasks(): Promise<import('@paw/shared').ScheduledTask[]> {
+export type ScheduledTask = import('@paw/shared').ScheduledTask & { modelChannel?: string };
+export async function getTasks(): Promise<ScheduledTask[]> {
   const d = await (await fetch('/api/tasks')).json();
   return d.tasks || [];
 }
-export async function putTask(t: import('@paw/shared').ScheduledTask): Promise<void> {
+export async function putTask(t: ScheduledTask): Promise<void> {
   const r = await fetch('/api/tasks', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) });
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));

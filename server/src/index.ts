@@ -184,6 +184,13 @@ const cfg: GatewayConfig = {
 // 不再因缺 key 退出：没 token 时照常启动，前端显示配置页让用户输入（保存到 GATEWAY_CONFIG_FILE）。
 if (!cfg.apiKey) console.warn('[paw] 未配置网关 token，等待在页面填写（保存到 ' + GATEWAY_CONFIG_FILE + '）');
 
+type ChannelSelection = Pick<GatewayConfig, 'modelChannel'>;
+
+// 渠道只绑定显式选择的模型，不能写回全局配置或带给默认模型。
+function selectedGateway(body: ChannelSelection & { model?: string }): GatewayConfig {
+  return { ...cfg, model: body.model || cfg.model, modelChannel: typeof body.model === 'string' && body.model.trim() ? body.modelChannel : undefined };
+}
+
 configureTools(cfg); // 生图工具走网关
 startScheduler(cfg); // 定时任务的分钟级轮询
 void initMcp(); // 连接 MCP server（异步，不阻塞启动）
@@ -918,6 +925,7 @@ app.post('/api/sessions/spawn', async (c) => {
     ownedPaths?: unknown;
     useWorktree?: unknown;
     model?: unknown;
+    modelChannel?: string;
   }>().catch(() => null);
   const workspace = typeof body?.workspace === 'string' ? body.workspace.trim() : '';
   const title = typeof body?.title === 'string' ? body.title.trim() : '';
@@ -937,7 +945,7 @@ app.post('/api/sessions/spawn', async (c) => {
       branchSlug: typeof body?.branchSlug === 'string' ? body.branchSlug.trim() : undefined,
       ownedPaths,
       useWorktree: body?.useWorktree !== false,
-      gateway: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model },
+      gateway: selectedGateway({ model, modelChannel: typeof body?.model === 'string' && body.model.trim() ? body.modelChannel : undefined }),
     });
     return c.json({ ok: true, session: getSession(info.sessionId), info });
   } catch (e) {
@@ -1507,7 +1515,7 @@ app.get('/api/skills/:id/content', async (c) => {
 app.get('/api/tasks', (c) => c.json({ tasks: listTasks() }));
 app.put('/api/tasks', async (c) => {
   const body = await c.req.json();
-  const t = body as ScheduledTask;
+  const t = body as ScheduledTask & ChannelSelection;
   if (!t.id || !t.cron || !t.prompt) return c.json({ error: 'id/cron/prompt 必填' }, 400);
   upsertTask(t);
   return c.json({ ok: true });
@@ -1544,9 +1552,10 @@ app.get('/api/tasks/runs/all', (c) => {
 // 不塞进 /api/chat 的流里——那样用户点「停止」会把标题一起掐掉，也不好单独重试。
 app.post('/api/title', async (c) => {
   try {
-    const { text, model } = await c.req.json() as { text?: string; model?: string };
+    const body = await c.req.json() as ChannelSelection & { text?: string; model?: string };
+    const { text } = body;
     if (typeof text !== 'string' || !text.trim()) return c.json({ error: '缺少文本' }, 400);
-    const title = await generateTitle(text, { ...cfg, model: model || cfg.model });
+    const title = await generateTitle(text, selectedGateway(body));
     return c.json({ title });
   } catch (e) {
     // 标题失败不该影响对话：回空串，前端保留原兜底标题
@@ -1568,7 +1577,7 @@ app.get('/api/context/:sessionId/usage', (c) => {
 });
 
 app.post('/api/context/compact', async (c) => {
-  const body = await c.req.json<Pick<ChatRequest, 'messages' | 'sessionId' | 'turnId' | 'model' | 'workspace'>>().catch(() => null);
+  const body = await c.req.json<Pick<ChatRequest, 'messages' | 'sessionId' | 'turnId' | 'model' | 'workspace'> & ChannelSelection>().catch(() => null);
   if (!body || typeof body.sessionId !== 'string' || !body.sessionId.trim() || !Array.isArray(body.messages)
       || (body.turnId != null && typeof body.turnId !== 'string') || !isConversationHistory(body.messages) || (body.model != null && typeof body.model !== 'string')
       || (body.workspace != null && typeof body.workspace !== 'string')) return c.json({ error: '无效的会话或消息历史' }, 400);
@@ -1577,7 +1586,7 @@ app.post('/api/context/compact', async (c) => {
   try {
     const ws = body.workspace === undefined ? await getWorkspaceRoot() : body.workspace;
     const [prompt, tools] = await Promise.all([loadPersonaPrompt(ws), getAllToolSchemas(ws)]);
-    const plan = await prepareSessionContext({ ...cfg, model }, body.sessionId, body.messages, body.messages,
+    const plan = await prepareSessionContext(selectedGateway(body), body.sessionId, body.messages, body.messages,
       prompt ? { role: 'system', content: prompt } : undefined, tools, { manual: true, signal: c.req.raw.signal });
     const reclaimedTokens = plan.beforeTokens - plan.insight.estimatedTokens;
     const insight = { kind: 'manual', model, turnId: body.turnId, ...plan.insight, beforeTokens: plan.beforeTokens, reclaimedTokens, compacted: !!plan.summary };
@@ -1656,6 +1665,7 @@ app.post('/api/context/handoff', async (c) => {
     viewMessages?: Session['messages'];
     goal?: string;
     model?: string;
+    modelChannel?: string;
     workspace?: string | null;
   }>().catch(() => null);
   if (!body || typeof body.sessionId !== 'string' || !body.sessionId.trim() || !Array.isArray(body.messages)) {
@@ -1669,7 +1679,7 @@ app.post('/api/context/handoff', async (c) => {
       ? body.viewMessages
       : (saved?.messages ?? []);
     const ws = body.workspace !== undefined ? body.workspace : (saved?.workspace ?? null);
-    const result = await generateHandoffBrief({ ...cfg, model }, {
+    const result = await generateHandoffBrief(selectedGateway(body), {
       sessionId: body.sessionId,
       sessionTitle: body.title || saved?.title || '原会话',
       chatMessages: body.messages,
@@ -1752,7 +1762,7 @@ app.post('/api/chat/btw', (c) => {
   return streamSSE(c, async (stream) => {
     const abortCtrl = new AbortController();
     stream.onAbort(() => { abortCtrl.abort(); });
-    let body: BtwRequest;
+    let body: BtwRequest & ChannelSelection;
     try {
       body = (await c.req.json()) as BtwRequest;
     } catch {
@@ -1770,7 +1780,7 @@ app.post('/api/chat/btw', (c) => {
     }
     const workspace = body.workspace === undefined ? await getWorkspaceRoot() : body.workspace;
     try {
-      for await (const ev of runAgent({ ...cfg, model }, body.messages, {
+      for await (const ev of runAgent(selectedGateway(body), body.messages, {
         signal: abortCtrl.signal,
         workspace,
         maxRounds: 1,
@@ -1817,7 +1827,7 @@ app.post('/api/chat', (c) => {
       if (!abortCtrl.signal.aborted) console.log('[chat] 客户端断开，已取消上游生成');
       abortCtrl.abort();
     });
-    let body: ChatRequest;
+    let body: ChatRequest & ChannelSelection;
     try {
       body = (await c.req.json()) as ChatRequest;
     } catch {
@@ -1844,7 +1854,7 @@ app.post('/api/chat', (c) => {
         await stream.writeSSE({ data: JSON.stringify({ type: 'tool_start', id, name: 'generate_image', summary: '生成图片' }) });
         const res = await executeTool('generate_image', { prompt, model, input_image: inputImage }, id, {
           signal: abortCtrl.signal,
-          gateway: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model },
+          gateway: selectedGateway(body),
         });
         if (res.isError || res.content.startsWith('Unknown tool:')) {
           throw new Error(res.content.startsWith('Unknown tool:') ? '未安装生图插件（paw-plugin-image-gen），无法直接调用生图模型' : res.content);
@@ -1904,7 +1914,7 @@ app.post('/api/chat', (c) => {
     // 图片转交：模型不支持读图但有图片 → 先用视觉模型识别成文字，喂给原模型继续。
     // （网关是单请求单上游转发，做不了跨模型串联；这活在 Agent 编排层做）
     const imageAtts = (body.attachments || []).filter((a) => a.kind === 'image');
-    const canSee = imageAtts.length ? await modelCanSeeImages(model, cfg) : canSeeImages(model);
+    const canSee = imageAtts.length ? await modelCanSeeImages(model, selectedGateway(body)) : canSeeImages(model);
     let imageDescriptions: string[] | undefined;
     if (imageAtts.length && !canSee) {
       try {
@@ -1913,7 +1923,7 @@ app.post('/api/chat', (c) => {
         const descriptions: string[] = [];
         for (const [i, att] of imageAtts.entries()) {
           try {
-            descriptions.push(`@image#${i + 1}: ${await describeImage(att.content, cfg, abortCtrl.signal)}`);
+            descriptions.push(`@image#${i + 1}: ${await describeImage(att.content, selectedGateway(body), abortCtrl.signal)}`);
           } catch (e) {
             descriptions.push(`@image#${i + 1}: 识别失败（${(e as Error).message.slice(0, 60)}）`);
           }
@@ -1999,7 +2009,7 @@ app.post('/api/chat', (c) => {
     keepalive.unref?.();
     try {
       // 本轮用户图片已由 composeChatMessages 带标签直接绑定在 composed.messages 的 user 消息上
-      for await (const ev of runAgent({ ...cfg, model }, composed.messages, {
+      for await (const ev of runAgent(selectedGateway(body), composed.messages, {
         signal: abortCtrl.signal,
         workspace,
         sessionId: body.sessionId,

@@ -94,4 +94,20 @@ test('toChatMessages 在历史用户消息上保留引用会话 ID 锚点，最�
   assert.ok(!out[2].content.includes('session_id=sess-1'));
 });
 
+test('回归：@引用会话只保留普通对话，排除定时任务与子代理会话', () => {
+  const sessions: SessionOption[] = [
+    { id: 'cur', title: '当前会话', updatedAt: 9000 },
+    { id: 'task-1', title: '每日工作日志汇总', updatedAt: 8900, source: 'task' },
+    { id: 'task-2', title: '记忆自动整理', updatedAt: 8800, source: 'task' },
+    { id: 'sub-1', title: '子代理探查', updatedAt: 8700, source: 'subagent' },
+    { id: 'sub-2', title: '旧版子代理', updatedAt: 8600, parentId: 'cur' },
+    { id: 'chat-1', title: '登录接口联调', updatedAt: 8500, workspace: '/repo/paw' },
+  ];
+  const all = filterSessionCandidates(sessions, '', 'cur');
+  assert.deepEqual(all.map((s) => s.id), ['chat-1']);
+  // 即使按定时任务标题关键词搜索也不会混入候选列表
+  assert.deepEqual(filterSessionCandidates(sessions, '工作日志', 'cur'), []);
+  assert.deepEqual(filterSessionCandidates(sessions, '记忆', 'cur'), []);
+});
+
 console.log(`\nsession-mention: ${pass}/${total} passed`);

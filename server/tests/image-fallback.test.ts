@@ -283,6 +283,17 @@ try {
     );
   });
 
+  await test('回归：同名模型的视觉能力按所选渠道判断，自动选择仍用首条', async () => {
+    stubModels('channel', [
+      { id: 'same', owned_by: '甲', capabilities: { vision: false } },
+      { id: 'same', owned_by: '乙', capabilities: { vision: true } },
+    ]);
+    const gateway = { ...gw('channel'), model: 'same' };
+    assert.equal(await modelCanSeeImages('same', { ...gateway, modelChannel: '乙' }), true);
+    assert.equal(await modelCanSeeImages('same', { ...gateway, modelChannel: '甲' }), false);
+    assert.equal(await modelCanSeeImages('same', gateway), false);
+  });
+
   await test('回归：新模型由网关声明 capabilities.vision 后，modelCanSeeImages 直接采信网关而非写死白名单', async () => {
     stubModels('c-dyn', [
       { id: 'future-model-2099', capabilities: { vision: true } },
@@ -501,6 +512,34 @@ await test('回归：read_image 自动按真实魔数校正改后缀图片 MIME�
   } finally {
     globalThis.fetch = prevFetch;
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test('回归：选无视觉渠道 B 时首轮和重试都不借用同名视觉渠道 A，显式选 A 时携带渠道头', async () => {
+  const calls: [string, string | null][] = [];
+  const gateway = { ...gw('vis-channel'), model: 'same', modelChannel: 'B' };
+  const image = 'data:image/png;base64,AA==';
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith('/models')) return Response.json({ data: [
+      { id: 'same', owned_by: 'A', capabilities: { vision: true }, rate_multiplier: 1 },
+      { id: 'same', owned_by: 'B', capabilities: { vision: false } },
+      { id: 'other', capabilities: { vision: true }, rate_multiplier: 2 },
+      { id: 'retry', capabilities: { vision: true }, rate_multiplier: 3 },
+    ] });
+    const { model } = JSON.parse(String(init?.body));
+    calls.push([model, new Headers(init?.headers).get('X-Paw-Channel')]);
+    const delta = { content: model === 'other' ? '' : 'ok' };
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
+  };
+  try {
+    await describeImage(image, gateway);
+    await describeImage(image, gateway, undefined, { mainModel: 'same' });
+    await describeImage(image, { ...gateway, modelChannel: 'A' }, undefined, { mainModel: 'same' });
+    assert.deepEqual(calls, [
+      ['other', null], ['retry', null], ['other', null], ['retry', null], ['same', 'A'],
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });
 

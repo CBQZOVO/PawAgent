@@ -343,6 +343,15 @@ test('回归：重开 Agent 冷启动与切换历史会话时记住上次使用�
   } as Storage;
   try {
     const available = ['first-model', 'claude-sonnet', 'deepseek-v3'];
+    const pinned = { model: 'claude-sonnet', modelChannel: 'B / 原值' };
+    saveLastModel(pinned);
+    saveSessionModels({ old: pinned.model, current: pinned, auto: { model: pinned.model } });
+    assert.deepEqual(loadSessionModels().auto, { model: pinned.model });
+    assert.deepEqual(loadLastModel(), pinned);
+    assert.deepEqual(loadSessionModels().current, pinned);
+    const options = ['A', pinned.modelChannel].map((group) => ({ id: pinned.model, group }));
+    assert.equal(resolvePreferredModel([loadSessionModels().old, pinned], options, ''), pinned.model);
+    assert.deepEqual(resolvePreferredModel([pinned], options, ''), pinned);
     saveLastModel('claude-sonnet');
     assert.equal(loadLastModel(), 'claude-sonnet');
 

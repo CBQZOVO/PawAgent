@@ -50,7 +50,7 @@ export function biweeklyDue(task: ScheduledTask, now: Date): boolean {
 
 /** 执行一次任务：与聊天页同一套 runAgent（人设/技能/工具齐全），不带工作区。 */
 export async function runTask(
-  task: ScheduledTask,
+  task: ScheduledTask & Pick<GatewayConfig, 'modelChannel'>,
   gateway: { baseUrl: string; apiKey: string },
 ): Promise<{ ok: boolean; output: string; seconds: number; runId: string }> {
   const t0 = Date.now();
@@ -85,14 +85,15 @@ export async function runTask(
   let reasoning = '';
   let errText = '';
   try {
+    const selected = { ...gateway, model: task.model, modelChannel: task.modelChannel };
     const composed = composeChatMessages({
       messages: [{ role: 'user', content: task.prompt }],
       skillBlocks,
       attachments: [],
-      canSeeImages: await modelCanSeeImages(task.model, gateway),
+      canSeeImages: await modelCanSeeImages(task.model, selected),
     });
     const sessionId = `task-${task.id}-${runId}`;
-    for await (const ev of runAgent({ ...gateway, model: task.model }, composed.messages, {
+    for await (const ev of runAgent(selected, composed.messages, {
       workspace: null, signal: sig, sessionId, unattended: true,
     })) {
       resetIdle();

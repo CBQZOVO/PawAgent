@@ -63,6 +63,21 @@ const renderComposer = (overrides: Partial<Parameters<typeof Composer>[0]> = {})
     ...overrides,
   }));
 
+const duplicate = { model: 'same', models: [{ id: 'same', group: 'A' }, { id: 'same', group: 'B' }], modelMenu: true };
+
+test('回归：跨渠道同名模型无渠道时显示自动且不双勾', () => {
+  const html = renderComposer(duplicate);
+  assert.equal(html.match(/popup-item selected/g)?.length ?? 0, 0);
+  assert.match(html, /model-btn-name">same · 自动</);
+});
+
+test('happy：选择同名模型的第二个渠道后仅该渠道选中', () => {
+  const html = renderComposer({ ...duplicate, modelChannel: 'B' });
+  assert.equal(html.match(/popup-item selected/g)?.length, 1);
+  assert.match(html, /model-group">B<\/div><button class="popup-item selected"/);
+  assert.match(html, /model-btn-name">same · B</);
+});
+
 const css = readFileSync(resolve(import.meta.dirname, '../src/styles.css'), 'utf8');
 
 test('回归：极限压缩下主操作区只保留上下文环/模型/发送，不再把模式按钮挤在同一不可折行里导致发送按钮溢出', () => {
@@ -214,4 +229,4 @@ test('回归：侧栏会话选中时不应额外加粗标题', () => {
   assert.doesNotMatch(css, /\.session-item\.active\b[^{]*\{[^}]*font-weight:/);
 });
 
-console.log(`\n${pass}/14 composer-layout tests passed`);
+console.log(`\n${pass}/16 composer-layout tests passed`);

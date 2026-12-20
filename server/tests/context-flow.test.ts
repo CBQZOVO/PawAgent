@@ -11,6 +11,7 @@ import type { ChatMessage } from '@paw/shared';
 
 // 走真实 HTTP、网关 SSE 和 SQLite 路径，模型响应由回环地址上的测试服务提供。
 const dir = await mkdtemp(join(tmpdir(), 'paw-context-flow-'));
+const routes: unknown[] = [];
 const replies: ChatMessage[][] = [];
 let summaries = 0;      // 上下文压缩摘要调用数
 let reflections = 0;    // 轮次复盘（记忆/工作日志提炼）调用数
@@ -26,7 +27,8 @@ const gateway = createServer(async (req, res) => {
   }
   let json = '';
   for await (const chunk of req) json += chunk;
-  const { messages, tools } = JSON.parse(json);
+  const { messages, tools, model } = JSON.parse(json);
+  if (tools) routes.push([model, req.headers['x-paw-channel']]);
   // 无 tools 的调用有两类：压缩摘要 和 每轮复盘（reflection.ts，提示词含「长期记忆」）。分开计数。
   const firstText = typeof messages?.[0]?.content === 'string' ? messages[0].content : '';
   const reflecting = !tools && firstText.includes('长期记忆');
@@ -80,9 +82,9 @@ async function stop() {
 }
 try {
   let url = await start();
-  const post = (path: string, messages: ChatMessage[], sessionId = 'manual', turnId?: string) => fetch(url + path, {
+  const post = (path: string, messages: ChatMessage[], sessionId = 'manual', turnId?: string, modelChannel?: string) => fetch(url + path, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId, turnId, messages, model: 'local-test', workspace: null }), signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ sessionId, turnId, messages, modelChannel, model: 'local-test', workspace: null }), signal: AbortSignal.timeout(15000),
   });
   const old: ChatMessage[] = [{ role: 'user', content: '原始任务' }, { role: 'assistant', content: '旧的核查结果'.repeat(500) }, { role: 'user', content: '最近的原文' }];
   const reading = async (session: string, turn: string, since = 1) =>
@@ -176,7 +178,9 @@ try {
 
   let attempts = 0;
   scripted = () => ({ status: ++attempts === 1 ? 502 : 200, frames: attempts === 1 ? [] : [{ choices: [{ delta: { content: '重试成功' }, finish_reason: 'stop' }] }] });
-  const retried = await (await post('/api/chat', [{ role: 'user', content: '触发重试' }], 'retry')).text();
+  const modelChannel = '渠道 B/+%';
+  const pinned = ['local-test', encodeURIComponent(modelChannel)];
+  const retried = await (await post('/api/chat', [{ role: 'user', content: '触发重试' }], 'retry', undefined, modelChannel)).text();
   assert.equal(attempts, 2, '首包前 502 应自动重试一次');
   assert.ok(retried.includes('重试成功') && !retried.includes('"type":"error"'));
   attempts = 0;
@@ -184,6 +188,14 @@ try {
   const notRetryable = await (await post('/api/chat', [{ role: 'user', content: '不该重试' }], 'noretry')).text();
   assert.equal(attempts, 1, '404 是确定性错误，不重试');
   assert.ok(notRetryable.includes('"type":"error"'));
+  assert.deepEqual(routes.slice(-3), [pinned, pinned, ['local-test', undefined]], '回归：流式重试丢渠道或串到下次请求');
+  scripted = null;
+  const task = { id: 'channel-test', name: 'test', cron: '* * * * *', enabled: false, createdAt: Date.now(),
+    prompt: '任务渠道', model: 'local-test', modelChannel };
+  assert.ok((await fetch(`${url}/api/tasks`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(task) })).ok);
+  const beforeTask = routes.length;
+  assert.ok((await fetch(`${url}/api/tasks/${task.id}/run`, { method: 'POST' })).ok);
+  assert.deepEqual(routes.slice(beforeTask), [pinned], '回归：任务落库再执行时丢失同名模型渠道');
 
   // ---------- 网关发 tool_calls 但标 finish_reason=stop 时不丢调用 + sessionId 文件回滚生效 ----------
   const rewindTarget = join(dir, 'rewind-target.txt');

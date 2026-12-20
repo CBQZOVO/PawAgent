@@ -92,7 +92,7 @@ export function parseModelList(json: unknown, mode: 'id' | 'group-id' = 'id'): M
     const rawObj = item as Record<string, unknown>;
     const m = item as ModelInfoLite;
     if (typeof m.id !== 'string' || !m.id.trim()) continue;
-    // 实际请求只传裸名，默认保留首条；仅展示时区分各组的倍率和能力。
+    // 自动选模保留首条；展示和指定渠道时区分各组的倍率和能力。
     const key = mode === 'group-id' ? JSON.stringify([m.owned_by || '其它', m.id]) : m.id;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -106,6 +106,12 @@ export interface GatewayConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  modelChannel?: string;
+}
+
+export function channelHeaders(channel?: string): Record<string, string> {
+  return typeof channel === 'string' && channel.trim()
+    ? { 'X-Paw-Channel': encodeURIComponent(channel) } : {};
 }
 
 /** 一次流式 chunk 的增量 */
@@ -253,6 +259,7 @@ export async function* streamChat(
     const resp = await fetchWithRetry(`${apiBase(cfg.baseUrl)}/chat/completions`, {
       method: 'POST',
       headers: {
+        ...channelHeaders(cfg.modelChannel),
         Authorization: `Bearer ${cfg.apiKey}`,
         'Content-Type': 'application/json',
         'User-Agent': 'Paw/1.0',
