@@ -108,6 +108,8 @@ test('happy：Electron IPC、侧栏与对话内单选/多选 PDF 导出接线完
   assert.match(sidebarSrc, /side-batch-bar/);
   assert.match(msgRowSrc, /导出本轮问答为 PDF/);
   assert.match(msgRowSrc, /msg-select-check/);
+  assert.match(msgRowSrc, /删除此消息/);
+  assert.match(msgRowSrc, /删除此回复/);
 });
 
 console.log(`\nsession-pdf: ${pass}/${total} passed`);

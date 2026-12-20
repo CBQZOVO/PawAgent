@@ -162,124 +162,137 @@ function renderAssistantMessageHtml(m: ViewMessage, opts: Required<Pick<SessionP
 }
 
 const PDF_STYLES = `
-  @page { size: A4; margin: 14mm 13mm 16mm; }
+  /* 左右对称预留 19mm 装订区，兼顾单面与双面（奇偶页）打印 */
+  @page { size: A4; margin: 11.5mm 19mm 13mm; }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; background: #fff; color: #171717;
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei', sans-serif;
-    font-size: 10.5pt; line-height: 1.65;
+    font-size: 9.5pt; line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
   .pdf-doc { width: 100%; }
-  .pdf-toc { padding-bottom: 14px; }
-  .pdf-doc-title { margin: 0 0 6px; font-size: 18pt; font-weight: 700; color: #111827; letter-spacing: -0.02em; }
-  .pdf-doc-sub { margin: 0 0 16px; font-size: 9.5pt; color: #71717a; }
+  .pdf-toc { padding-bottom: 8px; }
+  .pdf-doc-title { margin: 0 0 4px; font-size: 15pt; font-weight: 700; color: #111827; letter-spacing: -0.02em; }
+  .pdf-doc-sub { margin: 0 0 10px; font-size: 8.5pt; color: #71717a; }
   .pdf-toc-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid #e4e4e7; }
   .pdf-toc-item {
-    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
-    padding: 8px 2px; border-bottom: 1px solid #f4f4f5; font-size: 10pt;
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    padding: 5px 2px; border-bottom: 1px solid #f4f4f5; font-size: 9.2pt;
   }
   .pdf-toc-title { font-weight: 600; color: #171717; }
-  .pdf-toc-meta { font-size: 9pt; color: #71717a; white-space: nowrap; }
+  .pdf-toc-meta { font-size: 8.2pt; color: #71717a; white-space: nowrap; }
   .pdf-session + .pdf-session,
   .pdf-toc + .pdf-session { page-break-before: always; break-before: page; }
   .pdf-session-head {
-    padding-bottom: 10px; margin-bottom: 16px;
-    border-bottom: 1.5px solid #e4e4e7;
+    padding-bottom: 6px; margin-bottom: 10px;
+    border-bottom: 1px solid #e4e4e7;
   }
-  .pdf-session-title { margin: 0 0 4px; font-size: 15pt; font-weight: 700; color: #111827; letter-spacing: -0.015em; }
-  .pdf-session-meta { font-size: 9pt; color: #71717a; }
-  .pdf-msg { margin-bottom: 18px; }
+  .pdf-session-title { margin: 0 0 2px; font-size: 13pt; font-weight: 700; color: #111827; letter-spacing: -0.015em; }
+  .pdf-session-meta { font-size: 8.2pt; color: #71717a; }
+  .pdf-msg { margin-bottom: 11px; }
   .pdf-msg-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    margin-bottom: 6px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-bottom: 3px;
   }
   .pdf-role {
-    display: inline-block; padding: 1px 7px; border-radius: 999px;
-    font-size: 8.5pt; font-weight: 600;
+    display: inline-block; padding: 0 6px; border-radius: 999px;
+    font-size: 7.8pt; font-weight: 600; line-height: 1.55;
   }
   .pdf-role-user { background: #f4f4f5; color: #3f3f46; }
   .pdf-role-ai { background: #18181b; color: #fff; }
-  .pdf-time { font-size: 8.5pt; color: #8c8c96; font-variant-numeric: tabular-nums; }
+  .pdf-time { font-size: 8pt; color: #8c8c96; font-variant-numeric: tabular-nums; }
   .pdf-user-box {
-    background: #f7f7f8; border: 1px solid #e8e8eb; border-radius: 10px;
-    padding: 10px 13px; break-inside: avoid;
+    background: #f7f7f8; border: 1px solid #e8e8eb; border-radius: 7px;
+    padding: 6px 10px;
   }
   .pdf-user-text { white-space: pre-wrap; word-break: break-word; color: #171717; }
-  .pdf-img-grid { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+  .pdf-img-grid { display: flex; flex-direction: column; gap: 6px; margin-top: 5px; }
   .pdf-user-box > .pdf-img-grid:first-child { margin-top: 0; }
   .pdf-img-card {
-    margin: 0; padding: 6px; border: 1px solid #e4e4e7; border-radius: 8px;
+    margin: 0; padding: 4px; border: 1px solid #e4e4e7; border-radius: 6px;
     background: #fff; break-inside: avoid;
   }
   .pdf-img-card img {
-    display: block; max-width: 100%; max-height: 520px; width: auto; height: auto;
-    margin: 0 auto; border-radius: 4px;
+    display: block; max-width: 100%; max-height: 360px; width: auto; height: auto;
+    margin: 0 auto; border-radius: 3px;
   }
-  .pdf-img-card figcaption { margin-top: 4px; text-align: center; font-size: 8.5pt; color: #71717a; }
-  .pdf-att-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .pdf-img-card figcaption { margin-top: 2px; text-align: center; font-size: 7.8pt; color: #71717a; }
+  .pdf-att-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
   .pdf-att-chip {
-    display: inline-block; padding: 2px 8px; border-radius: 6px;
-    background: #fff; border: 1px solid #e4e4e7; font-size: 9pt; color: #3f3f46;
+    display: inline-block; padding: 1px 6px; border-radius: 5px;
+    background: #fff; border: 1px solid #e4e4e7; font-size: 8.2pt; color: #3f3f46;
   }
-  .pdf-sub-label { font-size: 8.5pt; font-weight: 600; color: #71717a; margin-bottom: 4px; }
+  .pdf-sub-label { font-size: 8pt; font-weight: 600; color: #71717a; margin-bottom: 2px; }
   .pdf-thinking {
-    margin-bottom: 10px; padding: 8px 12px; border-left: 2.5px solid #d4d4d8;
-    background: #fafafa; border-radius: 0 8px 8px 0;
+    margin-bottom: 6px; padding: 5px 9px; border-left: 2px solid #d4d4d8;
+    background: #fafafa; border-radius: 0 6px 6px 0;
   }
-  .pdf-thinking-body { white-space: pre-wrap; word-break: break-word; font-size: 9.2pt; color: #52525b; }
+  .pdf-thinking-body { white-space: pre-wrap; word-break: break-word; font-size: 8.6pt; line-height: 1.45; color: #52525b; }
   .pdf-tools {
-    margin-bottom: 10px; padding: 8px 10px; border: 1px solid #e8e8eb;
-    border-radius: 8px; background: #fafafa;
+    margin-bottom: 6px; padding: 5px 8px; border: 1px solid #e8e8eb;
+    border-radius: 6px; background: #fafafa;
   }
   .pdf-tool-list { margin: 0; padding: 0; list-style: none; }
   .pdf-tool-row {
-    display: flex; align-items: baseline; gap: 6px; padding: 2px 0;
-    font-size: 9pt; color: #3f3f46; border-bottom: 1px dashed #ececef;
+    display: flex; align-items: baseline; gap: 5px; padding: 1.5px 0;
+    font-size: 8.4pt; color: #3f3f46; border-bottom: 1px dashed #ececef;
   }
   .pdf-tool-row:last-child { border-bottom: 0; }
   .pdf-tool-mark { flex: 0 0 auto; font-weight: 700; }
   .pdf-tool-row.is-ok .pdf-tool-mark { color: #16a34a; }
   .pdf-tool-row.is-fail .pdf-tool-mark { color: #dc2626; }
   .pdf-tool-summary { flex: 1; min-width: 0; word-break: break-word; }
-  .pdf-tool-name { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.2pt; color: #71717a; }
+  .pdf-tool-name { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 7.8pt; color: #71717a; }
   .pdf-answer { color: #171717; }
   .pdf-answer > :first-child { margin-top: 0; }
   .pdf-answer > :last-child { margin-bottom: 0; }
   .pdf-answer h1, .pdf-answer h2, .pdf-answer h3, .pdf-answer h4 {
-    margin: 14px 0 6px; color: #111827; break-after: avoid; page-break-after: avoid;
+    margin: 9px 0 3px; color: #111827; line-height: 1.35; break-after: avoid; page-break-after: avoid;
   }
-  .pdf-answer h1 { font-size: 13.5pt; }
-  .pdf-answer h2 { font-size: 12pt; }
-  .pdf-answer h3 { font-size: 11pt; }
-  .pdf-answer p { margin: 6px 0; }
-  .pdf-answer ul, .pdf-answer ol { margin: 6px 0; padding-left: 20px; }
-  .pdf-answer li { margin: 3px 0; }
+  .pdf-answer h1 { font-size: 12pt; }
+  .pdf-answer h2 { font-size: 10.8pt; }
+  .pdf-answer h3 { font-size: 10pt; }
+  .pdf-answer h4 { font-size: 9.5pt; }
+  .pdf-answer p { margin: 3.5px 0; }
+  .pdf-answer ul, .pdf-answer ol { margin: 4px 0 6px; padding-left: 1.4em; }
+  .pdf-answer ul { list-style-type: disc; }
+  .pdf-answer ul ul { list-style-type: circle; margin: 2px 0; }
+  .pdf-answer ul ul ul { list-style-type: square; }
+  .pdf-answer ol { list-style-type: decimal; }
+  .pdf-answer ol ol { margin: 2px 0; }
+  .pdf-answer li { margin: 2.5px 0; padding-left: 2px; line-height: 1.55; }
+  .pdf-answer li > p { margin: 2px 0; }
+  .pdf-answer ul > li::marker { color: #9ca3af; font-size: 0.85em; }
+  .pdf-answer ol > li::marker { color: #52525b; font-weight: 600; font-size: 0.92em; font-variant-numeric: tabular-nums; }
+  .pdf-answer li strong { color: #111827; font-weight: 600; }
   .pdf-answer blockquote {
-    margin: 8px 0; padding: 4px 12px; border-left: 3px solid #d4d4d8;
-    color: #52525b; background: #fafafa; break-inside: avoid;
+    margin: 4px 0; padding: 2px 9px; border-left: 2.5px solid #d4d4d8;
+    color: #52525b; background: #fafafa; font-size: 9pt; line-height: 1.45;
   }
+  .pdf-answer blockquote > :first-child { margin-top: 0; }
+  .pdf-answer blockquote > :last-child { margin-bottom: 0; }
+  .pdf-answer blockquote p { margin: 2px 0; }
   .pdf-answer code {
     font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 9.2pt; background: #f4f4f5; padding: 1px 4px; border-radius: 4px;
+    font-size: 8.6pt; background: #f4f4f5; padding: 0.5px 3.5px; border-radius: 3px;
     color: #18181b;
   }
   .pdf-answer pre {
-    margin: 8px 0; padding: 10px 12px; border: 1px solid #e4e4e7; border-radius: 8px;
+    margin: 5px 0; padding: 6px 9px; border: 1px solid #e4e4e7; border-radius: 6px;
     background: #f8f8fa; overflow-x: visible; white-space: pre-wrap; word-break: break-word;
-    break-inside: avoid;
   }
-  .pdf-answer pre code { background: none; padding: 0; font-size: 8.8pt; line-height: 1.55; }
+  .pdf-answer pre code { background: none; padding: 0; font-size: 8.3pt; line-height: 1.42; }
   .pdf-answer table {
-    width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 9.2pt;
-    break-inside: avoid;
+    width: 100%; border-collapse: collapse; margin: 5px 0; font-size: 8.8pt;
   }
-  .pdf-answer th, .pdf-answer td { border: 1px solid #e4e4e7; padding: 5px 8px; text-align: left; }
+  .pdf-answer tr { break-inside: avoid; }
+  .pdf-answer th, .pdf-answer td { border: 1px solid #e4e4e7; padding: 3px 6px; text-align: left; }
   .pdf-answer th { background: #f4f4f5; font-weight: 600; }
   .pdf-answer a { color: #2563eb; text-decoration: none; }
-  .pdf-answer hr { border: 0; border-top: 1px solid #e4e4e7; margin: 12px 0; }
-  .pdf-error { padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 9.5pt; }
-  .pdf-muted { color: #a1a1aa; font-size: 9.5pt; }
+  .pdf-answer hr { border: 0; border-top: 1px solid #e4e4e7; margin: 7px 0; }
+  .pdf-error { padding: 6px 8px; border-radius: 6px; background: #fef2f2; color: #b91c1c; font-size: 8.8pt; }
+  .pdf-muted { color: #a1a1aa; font-size: 8.8pt; }
 `;
 
 /** 将 1 个或多个会话（或其选中的消息子集）生成可独立打印的 PDF HTML */

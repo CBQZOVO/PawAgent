@@ -18,7 +18,7 @@ import { deleteMemoryById, findMemoryByTitle, listMemories, upsertMemoryDirect }
 import { deleteWorkLog, listWorkLogs, updateWorkLog } from './tools/worklog.js';
 import { reflectTurn } from './reflection.js';
 import {
-  addContextSample, clearSessions, deleteSession, getContextReading, getContextSamples,
+  addContextSample, clearSessions, deleteSession, deleteSessionMessages, getContextReading, getContextSamples,
   getSession, getSessionUsage, listSessionSummaries, listTurnTraces, parseSessionPermission,
   markSessionsRead, searchSessions, updateSessionArchived, updateSessionPermission, updateSessionReadState, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
 } from './db.js';
@@ -71,7 +71,7 @@ import {
   removeWorktree,
   syncBaseIntoWorktree,
 } from './worktree.js';
-import { getRunningSpawnIds, listSpawnedSessions, spawnParallelSession, stopAllSpawnedSessions, stopSpawnedSession } from './spawn.js';
+import { getRunningSpawnIds, isSpawnedSessionRunning, listSpawnedSessions, spawnParallelSession, stopAllSpawnedSessions, stopSpawnedSession } from './spawn.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
 import {
   getPluginInventory,
@@ -1150,6 +1150,24 @@ app.patch('/api/sessions/:id/read', async (c) => {
   }
   return c.json({ ok: true });
 });
+// 批量/单条删除会话内指定消息（不动工作区文件，仅清理历史消息并失效旧上下文摘要）
+app.post('/api/sessions/:id/messages/delete', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ messageIds?: unknown }>().catch(() => null);
+  const messageIds = Array.isArray(body?.messageIds)
+    ? body.messageIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : [];
+  if (!messageIds.length) {
+    return c.json({ ok: false, error: '缺少 messageIds' }, 400);
+  }
+  if (isSpawnedSessionRunning(id) || activeSteerQueues.has(id) || hasPendingApproval(id)) {
+    return c.json({ ok: false, error: '会话正在运行或存在未决审批，请先停止或处理后再删除消息' }, 409);
+  }
+  const result = deleteSessionMessages(id, messageIds);
+  if (!result) return c.json({ ok: false, error: '会话不存在' }, 404);
+  return c.json({ ok: true, session: result.session, deletedCount: result.deletedCount });
+});
+
 // 异步收件箱：一键全部已读（传 ids 时按列表标已读，不传则把全部未读会话标已读）。
 app.post('/api/sessions/read-all', async (c) => {
   const body = await c.req.json<{ ids?: unknown; readAt?: unknown }>().catch(() => null);

@@ -599,6 +599,21 @@ export async function putSessions(sessions: Session[]): Promise<{
   return r.json().catch(() => ({ ok: true, count: sessions.length }));
 }
 
+/** 单条或批量删除会话内的指定消息，返回更新后的会话 */
+export async function deleteSessionMessagesApi(
+  sessionId: string,
+  messageIds: string[],
+): Promise<{ session: Session; deletedCount: number }> {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messageIds }),
+  });
+  const d = await r.json().catch(() => ({})) as { ok?: boolean; error?: string; session?: Session; deletedCount?: number };
+  if (!r.ok || !d.ok || !d.session) throw new Error(d.error || `删除消息失败（HTTP ${r.status}）`);
+  return { session: d.session, deletedCount: d.deletedCount ?? 0 };
+}
+
 export async function delSession(id: string): Promise<{ worktreeKept?: string } | undefined> {
   const r = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!r.ok) throw new Error(`删除会话失败 HTTP ${r.status}`);

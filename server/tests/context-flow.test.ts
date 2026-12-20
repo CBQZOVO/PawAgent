@@ -550,6 +550,13 @@ try {
           sawPermAsk = true;
           assert.equal(ev.tool, 'run_command');
           assert.ok(!ev.options.includes('allow_session'), 'run_command 不应提供 allow_session 选项');
+          // 回归：未决审批期间删除消息会把正在等待裁决的工具块删掉，必须 409 拦住
+          const delWhilePending = await fetch(`${url}/api/sessions/search-s1/messages/delete`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ messageIds: ['sm-1'] }),
+          });
+          assert.equal(delWhilePending.status, 409, '回归：存在未决审批时不得删除消息');
           const app1 = await (await fetch(`${url}/api/chat/approve`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -585,6 +592,43 @@ try {
   await fetch(`${url}/api/sessions/search-s1`, { method: 'DELETE' });
   const tracesAfterDelete = await (await fetch(`${url}/api/traces/search-s1`)).json();
   assert.deepEqual(tracesAfterDelete.traces, [], '删除会话时必须同步清理 turn_traces');
+
+  // ---------- 对话内消息删除（单条 / 批量 / 参数校验） ----------
+  await fetch(url + '/api/sessions', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify([{
+      id: 'del-http-s1', title: '删除消息', updatedAt: Date.now(),
+      messages: [
+        { id: 'dm-1', role: 'user', ts: 1, content: [{ type: 'text', text: '待删的提问' }] },
+        { id: 'dm-2', role: 'assistant', ts: 2, content: [{ type: 'text', text: '保留的回答' }] },
+        { id: 'dm-3', role: 'user', ts: 3, content: [{ type: 'text', text: '另一条待删提问' }] },
+      ],
+    }]),
+  });
+  const delPost = (sid: string, body: unknown) => fetch(`${url}/api/sessions/${sid}/messages/delete`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await delPost('del-http-s1', {})).status, 400, '缺 messageIds 应 400');
+  assert.equal((await delPost('del-http-s1', { messageIds: [] })).status, 400, '空 messageIds 应 400');
+  assert.equal((await delPost('del-http-s1', { messageIds: [123] })).status, 400, '非字符串 id 应 400');
+  assert.equal((await delPost('no-such-session', { messageIds: ['dm-1'] })).status, 404, '会话不存在应 404');
+
+  const delBatch = await (await delPost('del-http-s1', { messageIds: ['dm-1', 'dm-3'] })).json();
+  assert.equal(delBatch.ok, true);
+  assert.equal(delBatch.deletedCount, 2, '批量删除应返回实际删除条数');
+  assert.deepEqual(delBatch.session.messages.map((m: { id: string }) => m.id), ['dm-2']);
+  const afterBatch = await (await fetch(`${url}/api/sessions/del-http-s1`)).json();
+  assert.deepEqual(afterBatch.messages.map((m: { id: string }) => m.id), ['dm-2'], '删除结果必须落库');
+  assert.equal((await (await fetch(`${url}/api/sessions/search?q=${encodeURIComponent('待删的提问')}`)).json()).results.length, 0,
+    '删除后历史搜索索引不得再命中已删消息');
+
+  const delSingle = await (await delPost('del-http-s1', { messageIds: ['dm-2'] })).json();
+  assert.equal(delSingle.deletedCount, 1, '单条删除应返回 1');
+  assert.deepEqual(delSingle.session.messages, []);
+  const delAgain = await (await delPost('del-http-s1', { messageIds: ['dm-2'] })).json();
+  assert.equal(delAgain.ok, true);
+  assert.equal(delAgain.deletedCount, 0, '重复删除同一条应返回 0 而不是报错');
 
   scripted = null;
   console.log('context flow passed: manual, restart, rewind, failure, automatic, usage, tool ids, gateway retry, stop-with-tools, causal-subagent, structured-output, handoff-recall, tool-history-compact, session-search, import-export, btw, permission, traces');

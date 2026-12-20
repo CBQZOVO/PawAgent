@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, CheckSquare, ChevronUp, Eye, FileDown, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, CheckSquare, ChevronUp, Eye, FileDown, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, Trash2, X } from 'lucide-react';
 import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, deleteSessionMessagesApi, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type ScheduledTask, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { createEventBuffer, isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
@@ -1667,12 +1667,32 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [pdfExportReq, setPdfExportReq] = useState<ExportPdfRequest | null>(null);
   const [pdfExportBusy, setPdfExportBusy] = useState(false);
   const [pdfExportError, setPdfExportError] = useState('');
-  // 对话内多选消息导出 PDF 状态
+  // 对话内多选消息（导出 PDF / 批量删除）状态
   const [msgSelectMode, setMsgSelectMode] = useState(false);
   const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(() => new Set());
   const [msgPdfImages, setMsgPdfImages] = useState(true);
   const [msgPdfTools, setMsgPdfTools] = useState(false);
   const [msgPdfThinking, setMsgPdfThinking] = useState(false);
+  const [deleteMsgsAsk, setDeleteMsgsAsk] = useState<{ sid: string; messageIds: string[] } | null>(null);
+  const [deleteMsgsBusy, setDeleteMsgsBusy] = useState(false);
+
+  const handleConfirmDeleteMessages = async (sid: string, messageIds: string[]) => {
+    if (!messageIds.length || deleteMsgsBusy) return;
+    setDeleteMsgsBusy(true);
+    setError('');
+    try {
+      const { session: updated, deletedCount } = await deleteSessionMessagesApi(sid, messageIds);
+      setSessions((prev) => prev.map((s) => (s.id === sid ? updated : s)));
+      if (msgSelectMode) exitMsgSelectMode();
+      if (deletedCount > 0) {
+        setCompactNotice({ sid, text: `已删除 ${deletedCount} 条消息` });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '删除消息失败');
+    } finally {
+      setDeleteMsgsBusy(false);
+    }
+  };
 
   const toggleSelectMsg = (msgId: string) => {
     setSelectedMsgIds((prev) => {
@@ -2619,10 +2639,10 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             </Tips>
           )}
           {active && active.messages.length > 0 && (
-            <Tips label={msgSelectMode ? '退出多选消息导出' : '多选消息导出 PDF'}>
+            <Tips label={msgSelectMode ? '退出多选消息' : '多选消息（导出 PDF / 删除）'}>
               <button
                 className={'topbar-icon' + (msgSelectMode ? ' active' : '')}
-                aria-label={msgSelectMode ? '退出多选消息导出' : '多选消息导出 PDF'}
+                aria-label={msgSelectMode ? '退出多选消息' : '多选消息'}
                 onClick={() => (msgSelectMode ? exitMsgSelectMode() : setMsgSelectMode(true))}
               >
                 <CheckSquare size={15} />
@@ -2721,6 +2741,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                       const pair = turnUserMsg ? [turnUserMsg, m] : [m];
                       void handleExportMessagesPdf(pair);
                     } : undefined}
+                    onDelete={!activeStreaming ? () => setDeleteMsgsAsk({ sid: active.id, messageIds: [m.id] }) : undefined}
                     selectMode={msgSelectMode}
                     selected={selectedMsgIds.has(m.id)}
                     onToggleSelect={() => toggleSelectMsg(m.id)}
@@ -2800,8 +2821,18 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               <div className="msg-export-actions">
                 <button
                   type="button"
+                  className="wt-btn-danger"
+                  disabled={selectedMsgIds.size === 0 || activeStreaming || deleteMsgsBusy || pdfExportBusy}
+                  title={activeStreaming ? '会话运行中暂不可删除消息' : '删除已选消息'}
+                  onClick={() => setDeleteMsgsAsk({ sid: active.id, messageIds: [...selectedMsgIds] })}
+                >
+                  <Trash2 size={13} />
+                  {deleteMsgsBusy ? '删除中…' : '删除'}
+                </button>
+                <button
+                  type="button"
                   className="wt-btn-primary"
-                  disabled={selectedMsgIds.size === 0 || pdfExportBusy}
+                  disabled={selectedMsgIds.size === 0 || pdfExportBusy || deleteMsgsBusy}
                   onClick={() => {
                     const picked = active.messages.filter((m) => selectedMsgIds.has(m.id));
                     void handleExportMessagesPdf(picked);
@@ -2810,7 +2841,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                   <FileDown size={13} />
                   {pdfExportBusy ? '导出中…' : '导出 PDF'}
                 </button>
-                <button type="button" className="wt-btn-ghost" disabled={pdfExportBusy} onClick={exitMsgSelectMode}>
+                <button type="button" className="wt-btn-ghost" disabled={pdfExportBusy || deleteMsgsBusy} onClick={exitMsgSelectMode}>
                   取消
                 </button>
               </div>
@@ -3093,6 +3124,19 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             );
           })}
         </div>
+      )}
+      {deleteMsgsAsk && (
+        <ConfirmDialog
+          title={deleteMsgsAsk.messageIds.length > 1 ? `删除已选的 ${deleteMsgsAsk.messageIds.length} 条消息？` : '删除这条消息？'}
+          body="仅从当前会话历史中移除，不会改动工作区里的任何文件；删除后无法恢复。"
+          confirmText="确认删除"
+          onCancel={() => setDeleteMsgsAsk(null)}
+          onConfirm={() => {
+            const ask = deleteMsgsAsk;
+            setDeleteMsgsAsk(null);
+            void handleConfirmDeleteMessages(ask.sid, ask.messageIds);
+          }}
+        />
       )}
       <ExportPdfModal
         request={pdfExportReq}

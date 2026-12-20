@@ -1990,6 +1990,32 @@ await atest('回归：friendlyGatewayError 将 terminated / fetch failed 翻译�
   await executeTool('memory_delete', { id: realId }, 'ms-hint-3', { workspace: tmp });
 });
 
+await atest('happy：deleteSessionMessages 支持单条与批量删除会话消息，并清理旧上下文 checkpoint', async () => {
+  const { upsertSession, getSession, deleteSessionMessages, saveContextCheckpoint, getContextCheckpoint, deleteSession } = await import('../src/db.js');
+  const sid = `del-msg-${Date.now()}`;
+  upsertSession({
+    id: sid,
+    title: '消息删除测试',
+    updatedAt: 1000,
+    messages: [
+      { id: 'm1', role: 'user', ts: 1001, content: [{ type: 'text', text: '第一条' }] },
+      { id: 'm2', role: 'assistant', ts: 1002, content: [{ type: 'text', text: '第二条' }] },
+      { id: 'm3', role: 'user', ts: 1003, content: [{ type: 'text', text: '第三条' }] },
+    ],
+  });
+  saveContextCheckpoint(sid, null, { covered: 2, digest: 'd1', summary: '旧摘要' });
+  assert.ok(getContextCheckpoint(sid), '删除前应存在 checkpoint');
+
+  const res = deleteSessionMessages(sid, ['m1', 'm3']);
+  assert.ok(res);
+  assert.equal(res!.deletedCount, 2);
+  assert.deepEqual(res!.session.messages.map((m) => m.id), ['m2']);
+  assert.deepEqual(getSession(sid)?.messages.map((m) => m.id), ['m2']);
+  assert.equal(getContextCheckpoint(sid), null, '删除消息后应清除旧 checkpoint 避免摘要错位');
+
+  deleteSession(sid);
+});
+
 await rm(tmp, { recursive: true, force: true });
 
 console.log(`\n${pass} 项通过`);

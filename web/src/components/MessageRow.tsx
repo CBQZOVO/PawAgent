@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, FileDown, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
+import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, FileDown, Folder, Link2, MessageSquare, Pencil, Play, Sparkles, Trash2 } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
@@ -40,7 +40,7 @@ function ReasoningBlock({ text }: { text: string }) {
   );
 }
 
-function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onPreviewAttachment, onPreviewFile, onOpenFilePanel, onRewind, onRevert, onFork, onExportPdf, selectMode, selected, onToggleSelect, onAnswerAsk, widgetHost, permissionAsks, onDecidePermission, onAllowGlobal, onOpenTrace, planApproval, onApprovePlan }: {  m: ViewMessage;
+function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onPreviewAttachment, onPreviewFile, onOpenFilePanel, onRewind, onRevert, onFork, onExportPdf, onDelete, selectMode, selected, onToggleSelect, onAnswerAsk, widgetHost, permissionAsks, onDecidePermission, onAllowGlobal, onOpenTrace, planApproval, onApprovePlan }: {  m: ViewMessage;
   fallbackModel?: string;
   streaming?: boolean;
   /** 当前会话工作区根目录（解析产物相对路径用） */
@@ -60,6 +60,8 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   onFork?: () => void;
   /** 导出当前消息/本轮问答为 PDF */
   onExportPdf?: () => void;
+  /** 从当前会话历史中删除此消息（不动工作区文件） */
+  onDelete?: () => void;
   /** 对话内多选导出模式 */
   selectMode?: boolean;
   selected?: boolean;
@@ -136,7 +138,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
     return (
       <div className={'row user-row' + (selectMode ? ' selectable' : '') + (selected ? ' is-selected' : '')} data-message-id={m.id}>
         {selectMode && (
-          <label className="msg-select-check" title={selected ? '取消选中此消息' : '选中此消息用于导出 PDF'}>
+          <label className="msg-select-check" title={selected ? '取消选中此消息' : '选中此消息（导出 PDF / 删除）'}>
             <input type="checkbox" checked={!!selected} onChange={() => onToggleSelect?.()} />
           </label>
         )}
@@ -236,6 +238,11 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
                   <Pencil size={12} />
                 </button>
               )}
+              {onDelete && (
+                <button className="user-act danger" onClick={onDelete} title="删除此消息">
+                  <Trash2 size={12} />
+                </button>
+              )}
             </span>
           </div>
         </div>
@@ -291,7 +298,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   return (
     <div className={'row assistant-row' + (selectMode ? ' selectable' : '') + (selected ? ' is-selected' : '')} data-message-id={m.id}>
       {selectMode && (
-        <label className="msg-select-check" title={selected ? '取消选中此回复' : '选中此回复用于导出 PDF'}>
+        <label className="msg-select-check" title={selected ? '取消选中此回复' : '选中此回复（导出 PDF / 删除）'}>
           <input type="checkbox" checked={!!selected} onChange={() => onToggleSelect?.()} />
         </label>
       )}
@@ -467,6 +474,11 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
               <FileDown size={13} />
             </button>
           )}
+          {!streaming && onDelete && (
+            <button className="action-btn danger" onClick={onDelete} title="删除此回复">
+              <Trash2 size={13} />
+            </button>
+          )}
           <button className="action-btn" onClick={copy} title={copied ? '已复制' : '复制'}>
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
@@ -514,4 +526,5 @@ export default memo(MessageRow, (a, b) =>
   && Boolean(a.selected) === Boolean(b.selected)
   && Boolean(a.onFork) === Boolean(b.onFork)
   && Boolean(a.onExportPdf) === Boolean(b.onExportPdf)
+  && Boolean(a.onDelete) === Boolean(b.onDelete)
   && Boolean(a.onRewind) === Boolean(b.onRewind));

@@ -381,8 +381,9 @@ async function renderHtmlToPdfBuffer(printWin, html, opts = {}) {
       printBackground: opts.printBackground === true,
       pageSize: 'A4',
       margins: displayHeaderFooter
-        ? { top: 0.55, bottom: 0.65, left: 0.5, right: 0.5 }
-        : { marginType: 'default' },
+        // 左右对称预留 0.75in（约 19mm）装订/打孔安全区，兼容单面与双面打印
+        ? { top: 0.45, bottom: 0.52, left: 0.75, right: 0.75 }
+        : { top: 0.45, bottom: 0.45, left: 0.75, right: 0.75 },
       displayHeaderFooter,
       ...(displayHeaderFooter ? {
         headerTemplate: '<span></span>',

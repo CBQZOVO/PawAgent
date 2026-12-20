@@ -615,6 +615,16 @@ test('happy：每轮对话常驻显示具体时间，当天显示 HH:mm，跨天
   assert.doesNotMatch(userMetaRule, /opacity:\s*0/, '用户消息时间所在 .user-meta 应常驻显示，不再默认透明隐藏');
 });
 
+test('回归：不 hover 时用户消息时间应贴齐右边，按钮组不能靠占位把时间顶离右边缘', () => {
+  const cssSrc = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
+  const actionsRule = cssSrc.split('\n.user-meta-actions {')[1]?.split('}')[0] ?? '';
+  // 只用 opacity:0 隐藏时按钮仍占宽度，时间右边会留一段空位；display:none 才完全不生成盒子
+  assert.match(actionsRule, /display:\s*none/, '按钮组默认应 display:none，不占位');
+  assert.doesNotMatch(actionsRule, /opacity:\s*0/, '不能只靠 opacity:0 隐藏：那样按钮仍占宽度');
+  const hoverRule = cssSrc.split('\n.user-bubble-wrap:hover .user-meta-actions,')[1]?.split('}')[0] ?? '';
+  assert.match(hoverRule, /display:\s*inline-flex/, 'hover/聚焦时按钮组应显示出来');
+});
+
 test('回归：点开子代理再返回主会话时，切会话保护窗口屏蔽伪 scroll，确保同步并持续滚到底部', () => {
   // 模拟从子代理切回长主会话：scrollHeight 突增而 scrollTop 仍在顶部，保护窗口内不能把 stick 置为 false
   const guarded = resolveStickOnScroll({ scrollHeight: 12000, scrollTop: 0, clientHeight: 800 }, true, true);
@@ -644,6 +654,37 @@ test('回归：Electron 冷启动限制单实例并先展示 Loading 窗口再�
   assert.match(mainSrc, /if \(creatingWindow\) return creatingWindow;/, '防止启动期间并发重入创建多窗口');
   assert.match(mainSrc, /app\.on\('activate',\s*\(\)\s*=>\s*\{[\s\S]*?if \(!app\.isReady\(\)\) return;/, '回归：macOS 冷启动连点 Dock 时 activate 早于 ready 触发不得提前调用 screen/BrowserWindow');
   assert.match(mainSrc, /creatingWindow = \(async \(\) => \{\s*await app\.whenReady\(\);/, 'createWindow 内部兜底等待 app.whenReady()');
+});
+
+test('happy：对话内消息支持单条与多选删除，全链路接线完整', () => {
+  const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8');
+  const rowSrc = readFileSync(fileURLToPath(new URL('../src/components/MessageRow.tsx', import.meta.url)), 'utf-8');
+  const clientSrc = readFileSync(fileURLToPath(new URL('../src/api/client.ts', import.meta.url)), 'utf-8');
+
+  // 单条：hover 出的删除按钮 → 确认弹窗 → 删除接口
+  assert.match(rowSrc, /className="user-act danger" onClick=\{onDelete\} title="删除此消息"/, '用户消息应有单条删除入口');
+  assert.match(rowSrc, /className="action-btn danger" onClick=\{onDelete\} title="删除此回复"/, '助手回复应有单条删除入口');
+  assert.match(rowSrc, /Boolean\(a\.onDelete\) === Boolean\(b\.onDelete\)/, 'memo 比较必须纳入 onDelete，否则按钮状态不刷新');
+  assert.match(appSrc, /onDelete=\{!activeStreaming \? \(\) => setDeleteMsgsAsk\(\{ sid: active\.id, messageIds: \[m\.id\] \}\) : undefined\}/,
+    '单条删除应在流式期间禁用，其余时候走确认弹窗');
+  // 多选：底部操作条删除已选
+  assert.match(appSrc, /onClick=\{\(\) => setDeleteMsgsAsk\(\{ sid: active\.id, messageIds: \[\.\.\.selectedMsgIds\] \}\)\}/,
+    '多选模式应能删除已选消息');
+  assert.match(appSrc, /disabled=\{selectedMsgIds\.size === 0 \|\| activeStreaming \|\| deleteMsgsBusy \|\| pdfExportBusy\}/,
+    '运行中或无选中时删除按钮应禁用');
+  // 确认后必须落库并退出多选
+  assert.match(appSrc, /const \{ session: updated, deletedCount \} = await deleteSessionMessagesApi\(sid, messageIds\);/);
+  assert.match(appSrc, /setSessions\(\(prev\) => prev\.map\(\(s\) => \(s\.id === sid \? updated : s\)\)\);/, '删除后应用服务端返回的会话覆盖本地');
+  assert.match(appSrc, /if \(msgSelectMode\) exitMsgSelectMode\(\);/, '删除成功后应退出多选模式');
+  assert.match(clientSrc, /\/api\/sessions\/\$\{encodeURIComponent\(sessionId\)\}\/messages\/delete/, '前端应调用删除接口');
+});
+
+test('回归：删除消息接口漏导入运行态守卫会让整条路由 500', () => {
+  const indexSrc = readFileSync(fileURLToPath(new URL('../../server/src/index.ts', import.meta.url)), 'utf-8');
+  assert.match(indexSrc, /import \{[^}]*\bisSpawnedSessionRunning\b[^}]*\} from '\.\/spawn\.js';/,
+    '删除路由引用的 isSpawnedSessionRunning 必须从 spawn.js 导入，否则运行期 ReferenceError → 500');
+  assert.match(indexSrc, /if \(isSpawnedSessionRunning\(id\) \|\| activeSteerQueues\.has\(id\) \|\| hasPendingApproval\(id\)\)/,
+    '运行中或有未决审批时必须 409 拦住，否则会把正在等待裁决的工具块删掉');
 });
 
 console.log(`\n${pass} 通过`);

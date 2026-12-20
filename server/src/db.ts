@@ -723,6 +723,24 @@ export function getContextReading(id: string, turnId: string, since?: number): C
     : null;
 }
 
+export function deleteSessionMessages(sessionId: string, messageIds: string[]): { session: Session; deletedCount: number } | null {
+  const existing = getSession(sessionId);
+  if (!existing) return null;
+  const target = new Set(messageIds);
+  const nextMessages = existing.messages.filter((m) => !target.has(m.id));
+  const deletedCount = existing.messages.length - nextMessages.length;
+  if (deletedCount === 0) return { session: existing, deletedCount: 0 };
+  const updated: Session = {
+    ...existing,
+    messages: nextMessages,
+    updatedAt: Date.now(),
+  };
+  upsertSession(updated);
+  // 消息被删除后上下文覆盖位置与摘要不再匹配，清掉旧 checkpoint 避免下轮注入过时摘要
+  db.prepare('DELETE FROM context_checkpoints WHERE session_id=?').run(sessionId);
+  return { session: updated, deletedCount };
+}
+
 function removeSessionData(id?: string): void {
   db.exec('BEGIN IMMEDIATE');
   try {
