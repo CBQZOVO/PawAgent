@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('pawDesktop', {
   },
   /** 把当前临时纸面导出为 PDF，返回保存路径（取消返回 null） */
   exportPdf: (payload) => ipcRenderer.invoke('paw:exportPdf', payload),
+  /** 批量分别导出多个 PDF 到选定目录，返回 { dir, files }（取消返回 null） */
+  exportPdfBatch: (payload) => ipcRenderer.invoke('paw:exportPdfBatch', payload),
   /** 系统通知：桌面版由 App 自己发，带 Paw 图标，点一下回到窗口 */
   notify: (payload) => ipcRenderer.invoke('paw:notify', payload),
   /** Electron 拦下的 target=_blank 链接：交给渲染进程打开内置浏览器标签 */

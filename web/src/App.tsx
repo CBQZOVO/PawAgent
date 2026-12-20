@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronUp, Eye, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, CheckSquare, ChevronUp, Eye, FileDown, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, X } from 'lucide-react';
 import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
   approvePermissionApi, compactContext, createHandoff, createWorktree, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
@@ -15,6 +15,8 @@ import { useSessions } from './hooks/useSessions';
 import Composer, { type BtwState, type QueuedMessage } from './components/Composer';
 import ChatFindBar from './components/ChatFindBar';
 import { isChatFindShortcut } from './lib/chat-find';
+import ExportPdfModal, { type ExportPdfConfirmOptions, type ExportPdfRequest } from './components/ExportPdfModal';
+import { buildSessionsPdfHtml, exportPdfDocument, exportPdfDocumentsBatch, type PdfSessionSlice } from './lib/session-pdf';
 import MessageRow from './components/MessageRow';
 import AgentHud from './components/AgentHud';
 import type { PermissionAskItem } from './components/PermissionCard';
@@ -798,7 +800,12 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [loadedFrom, setLoadedFrom] = useState<number | null>(null);
   // 输入法组字守卫：Enter 确认候选词时不能当成发送
   // 切会话回到跟随态：用 useLayoutEffect 在绘制前同步置底并开启保护窗口，避免 DOM 替换引发的伪 scroll 把 stick 关掉
-  useLayoutEffect(() => { bottom.reset(); setLoadedFrom(null); }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    bottom.reset();
+    setLoadedFrom(null);
+    setMsgSelectMode(false);
+    setSelectedMsgIds(new Set());
+  }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
   // 从任务/工具等页面回到聊天：消息区是重新挂载的，目标会话可能就是当前 activeId
   //（上面那个 effect 不会跑），统一在回到聊天页时强制回到底部跟随态
   useLayoutEffect(() => { if (page === 'chat') bottom.reset(); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1657,6 +1664,115 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     }
   };
 
+  const [pdfExportReq, setPdfExportReq] = useState<ExportPdfRequest | null>(null);
+  const [pdfExportBusy, setPdfExportBusy] = useState(false);
+  const [pdfExportError, setPdfExportError] = useState('');
+  // 对话内多选消息导出 PDF 状态
+  const [msgSelectMode, setMsgSelectMode] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(() => new Set());
+  const [msgPdfImages, setMsgPdfImages] = useState(true);
+  const [msgPdfTools, setMsgPdfTools] = useState(false);
+  const [msgPdfThinking, setMsgPdfThinking] = useState(false);
+
+  const toggleSelectMsg = (msgId: string) => {
+    setSelectedMsgIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId);
+      else next.add(msgId);
+      return next;
+    });
+  };
+
+  const exitMsgSelectMode = () => {
+    setMsgSelectMode(false);
+    setSelectedMsgIds(new Set());
+  };
+
+  const handleOpenSessionPdfModal = (ids: string[]) => {
+    if (!ids.length) return;
+    const byId = new Map(sessionsRef.current.map((s) => [s.id, s]));
+    const titles = ids.map((id) => byId.get(id)?.title || '新对话');
+    setPdfExportError('');
+    setPdfExportReq({ sessionIds: ids, titles });
+  };
+
+  const handleConfirmSessionPdf = async (opts: ExportPdfConfirmOptions) => {
+    if (!pdfExportReq || pdfExportBusy) return;
+    setPdfExportBusy(true);
+    setPdfExportError('');
+    try {
+      const loaded = await Promise.all(pdfExportReq.sessionIds.map(async (id) => {
+        const cached = sessionsRef.current.find((s) => s.id === id);
+        if (cached && cached.messages.length > 0) return cached;
+        return (await getSession(id).catch(() => null)) || cached || null;
+      }));
+      const slices: PdfSessionSlice[] = loaded
+        .filter((s): s is NonNullable<typeof s> => Boolean(s))
+        .map((s) => ({
+          id: s.id,
+          title: s.title || '新对话',
+          workspace: s.workspace,
+          updatedAt: s.updatedAt,
+          messages: s.messages,
+        }));
+      if (!slices.length) throw new Error('未找到可导出的会话内容');
+
+      if (opts.mode === 'separate' && slices.length > 1) {
+        const items = slices.map((slice) => ({
+          name: slice.title,
+          html: buildSessionsPdfHtml([slice], opts),
+        }));
+        const mergedFallback = buildSessionsPdfHtml(slices, opts);
+        const res = await exportPdfDocumentsBatch(items, mergedFallback, '选择会话 PDF 导出目录');
+        if (res) {
+          setPdfExportReq(null);
+          setCompactNotice({ sid: currentSession.current, text: `已导出 ${res.files.length} 个 PDF 文件` });
+        }
+      } else {
+        const name = slices.length === 1 ? slices[0].title : `Paw-会话合集-${slices.length}个`;
+        const html = buildSessionsPdfHtml(slices, opts);
+        const saved = await exportPdfDocument(name, html, slices.length === 1 ? '导出会话为 PDF' : '合并导出会话为 PDF');
+        if (saved) {
+          setPdfExportReq(null);
+          setCompactNotice({ sid: currentSession.current, text: '已导出 PDF' });
+        }
+      }
+    } catch (e) {
+      setPdfExportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPdfExportBusy(false);
+    }
+  };
+
+  const handleExportMessagesPdf = async (messages: ViewMessage[], customTitle?: string) => {
+    if (!active || !messages.length || pdfExportBusy) return;
+    setPdfExportBusy(true);
+    setError('');
+    try {
+      const title = customTitle || active.title || '新对话';
+      const html = buildSessionsPdfHtml([{
+        id: active.id,
+        title,
+        workspace: active.workspace ?? ideRoot ?? undefined,
+        updatedAt: active.updatedAt,
+        messages,
+      }], {
+        includeImages: msgPdfImages,
+        includeTools: msgPdfTools,
+        includeThinking: msgPdfThinking,
+      });
+      const saved = await exportPdfDocument(title, html, '导出对话内容为 PDF');
+      if (saved) {
+        setCompactNotice({ sid: active.id, text: `已导出 ${messages.length} 条消息为 PDF` });
+        if (msgSelectMode) exitMsgSelectMode();
+      }
+    } catch (e) {
+      setError(`导出 PDF 失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPdfExportBusy(false);
+    }
+  };
+
   const handleExportSession = (sid: string) => {
     const a = document.createElement('a');
     a.href = exportSessionUrl(sid);
@@ -2292,6 +2408,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         }}
         onHandoffSession={(id) => void handoff(id)}
         onExportSession={handleExportSession}
+        onExportSessionPdf={handleOpenSessionPdfModal}
         onImportSessions={(file) => void handleImportSessions(file)}
         onSetPermissionMode={(id, mode) => void handleSetPermissionMode(id, mode)}
         onMoveSession={handleMoveSession}
@@ -2501,6 +2618,17 @@ export default function App({ gatewayBaseUrl, onLogout }: {
               </button>
             </Tips>
           )}
+          {active && active.messages.length > 0 && (
+            <Tips label={msgSelectMode ? '退出多选消息导出' : '多选消息导出 PDF'}>
+              <button
+                className={'topbar-icon' + (msgSelectMode ? ' active' : '')}
+                aria-label={msgSelectMode ? '退出多选消息导出' : '多选消息导出 PDF'}
+                onClick={() => (msgSelectMode ? exitMsgSelectMode() : setMsgSelectMode(true))}
+              >
+                <CheckSquare size={15} />
+              </button>
+            </Tips>
+          )}
           <Tips label="在对话内查找（⌘F / Ctrl+F）">
             <button className={'topbar-icon' + (chatFindOpen ? ' active' : '')} aria-label="在对话内查找"
               onClick={() => chatFindOpen ? setChatFindOpen(false) : openChatFind()}>
@@ -2589,6 +2717,13 @@ export default function App({ gatewayBaseUrl, onLogout }: {
                     onRewind={activeStreaming ? undefined : (text, atts) => rewindTo(active.id, m.id, text, atts)}
                     onRevert={() => setRevertAsk({ sid: active.id, msgId: m.id })}
                     onFork={!activeStreaming && !active.parentId && active.source !== 'subagent' ? () => setForkAsk({ sid: active.id, msgId: m.id }) : undefined}
+                    onExportPdf={!activeStreaming && m.role === 'assistant' ? () => {
+                      const pair = turnUserMsg ? [turnUserMsg, m] : [m];
+                      void handleExportMessagesPdf(pair);
+                    } : undefined}
+                    selectMode={msgSelectMode}
+                    selected={selectedMsgIds.has(m.id)}
+                    onToggleSelect={() => toggleSelectMsg(m.id)}
                     onAnswerAsk={(text) => answerAsk(active.id, text)}
                     permissionAsks={permissionAsks.get(m.id)}
                     onDecidePermission={(id, dec) => void handleDecidePermission(id, dec)}
@@ -2632,6 +2767,56 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             {handoffBusyIds.has(activeId) ? '正在提炼会话交接单…' : compactingIds.has(activeId) ? '正在压缩上下文…' : compactNotice?.text}
           </div>
         ) : null}
+        {msgSelectMode && active && (
+          <div className="msg-export-bar">
+            <div className="msg-export-bar-inner">
+              <span className="msg-export-count">已选 {selectedMsgIds.size} 条</span>
+              <button
+                type="button"
+                className="msg-export-quick"
+                onClick={() => setSelectedMsgIds(new Set(active.messages.map((m) => m.id)))}
+              >
+                全选
+              </button>
+              <button
+                type="button"
+                className="msg-export-quick"
+                onClick={() => setSelectedMsgIds(new Set(active.messages.filter((m) => m.role === 'assistant').map((m) => m.id)))}
+              >
+                仅回复
+              </button>
+              <label className="msg-export-opt">
+                <input type="checkbox" checked={msgPdfImages} onChange={(e) => setMsgPdfImages(e.target.checked)} />
+                <span>含原图</span>
+              </label>
+              <label className="msg-export-opt">
+                <input type="checkbox" checked={msgPdfTools} onChange={(e) => setMsgPdfTools(e.target.checked)} />
+                <span>含工具</span>
+              </label>
+              <label className="msg-export-opt">
+                <input type="checkbox" checked={msgPdfThinking} onChange={(e) => setMsgPdfThinking(e.target.checked)} />
+                <span>含思考</span>
+              </label>
+              <div className="msg-export-actions">
+                <button
+                  type="button"
+                  className="wt-btn-primary"
+                  disabled={selectedMsgIds.size === 0 || pdfExportBusy}
+                  onClick={() => {
+                    const picked = active.messages.filter((m) => selectedMsgIds.has(m.id));
+                    void handleExportMessagesPdf(picked);
+                  }}
+                >
+                  <FileDown size={13} />
+                  {pdfExportBusy ? '导出中…' : '导出 PDF'}
+                </button>
+                <button type="button" className="wt-btn-ghost" disabled={pdfExportBusy} onClick={exitMsgSelectMode}>
+                  取消
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {lastMessage?.role === 'assistant' && (
           <AgentHud key={`${activeId}:${lastMessage.id}`} message={lastMessage} running={activeStreaming} />
         )}
@@ -2909,6 +3094,13 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           })}
         </div>
       )}
+      <ExportPdfModal
+        request={pdfExportReq}
+        busy={pdfExportBusy}
+        error={pdfExportError}
+        onClose={() => setPdfExportReq(null)}
+        onConfirm={(opts) => void handleConfirmSessionPdf(opts)}
+      />
     </div>
   );
 }

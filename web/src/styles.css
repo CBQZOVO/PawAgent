@@ -6532,3 +6532,68 @@ body.paw-pdf-exporting > *:not(.paw-pdf-sheet) { display: none !important; }
 }
 .db-danger-btn:hover:not(:disabled) { background: #b91c1c; }
 .db-danger-btn:disabled { opacity: .5; cursor: default; }
+
+/* ── 会话与消息导出 PDF（侧栏多选 + 对话内多选条 + 弹窗） ── */
+.task-board-top-acts { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.side-select-toggle.active { background: #E6E6E9; color: var(--ink); }
+.side-select-chk {
+  flex: 0 0 auto; width: 14px; height: 14px; margin: 0 2px 0 0;
+  accent-color: var(--brand); cursor: pointer;
+}
+.task-row.is-picked { background: #EFEFF2; border-color: rgb(0 0 0 / 8%); }
+.side-batch-bar {
+  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  border-top: 1px solid var(--line); background: #fff;
+}
+.side-batch-count { font-size: 12px; font-weight: 600; color: var(--text-regular); margin-right: auto; font-variant-numeric: tabular-nums; }
+.side-batch-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 27px; padding: 0 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: #fff; color: var(--text-regular);
+  font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.side-batch-btn:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+.side-batch-btn.primary { border-color: var(--brand); background: var(--brand); color: #fff; }
+.side-batch-btn.primary:hover:not(:disabled) { background: var(--brand-hover); }
+.side-batch-btn:disabled { opacity: .45; cursor: default; }
+
+.row.selectable { position: relative; padding-left: 30px; border-radius: 10px; transition: background .12s; }
+.row.selectable.is-selected { background: rgb(24 24 27 / 3%); }
+.msg-select-check {
+  position: absolute; left: 4px; top: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; cursor: pointer;
+}
+.msg-select-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--brand); cursor: pointer; }
+
+.msg-export-bar {
+  flex: 0 0 auto; padding: 0 var(--chat-gutter, 28px) 8px;
+}
+.msg-export-bar-inner {
+  max-width: var(--conversation-width, 860px); margin: 0 auto;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px;
+  padding: 8px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: #FAFAFB;
+  box-shadow: var(--shadow-xs); font-size: 12.5px; color: var(--text-regular);
+}
+.msg-export-count { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.msg-export-quick {
+  border: 0; background: transparent; padding: 2px 6px; border-radius: 6px;
+  color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.msg-export-quick:hover { background: #EBEBED; color: var(--ink); }
+.msg-export-opt {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none;
+}
+.msg-export-opt input { width: 13px; height: 13px; margin: 0; accent-color: var(--brand); cursor: pointer; }
+.msg-export-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+
+.pdf-modal-targets { display: flex; flex-wrap: wrap; gap: 6px; }
+.pdf-modal-chip {
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 2px 8px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line);
+  font-size: 12px; color: var(--ink);
+}
+.pdf-modal-chip.muted { color: var(--text-secondary); background: transparent; border-style: dashed; }
+.pdf-export-modal .wt-mode-switch button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }

@@ -26,8 +26,28 @@ const APP_VERSION = (() => { try { return require('../package.json').version; } 
 let serverProc = null;
 let serverStopping = null;
 let win = null;
+let creatingWindow = null;
 
 app.setName('Paw');
+
+// 单实例锁：冷启动时连点 Dock / 多次双击只保留一个实例，后续实例把已有窗口唤起聚焦
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) {
+    if (app.isReady() && !creatingWindow) {
+      void createWindow().catch((e) => dialog.showErrorBox('Paw 启动失败', e.message || String(e)));
+    }
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
 
 /** 只认 Paw 自己的 health 响应；端口被别的进程占用时不能误判为“已有 server” */
 function probeHealth(timeoutMs = 1500) {
@@ -52,13 +72,14 @@ function probeHealth(timeoutMs = 1500) {
   });
 }
 
-async function startServer() {
+async function startServer(shouldAbort) {
   // 关窗后马上从 Dock 复活时，必须等旧 server 真正退出，否则会复用正在退出的进程
   if (serverStopping) await serverStopping;
+  if (shouldAbort?.()) return false;
   // 已在跑（比如用户手动起了浏览器版 server）就复用，不重复拉起
   if (await probeHealth(1500)) {
     console.log('[desktop] 检测到已有 server，复用');
-    return;
+    return true;
   }
   // 用编译后的纯 JS（server/dist/index.js），不依赖 tsx/esbuild 运行时转译。
   // 打包时 server/dist 和 shared/dist 会一起打进去；开发时若没编译，回落到 tsx 跑源码。
@@ -91,12 +112,15 @@ async function startServer() {
     console.log(`[desktop] server 退出 code=${code}`);
     serverProc = null;
   });
-  // 等 server 就绪（最多 20s）；每次探测都带超时，连接建立但不回包也不会挂死
+  // 等 server 就绪（最多 20s）；前 3s 用 150ms 高频探测，减少冷启动白等时间
   const t0 = Date.now();
   while (Date.now() - t0 < 20000) {
-    if (await probeHealth(1500)) return;
-    await new Promise((r) => setTimeout(r, 500));
+    if (shouldAbort?.()) return false;
+    if (await probeHealth(1500)) return true;
+    const waitMs = Date.now() - t0 < 3000 ? 150 : 500;
+    await new Promise((r) => setTimeout(r, waitMs));
   }
+  if (shouldAbort?.()) return false;
   throw new Error(`server 启动超时或版本不匹配（期望 ${APP_VERSION}，端口 ${SERVER_PORT} 上可能是旧版本）`);
 }
 
@@ -173,33 +197,52 @@ function setupWindowShortcuts(target) {
   });
 }
 
+/** 极简冷启动 Loading 页：在后台 server 启动期间立即给出可见反馈，避免点完 Dock 没反应 */
+function startupLoadingHtml() {
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>'
+    + 'html,body{height:100%;margin:0;background:#fff;color:#171717;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-app-region:drag;user-select:none}'
+    + '.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}'
+    + '.title{font-size:20px;font-weight:650;letter-spacing:-0.02em;color:#171717}'
+    + '.row{display:flex;align-items:center;gap:8px;font-size:13px;color:#71717a}'
+    + '.spin{width:14px;height:14px;border-radius:50%;border:2px solid #e4e4e7;border-top-color:#18181b;animation:s .75s linear infinite}'
+    + '@keyframes s{to{transform:rotate(360deg)}}'
+    + '</style></head><body><div class="wrap">'
+    + '<div class="title">Paw</div>'
+    + '<div class="row"><span class="spin"></span><span>正在启动本地服务…</span></div>'
+    + '</div></body></html>';
+}
+
 async function createWindow() {
-  await startServer();
-  win = new BrowserWindow({
-    ...resolveWindowBounds(),
-    minWidth: 900,
-    minHeight: 600,
-    title: 'Paw',
-    icon: APP_ICON,
-    // 让原生材质透过网页的透明侧栏，主内容由 .main 自己铺白底。
-    ...(process.platform === 'darwin' ? {
-      backgroundColor: '#00000000',
-      vibrancy: 'sidebar',
-      visualEffectState: 'active',
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 14, y: 24 },
-    } : { backgroundColor: '#f3f6fb' }),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      backgroundThrottling: false,
-      contextIsolation: true,
-      nodeIntegration: false,
-      // 内置浏览器用 <webview> 加载网页：iframe 会被目标站点的 X-Frame-Options/CSP 拦住
-      webviewTag: true,
-    },
-  });
-  win.loadURL(SERVER_URL);
-  setupWindowShortcuts(win);
+  if (creatingWindow) return creatingWindow;
+  creatingWindow = (async () => {
+    await app.whenReady();
+    win = new BrowserWindow({
+      ...resolveWindowBounds(),
+      minWidth: 900,
+      minHeight: 600,
+      title: 'Paw',
+      icon: APP_ICON,
+      show: true,
+      // 让原生材质透过网页的透明侧栏，主内容由 .main 自己铺白底。
+      ...(process.platform === 'darwin' ? {
+        backgroundColor: '#00000000',
+        vibrancy: 'sidebar',
+        visualEffectState: 'active',
+        titleBarStyle: 'hiddenInset',
+        trafficLightPosition: { x: 14, y: 24 },
+      } : { backgroundColor: '#f3f6fb' }),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        backgroundThrottling: false,
+        contextIsolation: true,
+        nodeIntegration: false,
+        // 内置浏览器用 <webview> 加载网页：iframe 会被目标站点的 X-Frame-Options/CSP 拦住
+        webviewTag: true,
+      },
+    });
+    const currentWin = win;
+    currentWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(startupLoadingHtml()));
+    setupWindowShortcuts(currentWin);
 
   // 拖文件到窗口空白处时，Electron 默认把页面导航到 file:// ——
   // 用户看到的就是「拖进来一个文件，界面突然变成文件内容/白屏」。
@@ -246,7 +289,19 @@ async function createWindow() {
     win.reload();
   });
 
-  win.on('closed', () => { win = null; });
+    win.on('closed', () => { win = null; });
+    try {
+      const ready = await startServer(() => !currentWin || currentWin.isDestroyed());
+      if (!ready || !currentWin || currentWin.isDestroyed()) return;
+      currentWin.loadURL(SERVER_URL);
+    } catch (e) {
+      if (currentWin && !currentWin.isDestroyed()) currentWin.destroy();
+      throw e;
+    }
+  })().finally(() => {
+    creatingWindow = null;
+  });
+  return creatingWindow;
 }
 
 // ===== 原生能力 IPC（后续本地工具都加在这里）=====
@@ -282,23 +337,15 @@ function getPdfPrintPartition() {
 }
 
 // Markdown 导出 PDF：渲染进程把渲染好的正文和样式打包成独立 HTML，这里选路径并用后台隐藏窗口打印为 PDF。
-// 走 Electron 自带 printToPDF，不加第三方依赖；写临时文件加载，避免大文档触发 data: URL 长度限制。
-ipcMain.handle('paw:exportPdf', async (_e, payload) => {
-  if (!win || win.isDestroyed()) throw new Error('窗口不可用，无法导出 PDF');
-  const rawName = typeof payload?.name === 'string' && payload.name.trim() ? path.basename(payload.name.trim()) : 'document';
-  const baseName = rawName.replace(/\.(md|markdown|mdx)$/i, '') || 'document';
-  const html = typeof payload?.html === 'string' ? payload.html : '';
-  if (!html) throw new Error('导出内容为空，无法生成 PDF');
-  const r = await dialog.showSaveDialog(win, {
-    title: '导出 Markdown 为 PDF',
-    defaultPath: path.join(os.homedir(), 'Downloads', `${baseName}.pdf`),
-    filters: [{ name: 'PDF 文件', extensions: ['pdf'] }],
-  });
-  if (r.canceled || !r.filePath) return null;
-  const tmpHtml = path.join(os.tmpdir(), `paw-pdf-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
-  await fs.promises.writeFile(tmpHtml, html, 'utf-8');
-  // 用后台隐藏窗口渲染，不碰主窗口 UI；printBackground=false 避免把页面底色/代码底色打进 PDF
-  const printWin = new BrowserWindow({
+function sanitizePdfBaseName(raw) {
+  const cleaned = typeof raw === 'string'
+    ? path.basename(raw.trim()).replace(/\.(md|markdown|mdx|pdf)$/i, '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').trim()
+    : '';
+  return cleaned.slice(0, 120) || 'document';
+}
+
+function createPdfPrintWindow() {
+  return new BrowserWindow({
     show: false,
     width: 900,
     height: 1200,
@@ -310,6 +357,11 @@ ipcMain.handle('paw:exportPdf', async (_e, payload) => {
       partition: getPdfPrintPartition(),
     },
   });
+}
+
+async function renderHtmlToPdfBuffer(printWin, html, opts = {}) {
+  const tmpHtml = path.join(os.tmpdir(), `paw-pdf-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
+  await fs.promises.writeFile(tmpHtml, html, 'utf-8');
   try {
     await printWin.loadFile(tmpHtml);
     await Promise.race([
@@ -321,21 +373,90 @@ ipcMain.handle('paw:exportPdf', async (_e, payload) => {
           ),
         ])
       `).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 3000)),
+      new Promise((resolve) => setTimeout(resolve, 4000)),
     ]);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const pdf = await printWin.webContents.printToPDF({
-      printBackground: false,
+    const displayHeaderFooter = opts.displayHeaderFooter === true;
+    return await printWin.webContents.printToPDF({
+      printBackground: opts.printBackground === true,
       pageSize: 'A4',
-      margins: { marginType: 'default' },
-      displayHeaderFooter: false,
+      margins: displayHeaderFooter
+        ? { top: 0.55, bottom: 0.65, left: 0.5, right: 0.5 }
+        : { marginType: 'default' },
+      displayHeaderFooter,
+      ...(displayHeaderFooter ? {
+        headerTemplate: '<span></span>',
+        footerTemplate: '<div style="font-size:9px;color:#9ca3af;width:100%;text-align:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>',
+      } : {}),
+    });
+  } finally {
+    await fs.promises.unlink(tmpHtml).catch(() => {});
+  }
+}
+
+// 走 Electron 自带 printToPDF，不加第三方依赖；写临时文件加载，避免大文档触发 data: URL 长度限制。
+ipcMain.handle('paw:exportPdf', async (_e, payload) => {
+  if (!win || win.isDestroyed()) throw new Error('窗口不可用，无法导出 PDF');
+  const baseName = sanitizePdfBaseName(payload?.name);
+  const html = typeof payload?.html === 'string' ? payload.html : '';
+  if (!html) throw new Error('导出内容为空，无法生成 PDF');
+  const r = await dialog.showSaveDialog(win, {
+    title: typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : '导出为 PDF',
+    defaultPath: path.join(os.homedir(), 'Downloads', `${baseName}.pdf`),
+    filters: [{ name: 'PDF 文件', extensions: ['pdf'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  const printWin = createPdfPrintWindow();
+  try {
+    const pdf = await renderHtmlToPdfBuffer(printWin, html, {
+      printBackground: payload?.printBackground === true,
+      displayHeaderFooter: payload?.displayHeaderFooter === true,
     });
     await fs.promises.writeFile(r.filePath, pdf);
   } finally {
     if (!printWin.isDestroyed()) printWin.destroy();
-    await fs.promises.unlink(tmpHtml).catch(() => {});
   }
   return r.filePath;
+});
+
+// 批量分别导出多个 PDF 到选定文件夹：复用同一个隐藏渲染窗口顺序输出，避免反复创建销毁窗口。
+ipcMain.handle('paw:exportPdfBatch', async (_e, payload) => {
+  if (!win || win.isDestroyed()) throw new Error('窗口不可用，无法导出 PDF');
+  const items = Array.isArray(payload?.items)
+    ? payload.items.filter((x) => x && typeof x.html === 'string' && x.html.length > 0)
+    : [];
+  if (!items.length) throw new Error('没有可导出的 PDF 内容');
+  const r = await dialog.showOpenDialog(win, {
+    title: typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : '选择 PDF 导出目录',
+    defaultPath: path.join(os.homedir(), 'Downloads'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths.length) return null;
+  const dir = r.filePaths[0];
+  const printWin = createPdfPrintWindow();
+  const files = [];
+  const used = new Set();
+  try {
+    for (const item of items) {
+      const base = sanitizePdfBaseName(item.name);
+      let candidate = `${base}.pdf`;
+      let seq = 2;
+      while (used.has(candidate.toLowerCase()) || fs.existsSync(path.join(dir, candidate))) {
+        candidate = `${base} (${seq++}).pdf`;
+      }
+      used.add(candidate.toLowerCase());
+      const outPath = path.join(dir, candidate);
+      const pdf = await renderHtmlToPdfBuffer(printWin, item.html, {
+        printBackground: payload?.printBackground === true,
+        displayHeaderFooter: payload?.displayHeaderFooter === true,
+      });
+      await fs.promises.writeFile(outPath, pdf);
+      files.push(outPath);
+    }
+  } finally {
+    if (!printWin.isDestroyed()) printWin.destroy();
+  }
+  return { dir, files };
 });
 // 在 Finder / 文件管理器里显示指定路径（Tab 右键菜单用）
 ipcMain.handle('paw:reveal', async (_e, target) => {
@@ -514,7 +635,15 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
+  // macOS 冷启动连点 Dock 时 activate 可能早于 ready 触发，必须等 ready 完成（whenReady 会自行拉起窗口）
+  if (!app.isReady()) return;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return;
+  }
+  if (BrowserWindow.getAllWindows().length === 0 && !creatingWindow) {
     void createWindow().catch((e) => dialog.showErrorBox('Paw 启动失败', e.message || String(e)));
   }
 });

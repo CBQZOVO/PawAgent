@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, ChevronDown, Clock, Compass,
-  Database, Download, Eye, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
+  Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, CheckSquare, ChevronDown, Clock, Compass,
+  Database, Download, Eye, FileDown, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
   MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PawPrint, Plug,
   Search, Shield, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react';
@@ -91,7 +91,7 @@ const FINISH_STATUS_TIP: Record<SessionFinishStatus, string> = {
 /** 左侧栏：品牌 + 新会话 + 可定制菜单 + 任务/收件箱双视图 + 搜索引擎切换 */
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
-  onNew, onSelect, onDelete, onStopSession, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
+  onNew, onSelect, onDelete, onStopSession, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onExportSessionPdf, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onDatabase, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
@@ -120,6 +120,7 @@ function Sidebar({
   onMarkAllInboxRead?: (ids: string[]) => void;
   onHandoffSession?: (id: string) => void;
   onExportSession?: (id: string) => void;
+  onExportSessionPdf?: (ids: string[]) => void;
   onImportSessions?: (file: File) => void;
   onSetPermissionMode?: (id: string, mode: SessionPermission['mode']) => void;
   onRegenerateTitle?: (id: string) => void;
@@ -165,6 +166,32 @@ function Sidebar({
   // 任务视图默认展开工作区，这里只记录用户手动收起的分组 key
   const [wsCollapsed, setWsCollapsed] = useState<Record<string, boolean>>({});
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const toggleSelectSession = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const toggleSelectGroup = (ids: string[]) => {
+    if (!ids.length) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = ids.every((id) => next.has(id));
+      for (const id of ids) {
+        if (allSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  };
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  };
   const [sideView, setSideView] = useState<'tasks' | 'inbox'>(() => (
     localStorage.getItem(SIDE_VIEW_KEY) === 'inbox' ? 'inbox' : 'tasks'
   ));
@@ -530,6 +557,7 @@ function Sidebar({
             </>
           )}
           {onRegenerateTitle && menuItem('重新生成标题', <Sparkles size={15} />, () => onRegenerateTitle(s.id))}
+          {onExportSessionPdf && menuItem('导出为 PDF', <FileDown size={15} />, () => onExportSessionPdf([s.id]))}
           {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
           {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
           {onArchiveSession && menuItem(
@@ -892,7 +920,22 @@ function Sidebar({
                   </div>
                 );
               })()}
-              <WorkspacePicker variant="plus" />
+              <div className="task-board-top-acts">
+                {onExportSessionPdf && taskCounts.total > 0 && (
+                  <Tips label={selectMode ? '退出多选导出' : '多选会话导出 PDF'}>
+                    <button
+                      type="button"
+                      className={'ws-add-btn side-select-toggle' + (selectMode ? ' active' : '')}
+                      aria-label={selectMode ? '退出多选导出' : '多选会话导出 PDF'}
+                      aria-pressed={selectMode}
+                      onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                    >
+                      <CheckSquare size={14} strokeWidth={2} />
+                    </button>
+                  </Tips>
+                )}
+                <WorkspacePicker variant="plus" />
+              </div>
             </div>
             {taskGroups.length === 0 ? (
               <div className="side-empty">
@@ -912,6 +955,15 @@ function Sidebar({
                       {...wsDropHandlers(group.workspaceRoot)}
                     >
                       <div className={'task-ws-head' + (isCurrent ? ' current' : '')}>
+                        {selectMode && group.sessions.length > 0 && (
+                          <input
+                            type="checkbox"
+                            className="side-select-chk"
+                            aria-label={`全选 ${group.label} 中的会话`}
+                            checked={group.sessions.every(({ session: s }) => selectedIds.has(s.id))}
+                            onChange={() => toggleSelectGroup(group.sessions.map(({ session: s }) => s.id))}
+                          />
+                        )}
                         <button
                           type="button"
                           className="task-ws-title"
@@ -974,11 +1026,28 @@ function Sidebar({
                                   + (s.id === activeId ? ' active' : '')
                                   + ` st-${status}`
                                   + (showMeta ? ' has-meta' : ' compact')
+                                  + (selectMode && selectedIds.has(s.id) ? ' is-picked' : '')
                                   + (sessionDragId === s.id ? ' dragging' : '')
                                 }
-                                onClick={() => onSelect(s.id)}
-                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(s.id); } }}
+                                onClick={() => (selectMode ? toggleSelectSession(s.id) : onSelect(s.id))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    if (selectMode) toggleSelectSession(s.id);
+                                    else onSelect(s.id);
+                                  }
+                                }}
                               >
+                                {selectMode && (
+                                  <input
+                                    type="checkbox"
+                                    className="side-select-chk"
+                                    aria-label={`选择会话 ${s.title}`}
+                                    checked={selectedIds.has(s.id)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={() => toggleSelectSession(s.id)}
+                                  />
+                                )}
                                 {showIndicator && (
                                   <span className="task-row-indicator" aria-label={TASK_STATUS_LABEL[status]}>
                                     {status === 'running'
@@ -1042,7 +1111,8 @@ function Sidebar({
                                     </>
                                   )}
                                   {onRegenerateTitle && menuItem('重新生成标题', <Sparkles size={15} />, () => onRegenerateTitle(s.id))}
-                                  {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
+                                  {onExportSessionPdf && menuItem('导出为 PDF', <FileDown size={15} />, () => onExportSessionPdf([s.id]))}
+          {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
                                   {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
                                   {onArchiveSession && menuItem('归档会话', <Archive size={15} />, () => onArchiveSession(s.id, true))}
                                   {menuItem('删除会话', <Trash2 size={15} />, () => onDelete(s.id), true)}
@@ -1082,6 +1152,25 @@ function Sidebar({
           </>
         )}
       </div>
+      {selectMode && onExportSessionPdf && (
+        <div className="side-batch-bar">
+          <span className="side-batch-count">已选 {selectedIds.size} 个</span>
+          <button
+            type="button"
+            className="side-batch-btn primary"
+            disabled={selectedIds.size === 0}
+            onClick={() => {
+              const ids = [...selectedIds];
+              if (!ids.length) return;
+              onExportSessionPdf(ids);
+              exitSelectMode();
+            }}
+          >
+            <FileDown size={13} /> 导出 PDF
+          </button>
+          <button type="button" className="side-batch-btn" onClick={exitSelectMode}>取消</button>
+        </div>
+      )}
       <ProviderMenu
         provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} open={providerMenu}
         onToggle={onProviderToggle} onClose={onProviderClose} onSwitch={onProviderSwitch}

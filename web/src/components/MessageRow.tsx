@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
+import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, FileDown, Folder, Link2, MessageSquare, Pencil, Play, Sparkles } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
@@ -40,7 +40,7 @@ function ReasoningBlock({ text }: { text: string }) {
   );
 }
 
-function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onPreviewAttachment, onPreviewFile, onOpenFilePanel, onRewind, onRevert, onFork, onAnswerAsk, widgetHost, permissionAsks, onDecidePermission, onAllowGlobal, onOpenTrace, planApproval, onApprovePlan }: {  m: ViewMessage;
+function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onPreviewAttachment, onPreviewFile, onOpenFilePanel, onRewind, onRevert, onFork, onExportPdf, selectMode, selected, onToggleSelect, onAnswerAsk, widgetHost, permissionAsks, onDecidePermission, onAllowGlobal, onOpenTrace, planApproval, onApprovePlan }: {  m: ViewMessage;
   fallbackModel?: string;
   streaming?: boolean;
   /** 当前会话工作区根目录（解析产物相对路径用） */
@@ -58,6 +58,12 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
   onRevert?: () => void;
   /** 从此消息分叉：保留原会话，工作区回退到分叉点 */
   onFork?: () => void;
+  /** 导出当前消息/本轮问答为 PDF */
+  onExportPdf?: () => void;
+  /** 对话内多选导出模式 */
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   /** ask_user 卡片提交：答复文本作为下一条用户消息发出去 */
   onAnswerAsk?: (text: string) => boolean | Promise<boolean> | void;
   /** 自定义部件的宿主能力（清单 + 桥接回调） */
@@ -128,7 +134,12 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
       );
     }
     return (
-      <div className="row user-row" data-message-id={m.id}>
+      <div className={'row user-row' + (selectMode ? ' selectable' : '') + (selected ? ' is-selected' : '')} data-message-id={m.id}>
+        {selectMode && (
+          <label className="msg-select-check" title={selected ? '取消选中此消息' : '选中此消息用于导出 PDF'}>
+            <input type="checkbox" checked={!!selected} onChange={() => onToggleSelect?.()} />
+          </label>
+        )}
         <div className="user-bubble-wrap">
           {m.handoff && (
             <div className={'msg-handoff-card' + (showHandoff ? ' open' : '')}>
@@ -278,7 +289,12 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
     </div>
   );
   return (
-    <div className="row assistant-row" data-message-id={m.id}>
+    <div className={'row assistant-row' + (selectMode ? ' selectable' : '') + (selected ? ' is-selected' : '')} data-message-id={m.id}>
+      {selectMode && (
+        <label className="msg-select-check" title={selected ? '取消选中此回复' : '选中此回复用于导出 PDF'}>
+          <input type="checkbox" checked={!!selected} onChange={() => onToggleSelect?.()} />
+        </label>
+      )}
       {/* 新消息用 content 里的 reasoning 块按顺序穿插渲染；只有存量消息才回退到 m.reasoning */}
       {!blocks.some((b) => b.type === 'reasoning') && <ReasoningBlock text={m.reasoning || ''} />}
       {turnFold && (
@@ -446,6 +462,11 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
               <ArrowRightLeft size={13} />
             </button>
           )}
+          {!streaming && onExportPdf && (
+            <button className="action-btn" onClick={onExportPdf} title="导出本轮问答为 PDF">
+              <FileDown size={13} />
+            </button>
+          )}
           <button className="action-btn" onClick={copy} title={copied ? '已复制' : '复制'}>
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
@@ -489,5 +510,8 @@ export default memo(MessageRow, (a, b) =>
   && a.widgetHost === b.widgetHost
   && a.permissionAsks === b.permissionAsks
   && a.planApproval === b.planApproval
+  && Boolean(a.selectMode) === Boolean(b.selectMode)
+  && Boolean(a.selected) === Boolean(b.selected)
   && Boolean(a.onFork) === Boolean(b.onFork)
+  && Boolean(a.onExportPdf) === Boolean(b.onExportPdf)
   && Boolean(a.onRewind) === Boolean(b.onRewind));

@@ -631,7 +631,19 @@ test('回归：点开子代理再返回主会话时，切会话保护窗口屏�
   const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8');
   assert.match(hookSrc, /resettingRef\.current = true/);
   assert.match(hookSrc, /if \(el\) el\.scrollTop = el\.scrollHeight/);
-  assert.match(appSrc, /useLayoutEffect\(\(\) => \{ bottom\.reset\(\); setLoadedFrom\(null\); \}, \[activeId\]\)/);
+  assert.match(appSrc, /useLayoutEffect\(\(\) => \{\s*bottom\.reset\(\);\s*setLoadedFrom\(null\);[\s\S]*?\}, \[activeId\]\)/);
+});
+
+test('回归：Electron 冷启动限制单实例并先展示 Loading 窗口再等 server 就绪', () => {
+  const mainSrc = readFileSync(fileURLToPath(new URL('../../desktop/src/main.cjs', import.meta.url)), 'utf-8');
+  assert.match(mainSrc, /app\.requestSingleInstanceLock\(\)/, '必须启用单实例锁防止连点 Dock 弹出多个应用');
+  assert.match(mainSrc, /app\.on\('second-instance'/, '重复启动时应聚焦已有窗口');
+  const loadingIdx = mainSrc.indexOf('startupLoadingHtml()');
+  const startServerIdx = mainSrc.indexOf('await startServer(');
+  assert.ok(loadingIdx > 0 && startServerIdx > loadingIdx, '应先创建窗口并加载 Loading 页，再等待 server 启动');
+  assert.match(mainSrc, /if \(creatingWindow\) return creatingWindow;/, '防止启动期间并发重入创建多窗口');
+  assert.match(mainSrc, /app\.on\('activate',\s*\(\)\s*=>\s*\{[\s\S]*?if \(!app\.isReady\(\)\) return;/, '回归：macOS 冷启动连点 Dock 时 activate 早于 ready 触发不得提前调用 screen/BrowserWindow');
+  assert.match(mainSrc, /creatingWindow = \(async \(\) => \{\s*await app\.whenReady\(\);/, 'createWindow 内部兜底等待 app.whenReady()');
 });
 
 console.log(`\n${pass} 通过`);
