@@ -34,7 +34,8 @@ export default function ModelMenu({
   const matches = options.filter((m) => m.id === model);
   const selected = modelChannel ? matches.find((m) => m.group === modelChannel)
     : matches.length === 1 ? matches[0] : undefined;
-  const label = matches.length > 1 ? `${model} · ${modelChannel || '自动'}` : model || '模型不可用';
+  const titleLabel = matches.length > 1 ? `${model} · ${modelChannel || '自动'}` : model || '模型不可用';
+  const label = model || '模型不可用';
   const groups = options
     .filter((m) => m.id.toLowerCase().includes(search.toLowerCase()))
     .reduce<Record<string, ModelInfo[]>>((g, m) => {
@@ -43,7 +44,7 @@ export default function ModelMenu({
     }, Object.create(null));
   return (
     <div className="model-wrap" ref={wrapRef}>
-      <button className="model-btn" onClick={onToggle} title={label}>
+      <button className="model-btn" onClick={onToggle} title={titleLabel}>
         {model && <ModelLogo model={model} size={16} />}
         <span className="model-btn-name">{label}</span><ChevronDown size={12} />
       </button>

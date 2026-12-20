@@ -65,17 +65,19 @@ const renderComposer = (overrides: Partial<Parameters<typeof Composer>[0]> = {})
 
 const duplicate = { model: 'same', models: [{ id: 'same', group: 'A' }, { id: 'same', group: 'B' }], modelMenu: true };
 
-test('回归：跨渠道同名模型无渠道时显示自动且不双勾', () => {
+test('回归：跨渠道同名模型无渠道时不双勾，按钮只显示纯模型名', () => {
   const html = renderComposer(duplicate);
   assert.equal(html.match(/popup-item selected/g)?.length ?? 0, 0);
-  assert.match(html, /model-btn-name">same · 自动</);
+  assert.match(html, /model-btn-name">same</);
+  assert.match(html, /title="same · 自动"/);
 });
 
-test('happy：选择同名模型的第二个渠道后仅该渠道选中', () => {
+test('happy：选择同名模型的第二个渠道后仅该渠道选中，按钮只显示纯模型名', () => {
   const html = renderComposer({ ...duplicate, modelChannel: 'B' });
   assert.equal(html.match(/popup-item selected/g)?.length, 1);
   assert.match(html, /model-group">B<\/div><button class="popup-item selected"/);
-  assert.match(html, /model-btn-name">same · B</);
+  assert.match(html, /model-btn-name">same</);
+  assert.match(html, /title="same · B"/);
 });
 
 const css = readFileSync(resolve(import.meta.dirname, '../src/styles.css'), 'utf8');
