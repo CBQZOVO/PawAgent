@@ -76,6 +76,26 @@ export async function loadSubagentsFromDirs(dirs: string[]): Promise<SubagentDef
   return defs;
 }
 
+/**
+ * 判断工具名是否命中白名单：
+ * - 精确匹配工具名（如 `read_file`、`tfs__tfs_get_workitem`）；
+ * - `mcp:*` 放行全部已连接 MCP 工具（命名空间含 `__`）；
+ * - `<server>__*` 放行指定 MCP 服务的全部工具（如 `tfs__*`）。
+ * 内置工具名不含 `__`，因此通配符不会意外放行 `run_command` / `subagent` 等内置工具。
+ */
+export function isToolAllowed(name: string, allowedTools?: readonly string[]): boolean {
+  if (!allowedTools) return true;
+  if (allowedTools.includes(name)) return true;
+  const sep = name.indexOf('__');
+  if (sep > 0) {
+    const serverPrefix = `${name.slice(0, sep)}__*`;
+    if (allowedTools.includes('mcp:*') || allowedTools.includes(serverPrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 格式化父代理 system prompt 里的 <available_subagents> 块 */
 export function formatSubagentsBlock(defs: SubagentDef[]): string {
   if (!defs.length) return '';

@@ -6,6 +6,7 @@ import type {
   ToolRuntime,
   ToolSchema,
 } from './types.js';
+import { isToolAllowed } from './agents.js';
 import { pruneToolResult } from './prune.js';
 
 export interface PluginContext {
@@ -212,7 +213,7 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
     return {
       getSchemas: () => this.getSchemas(pluginCtx),
       execute: async (name, args, toolCallId, ctx) => {
-        if (ctx.allowedTools && !ctx.allowedTools.includes(name)) {
+        if (!isToolAllowed(name, ctx.allowedTools)) {
           return { tool_call_id: toolCallId, content: `工具 ${name} 不在本次运行的白名单里，已被拒绝`, isError: true };
         }
         const execCtx = opts.adaptExecCtx ? opts.adaptExecCtx(ctx) : (ctx as TExecCtx);

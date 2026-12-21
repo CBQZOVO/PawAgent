@@ -11,7 +11,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import type { ToolSchema, ToolResult } from '@paw/shared';
+import type { ToolSchema, ToolResult, MessageImage } from '@paw/shared';
 import { DATA_DIR } from './paths.js';
 
 export interface McpServerConfig {
@@ -539,6 +539,51 @@ function reconnectMcpOnce(serverName: string): Promise<void> {
   return pending;
 }
 
+/** 将 MCP SDK 返回的 content（含 text / image / structuredContent / _meta）转为统一 ToolResult */
+export function formatMcpCallResult(
+  name: string,
+  r: { content?: unknown; structuredContent?: unknown; _meta?: unknown; isError?: unknown },
+): ToolResult {
+  const contents = (Array.isArray(r.content) ? r.content : []) as {
+    type?: string;
+    text?: string;
+    data?: string;
+    mimeType?: string;
+  }[];
+  let text = contents
+    .filter((c) => c.type === 'text')
+    .map((c) => c.text || '')
+    .join('\n');
+  const images: MessageImage[] = [];
+  for (const c of contents) {
+    if (c.type === 'image' && typeof c.data === 'string' && c.data.trim()) {
+      const mime = (typeof c.mimeType === 'string' && c.mimeType.startsWith('image/')) ? c.mimeType : 'image/png';
+      const url = c.data.startsWith('data:') ? c.data : `data:${mime};base64,${c.data}`;
+      images.push({ url, label: `${name}#${images.length + 1}` });
+    }
+  }
+  // MCP 规范里的结构化结果以前被静默丢弃；序列化后模型也能读到机器可读部分
+  if (r.structuredContent !== undefined) {
+    text += `${text ? '\n' : ''}[structuredContent]\n${JSON.stringify(r.structuredContent)}`;
+  }
+  if (r._meta && typeof r._meta === 'object' && Object.keys(r._meta as object).length) {
+    text += `${text ? '\n' : ''}[_meta]\n${JSON.stringify(r._meta)}`;
+  }
+  if (text.length > MAX_MCP_OUTPUT_CHARS) {
+    text = text.slice(0, MAX_MCP_OUTPUT_CHARS) + `\n…[MCP 输出过大已截断，原始 ${text.length} 字符]`;
+  }
+  if (images.length) {
+    const imgHint = `已附带 ${images.length} 张图片，画面紧随本条工具结果之后呈现，请直接查看画面并继续。`;
+    text = text ? `${text}\n${imgHint}` : imgHint;
+  }
+  return {
+    tool_call_id: name,
+    content: text || '(工具无文本输出)',
+    ...(images.length ? { images } : {}),
+    isError: !!r.isError,
+  };
+}
+
 /** 执行一个 MCP 工具；name 带 server__ 前缀，找不到返回 null（交给内置工具处理） */
 export async function executeMcpTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult | null> {
   const sep = name.indexOf('__');
@@ -574,23 +619,7 @@ export async function executeMcpTool(name: string, args: Record<string, unknown>
       if (!fresh || !freshTool) throw e;
       r = await call(fresh.client, freshTool.originalName);
     }
-    const contents = (r.content || []) as { type: string; text?: string }[];
-    let text = contents
-      .filter((c) => c.type === 'text')
-      .map((c) => c.text || '')
-      .join('\n');
-    // MCP 规范里的结构化结果以前被静默丢弃；序列化后模型也能读到机器可读部分
-    const extra = (r as { structuredContent?: unknown; _meta?: unknown });
-    if (extra.structuredContent !== undefined) {
-      text += `${text ? '\n' : ''}[structuredContent]\n${JSON.stringify(extra.structuredContent)}`;
-    }
-    if (extra._meta && typeof extra._meta === 'object' && Object.keys(extra._meta as object).length) {
-      text += `${text ? '\n' : ''}[_meta]\n${JSON.stringify(extra._meta)}`;
-    }
-    if (text.length > MAX_MCP_OUTPUT_CHARS) {
-      text = text.slice(0, MAX_MCP_OUTPUT_CHARS) + `\n…[MCP 输出过大已截断，原始 ${text.length} 字符]`;
-    }
-    return { tool_call_id: name, content: text || '(工具无文本输出)', isError: !!r.isError };
+    return formatMcpCallResult(name, r as { content?: unknown; structuredContent?: unknown; _meta?: unknown; isError?: unknown });
   } catch (e) {
     return { tool_call_id: name, content: `MCP 工具调用失败：${(e as Error).message}`, isError: true };
   }

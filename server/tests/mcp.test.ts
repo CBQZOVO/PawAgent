@@ -20,7 +20,7 @@ process.env.PAW_MCP_CONFIG = pawFile;
 process.env.PAW_LEGACY_MCP_CONFIG = legacyFile;
 process.env.PAW_WORKBUDDY_MCP_CONFIG = wbFile;
 
-const { validateMcpInput, upsertMcpServer, importMcpServers, deleteMcpServer, mcpServerViews, isMcpSessionStaleError } = await import('../src/mcp.js');
+const { validateMcpInput, upsertMcpServer, importMcpServers, deleteMcpServer, mcpServerViews, isMcpSessionStaleError, formatMcpCallResult } = await import('../src/mcp.js');
 
 const readPaw = async () => JSON.parse(await readFile(pawFile, 'utf-8')) as { mcpServers: Record<string, Record<string, unknown>> };
 
@@ -145,6 +145,29 @@ try {
     assert.equal(saved.mcpServers['batch-http'].url, 'http://127.0.0.1:3000/mcp');
     assert.equal(saved.mcpServers['batch-oms'].disabled, true);
     assert.equal(saved.mcpServers['batch-tfs'].disabled, undefined);
+  });
+
+  await test('回归：formatMcpCallResult 透传 MCP image 块为 ToolResult.images，不静默丢图', () => {
+    const res = formatMcpCallResult('tfs__tfs_get_attachment', {
+      content: [
+        { type: 'text', text: '附件：error.png' },
+        { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+      ],
+      isError: false,
+    });
+    assert.equal(res.isError, false);
+    assert.equal(res.images?.length, 1);
+    assert.equal(res.images?.[0].url, 'data:image/png;base64,iVBORw0KGgo=');
+    assert.equal(res.images?.[0].label, 'tfs__tfs_get_attachment#1');
+    assert.match(res.content, /附件：error\.png/);
+    assert.match(res.content, /已附带 1 张图片/);
+
+    const imgOnly = formatMcpCallResult('tfs__tfs_get_attachment', {
+      content: [{ type: 'image', data: 'data:image/jpeg;base64,/9j/4AAQ', mimeType: 'image/jpeg' }],
+    });
+    assert.equal(imgOnly.images?.length, 1);
+    assert.equal(imgOnly.images?.[0].url, 'data:image/jpeg;base64,/9j/4AAQ');
+    assert.match(imgOnly.content, /已附带 1 张图片/);
   });
 } finally {
   await rm(root, { recursive: true, force: true });

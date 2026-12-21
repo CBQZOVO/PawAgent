@@ -3,7 +3,9 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolSchema, ToolResult } from '@paw/shared';
+import { isToolAllowed } from '@paw/kernel';
 import { mcpToolSchemas, executeMcpTool } from '../mcp.js';
+import { describeImage, modelCanSeeImages } from '../vision.js';
 import { loadSubagents } from '../agent/agents.js';
 import { runSubagentTool } from '../agent/subagent.js';
 import { getSpawnedSessionDetail, listSpawnedSessions, spawnParallelSession } from '../spawn.js';
@@ -234,7 +236,7 @@ export async function executeTool(
   ctx: ToolContext = {},
 ): Promise<ToolResult> {
   // 白名单硬校验：schema 里不出现只是第一层，模型幻觉点名也执行不了
-  if (ctx.allowedTools && !ctx.allowedTools.includes(name)) {
+  if (!isToolAllowed(name, ctx.allowedTools)) {
     return { tool_call_id: toolCallId, content: `工具 ${name} 不在本次运行的白名单里，已被拒绝`, isError: true };
   }
   if (name === 'subagent') {
@@ -328,7 +330,28 @@ export async function executeTool(
   if (remoteResult) return remoteResult;
   if (name.includes('__')) {
     const r = await executeMcpTool(name, args, ctx.signal);
-    if (r) return { ...r, tool_call_id: toolCallId };
+    if (r) {
+      // 非视觉模型无法直接看 ToolResult.images，降级走视觉模型转文字兜底
+      if (r.images?.length && ctx.gateway && !(await modelCanSeeImages(ctx.gateway.model, ctx.gateway))) {
+        const descs: string[] = [];
+        for (const [i, rawImg] of r.images.entries()) {
+          const url = typeof rawImg === 'string' ? rawImg : rawImg.url;
+          const label = (typeof rawImg === 'string' ? undefined : rawImg.label) || `图片${i + 1}`;
+          try {
+            const desc = await describeImage(url, ctx.gateway, ctx.signal, { mainModel: ctx.gateway.model });
+            descs.push(`[${label}]\n${desc}`);
+          } catch (e) {
+            descs.push(`[${label}] 识别失败：${(e as Error).message}`);
+          }
+        }
+        return {
+          tool_call_id: toolCallId,
+          content: `${r.content}\n\n${descs.join('\n\n')}`,
+          isError: r.isError,
+        };
+      }
+      return { ...r, tool_call_id: toolCallId };
+    }
   }
   return { tool_call_id: toolCallId, content: `Unknown tool: ${name}`, isError: false };
 }

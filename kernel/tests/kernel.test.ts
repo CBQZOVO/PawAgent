@@ -11,6 +11,8 @@ import {
   inspectContext,
   compactMessages,
   deriveSubagentDisplayName,
+  isToolAllowed,
+  runSubagent,
   type AgentEvent,
   type ChatMessage,
   type StreamChatFn,
@@ -1040,6 +1042,68 @@ assert.equal(rtRes.isError, false);
   assert.equal(starts[0], 'call_0');
   assert.equal(new Set(starts).size, 2, '回归：跨轮复用工具 ID 不能覆盖旧卡片');
   assert.deepEqual(finishes, starts);
+}
+
+// 回归：子代理 allowedTools 支持 mcp:* 与 <server>__* 通配，可通过 tool_search 加载并调用 MCP 工具，同时拒绝未授权内置工具
+{
+  assert.equal(isToolAllowed('tfs__tfs_get_workitem', ['read_file', 'mcp:*']), true);
+  assert.equal(isToolAllowed('tfs__tfs_get_workitem', ['read_file', 'tfs__*']), true);
+  assert.equal(isToolAllowed('crm__list_orders', ['read_file', 'tfs__*']), false);
+  assert.equal(isToolAllowed('run_command', ['read_file', 'mcp:*']), false, 'mcp:* 不能意外放行内置工具');
+  assert.equal(isToolAllowed('subagent', ['read_file', 'mcp:*']), false, 'mcp:* 不能意外放行 subagent');
+
+  let round = 0;
+  let mcpCalled = false;
+  let seenImagesOnRound3 = 0;
+  const subMcpRes = await runSubagent(
+    { subagent_name: 'explorer', description: '查 TFS 截图', prompt: '查 1492063 附件' },
+    'sub-tc-mcp',
+    {
+      loadDefs: () => [{ name: 'explorer', description: 'explore', tools: ['read_file', 'mcp:*'], enabled: true, prompt: 'explore', file: 'explorer.md' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* ({ messages, tools: visible }) {
+          round++;
+          if (round === 1) {
+            assert.ok(visible.some((t) => t.name === 'tfs__tfs_get_attachment'), 'mcp:* 应暴露 tfs MCP 工具');
+            assert.ok(!visible.some((t) => t.name === 'run_command'), '未授权的 run_command 不可见');
+            yield {
+              toolCalls: [{ index: 0, id: 'm1', name: 'tfs__tfs_get_attachment', arguments: '{"id":1492063}' }],
+              finishReason: 'tool_calls',
+            };
+            return;
+          }
+          seenImagesOnRound3 = messages.reduce((sum, m) => sum + (m.images?.length ?? 0), 0);
+          yield { content: '已通过 MCP 读取附件截图', finishReason: 'stop' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [
+          { name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } },
+          { name: 'run_command', description: 'shell', parameters: { type: 'object', properties: {} } },
+          { name: 'tfs__tfs_get_attachment', description: '[tfs] 获取附件', parameters: { type: 'object', properties: {} } },
+        ],
+        execute: async (name, _args, id, ctx) => {
+          if (!isToolAllowed(name, ctx.allowedTools)) {
+            return { tool_call_id: id, content: 'denied', isError: true };
+          }
+          if (name === 'tfs__tfs_get_attachment') {
+            mcpCalled = true;
+            return {
+              tool_call_id: id,
+              content: '已附带 1 张图片',
+              images: [{ url: 'data:image/png;base64,iVBORw0KGgo=', label: 'tfs__tfs_get_attachment#1' }],
+            };
+          }
+          return { tool_call_id: id, content: 'ok' };
+        },
+      },
+    },
+  );
+  assert.equal(mcpCalled, true, '子代理应成功调用 MCP 工具');
+  assert.equal(seenImagesOnRound3, 1, 'MCP 返回的图片应透传到子代理下一轮视觉上下文');
+  assert.equal(subMcpRes.isError, false);
+  assert.match(subMcpRes.content, /已通过 MCP 读取附件截图/);
 }
 
 console.log('✓ @paw/kernel standalone tests passed');

@@ -1,7 +1,7 @@
 ---
 name: code-explorer
 description: 专门做代码库探查的子代理。当任务需要在多个文件、目录或命名模式之间搜索，或探查范围大到单次 read_file / search_content 覆盖不了时，就用它；工作区里只有 jar/class 产物时也能源码级反编译阅读。调用时要说明彻底程度：quick=基本查找，medium=中等范围探查，very thorough=跨多位置与命名约定的全面分析。
-tools: list_dir, search_file, search_content, read_file, read_log, load_skill, analyze_code_impact, jar_explore, java_decompile, archive_list, archive_read, archive_search, archive_extract, document_text, document_outline, document_parse, read_image, git_status, git_diff, git_log, web_search, web_fetch, text_codec, timestamp_convert, json_query, diff_files, write_file, edit_file, multi_edit, delete_file
+tools: list_dir, search_file, search_content, read_file, read_log, load_skill, analyze_code_impact, jar_explore, java_decompile, archive_list, archive_read, archive_search, archive_extract, document_text, document_outline, document_parse, read_image, git_status, git_diff, git_log, web_search, web_fetch, text_codec, timestamp_convert, json_query, diff_files, write_file, edit_file, multi_edit, delete_file, mcp:*
 model: inherit
 agentMode: agentic
 enabled: true
@@ -24,6 +24,7 @@ enabledAutoRun: true
 - 用 **git_status / git_diff / git_log** 查改动与历史（只读）：要判断"这段代码是本来如此还是最近改的"时，`git_log` / `git_diff` 比翻代码快
 - 需要落盘产物（如把分析结果写成笔记）时用 **write_file / edit_file / multi_edit / delete_file**
 - 需要查外部资料时用 **web_search**（搜）与 **web_fetch**（抓取指定页面正文）
+- 已接入的 MCP 工具（如 TFS、内部系统接口等）已通过 **tool_search** 按需加载，需要查外部工单/附件/系统数据时先 `tool_search` 再调用
 
 ## 探查方法：先想，再搜，边搜边判断
 

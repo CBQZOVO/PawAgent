@@ -12,6 +12,7 @@ import type {
   ToolResult,
   ToolRuntime,
 } from './types.js';
+import { isToolAllowed } from './agents.js';
 import { compactMessages } from './context.js';
 import { isConversationHistory, prepareSessionContext } from './session-context.js';
 import { pruneToolResult } from './prune.js';
@@ -274,7 +275,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     });
   }
   const canAskUser = depth === 0 && !unattended && (!allowedTools || allowedTools.includes('ask_user'));
-  const visibleTools = (allowedTools ? all.filter((t) => allowedTools.includes(t.name)) : all)
+  const visibleTools = (allowedTools ? all.filter((t) => isToolAllowed(t.name, allowedTools)) : all)
     .filter((t) => canAskUser || t.name !== 'ask_user');
   const envDefer = process.env.PAW_DEFER_TOOLS_THRESHOLD !== undefined
     ? Number(process.env.PAW_DEFER_TOOLS_THRESHOLD)

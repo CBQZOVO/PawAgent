@@ -474,6 +474,23 @@ await atest('对照：code-explorer 仍不给 run_command，general 给（两者
   assert.ok(g!.tools.includes('run_command'), 'general 负责落地执行');
 });
 
+await atest('回归：code-explorer 与 general 子代理开放 mcp:* 白名单，放行 MCP 工具且仍拦截未授权内置工具', async () => {
+  const defs = await loadSubagents(null);
+  const ce = defs.find((d) => d.name === 'code-explorer');
+  const g = defs.find((d) => d.name === 'general');
+  assert.ok(ce!.tools.includes('mcp:*'), 'code-explorer 应包含 mcp:* 白名单');
+  assert.ok(g!.tools.includes('mcp:*'), 'general 应包含 mcp:* 白名单');
+
+  // 未连接的 MCP 工具在白名单放行后应走到执行分发（返回 Unknown tool，而非「不在白名单里」）
+  const mcpRes = await executeTool('tfs__tfs_get_workitem', {}, 'mcp-1', { allowedTools: ce!.tools });
+  assert.doesNotMatch(mcpRes.content, /白名单/, 'mcp:* 应放行 tfs__* 工具');
+
+  // code-explorer 依然不能执行 run_command
+  const shellRes = await executeTool('run_command', { cmd: 'echo hi' }, 'shell-1', { allowedTools: ce!.tools });
+  assert.equal(shellRes.isError, true);
+  assert.match(shellRes.content, /白名单/);
+});
+
 await atest('白名单硬校验：子代理点名 run_command 被拒绝', async () => {
   const r = await executeTool('run_command', { cmd: 'echo hi' }, 'tc1', { allowedTools: ['read_file'] });
   assert.equal(r.isError, true);
