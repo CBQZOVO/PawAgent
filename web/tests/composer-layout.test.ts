@@ -40,6 +40,8 @@ const renderComposer = (overrides: Partial<Parameters<typeof Composer>[0]> = {})
     selectedSkills: [],
     selectedConnection: null,
     onSelectConnection: () => {},
+    selectedMcpServer: null,
+    onSelectMcpServer: () => {},
     focusRef: createRef(),
     permissionMode: 'default',
     onSetPermissionMode: () => {},
@@ -112,7 +114,7 @@ test('happy：编辑器工具栏完整展示附件、技能、连接、权限、
   const html = renderComposer({ planArmed: true });
   assert.match(html, /title="上传文件"/);
   assert.match(html, /title="选择技能"/);
-  assert.match(html, /title="选择系统连接"/);
+  assert.match(html, /title="选择系统连接或 MCP 服务"/, '连接入口同时承载系统连接与 MCP 服务');
   assert.match(html, /当前权限：默认模式/);
   assert.match(html, /plan-arm-pill active/);
   assert.match(html, /plan-arm-dot/, '计划模式激活态用指示点而非拉长文案');
@@ -188,6 +190,24 @@ test('回归：隐藏的项目操作不应占用项目名宽度，展开工具�
   const tools = css.split('\n.side-nav-list {')[1]?.split('}')[0] ?? '';
   assert.match(tools, /max-height:/);
   assert.match(tools, /overflow-y:\s*auto/);
+});
+
+test('happy：对话运行中输入框亮起橙色呼吸灯边框', () => {
+  const idle = renderComposer();
+  assert.doesNotMatch(idle, /composer is-running/, '空闲时不该有运行态边框');
+  const running = renderComposer({ busy: true });
+  assert.match(running, /composer is-running/, '运行中应挂上 is-running 类');
+  assert.match(css, /\.composer\.is-running[^{]*\{[^}]*border-color:\s*#F9D8C6/, '运行态边框应是浅粉橘');
+  assert.match(css, /@keyframes composer-breathe[\s\S]{0,400}?border-color:\s*#FADFCC/, '呼吸灯的静息色要浅');
+  assert.match(css, /@keyframes composer-breathe[\s\S]{0,400}?border-color:\s*#F3AC80/, '呼吸灯的峰值色是暖橘');
+  // 光晕幅度要克制：超过 4px 就太抢眼了
+  const breathe = css.slice(css.indexOf('@keyframes composer-breathe'));
+  const spreads = [...breathe.matchAll(/box-shadow:\s*0 0 (\d+)px/g)].map((m) => Number(m[1]));
+  assert.ok(spreads.length > 0, '呼吸动画应有光晕');
+  assert.ok(Math.max(...spreads) <= 4, `光晕最大扩散应不超过 4px，实测 ${Math.max(...spreads)}px`);
+  assert.match(css, /@keyframes composer-breathe\s*\{/, '应有呼吸动画');
+  assert.match(css, /\.composer\.is-running[^{]*\{[^}]*animation:\s*composer-breathe/, '运行态应挂上呼吸动画');
+  assert.match(css, /prefers-reduced-motion:[^}]*\.composer\.is-running[^}]*animation:\s*none/, '应尊重系统的减弱动效设置');
 });
 
 test('happy：输入框保留模式、模型和发送操作，工作区在下方独立切换', () => {

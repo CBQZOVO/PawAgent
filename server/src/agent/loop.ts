@@ -22,7 +22,7 @@ import { getAllToolSchemas, executeTool, REMOTE_DOCUMENT_TOOL_NAMES } from '../t
 import { isPrunableTool, pruneToolResult } from '../tools/prune.js';
 import { normalizeQuestions } from '../tools/ask-user.js';
 import { pawPlugins } from '../plugins/index.js';
-import { isMcpToolReadOnly } from '../mcp.js';
+import { isMcpToolReadOnly, mcpToolNamesForServer } from '../mcp.js';
 import { dbCheckpointStore } from './session-context.js';
 
 export { canonicalToolKey, parseToolArguments };
@@ -121,6 +121,8 @@ export function createPawToolRuntime(
     parentSessionId?: string;
     referencedSessionIds?: string[];
     connectionCode?: string;
+    /** 本轮必须常驻的工具名（如用户选中的 MCP 服务的工具：不必先 tool_search） */
+    eagerToolNames?: string[];
     authorize?: ToolRuntime['authorize'];
   } = {},
 ): ToolRuntime {
@@ -131,6 +133,8 @@ export function createPawToolRuntime(
     }),
     // 插件声明 deferTools 的工具族不进常驻清单，只在 tool_search 检索后注入；命中时一并按需附带该插件 SOP
     getDeferredToolNames: () => pawPlugins.getDeferredToolNames(),
+    // 用户本轮点名的工具（如选中的 MCP 服务的工具）：即使在延迟清单里也直接可见
+    getEagerToolNames: () => opts.eagerToolNames ?? [],
     getPromptBlocksForTools: (names) => pawPlugins.collectDeferredPromptBlocks(names, { workspace: opts.workspace }),
     authorize: opts.authorize
       ? (name, args, toolCallId, ctx) => opts.authorize!(name, args, toolCallId, {
@@ -222,6 +226,8 @@ export interface RunAgentOptions {
   referencedSessionIds?: string[];
   turnId?: string;
   connectionCode?: string;
+  /** 用户为本轮指定的 MCP 服务：其工具直接常驻，模型不必先 tool_search */
+  mcpServer?: string;
   rawHistory?: ChatMessage[];
   unattended?: boolean;
   outputSchema?: Record<string, unknown>;
@@ -249,7 +255,10 @@ export async function* runAgent(
       + (extraSystemNote ? '\n\n' + extraSystemNote : '');
   }
   const provider: StreamChatFn = (s) => streamChat(cfg, s.messages, s.tools, s.images, s.signal);
-  const tools = createPawToolRuntime(cfg, { workspace, parentSessionId, referencedSessionIds, connectionCode, authorize });
+  const tools = createPawToolRuntime(cfg, {
+    workspace, parentSessionId, referencedSessionIds, connectionCode, authorize,
+    eagerToolNames: options.mcpServer ? mcpToolNamesForServer(options.mcpServer) : undefined,
+  });
 
   yield* kernelRunAgent({
     streamChat: provider,

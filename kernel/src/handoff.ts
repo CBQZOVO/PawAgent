@@ -9,6 +9,7 @@ export interface DeterministicHandoffState {
   activeDaemons: string[];
   skillIds: string[];
   connectionCode?: string;
+  mcpServer?: string;
   model?: string;
 }
 
@@ -22,12 +23,14 @@ export function extractDeterministicState(
   let latestTodos: ViewMessage['todos'] = undefined;
   let skillIds: string[] = [];
   let connectionCode: string | undefined;
+  let mcpServer: string | undefined;
   let model: string | undefined;
 
   for (const m of viewMessages) {
     if (m.role === 'user') {
       if (m.skillIds?.length) skillIds = [...m.skillIds];
       if (m.connectionCode) connectionCode = m.connectionCode;
+      if (m.mcpServer) mcpServer = m.mcpServer;
     } else if (m.role === 'assistant') {
       if (m.model) model = m.model;
       if (m.todos?.length) latestTodos = m.todos;
@@ -56,6 +59,7 @@ export function extractDeterministicState(
     activeDaemons,
     skillIds,
     connectionCode,
+    mcpServer,
     model,
   };
 }
@@ -142,6 +146,7 @@ export interface HandoffGenerateResult {
     model?: string;
     skillIds: string[];
     connectionCode?: string;
+    mcpServer?: string;
   };
 }
 
@@ -198,6 +203,7 @@ export async function generateHandoffBrief(
       model: state.model || opts.defaultModel,
       skillIds: state.skillIds,
       connectionCode: state.connectionCode,
+      mcpServer: state.mcpServer,
     },
   };
 }

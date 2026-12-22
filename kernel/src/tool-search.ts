@@ -209,10 +209,10 @@ export function splitDeferredTools(
 /**
  * tool_search 的 schema：除了用法说明，还要把「可延迟加载的工具名」列出来，
  * 否则模型不知道有哪些工具可以搜，白白多花一轮才找到工具。
- * 名字列表按预算截断，避免描述本身又变成新的常驻开销。
+ * 名字列表按预算截断（剩余的用搜索找），避免描述本身变成新的常驻开销。
  */
 export function buildToolSearchSchema(deferredCount: number, deferredNames: readonly string[] = []): ToolSchema {
-  const MAX_NAMES = 80;
+  const MAX_NAMES = 24;
   const shown = deferredNames.slice(0, MAX_NAMES);
   const more = deferredNames.length > shown.length ? ` 等 ${deferredNames.length} 个` : '';
   const catalog = shown.length ? ` 可按需加载的工具：${shown.join('、')}${more}。` : '';

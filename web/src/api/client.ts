@@ -9,6 +9,8 @@ export interface StreamChatOptions {
   skillIds?: string[];
   /** 用户为这条消息指定的系统连接 */
   connectionCode?: string;
+  /** 用户为这条消息指定的 MCP 服务（其工具本轮直接可用） */
+  mcpServer?: string;
   /** 本次运行的工作区（发起时固定；null=不用工作区） */
   workspace?: string | null;
   /** 定时任务「立即运行」：结束后按此写运行记录 */
@@ -63,6 +65,7 @@ export interface HandoffResponse {
     modelChannel?: string;
     skillIds: string[];
     connectionCode?: string;
+    mcpServer?: string;
   };
 }
 
@@ -139,7 +142,7 @@ export async function* streamChat(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       messages, model: opts.model, modelChannel: opts.modelChannel, attachments: opts.attachments,
-      skillIds: opts.skillIds, connectionCode: opts.connectionCode,
+      skillIds: opts.skillIds, connectionCode: opts.connectionCode, mcpServer: opts.mcpServer,
       workspace: opts.workspace, taskRun: opts.taskRun,
       sessionId: opts.sessionId, turnId: opts.turnId,
       handoff: opts.handoff, parentSessionId: opts.parentSessionId,

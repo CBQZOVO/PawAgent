@@ -441,6 +441,8 @@ export interface ChatRequest {
   skillIds?: string[];   // 用户选中的技能，后端把 SKILL.md 全文注入消息
   /** 用户为这条消息指定的系统连接（code）：后端注入一段说明，让模型优先用它调接口 */
   connectionCode?: string;
+  /** 用户为这条消息指定的 MCP 服务（服务名）：其工具本轮直接可用（不必先 tool_search） */
+  mcpServer?: string;
   /**
    * 本次运行的工作区（发起时固定，整轮工具都用它）。
    * null=不使用工作区；缺省=沿用服务端当前工作区（兼容旧客户端）。
@@ -589,6 +591,7 @@ export interface ViewMessage {
   attachments?: Attachment[];
   skillIds?: string[];   // 用户发送时选中的技能（复制消息/历史回传用）
   connectionCode?: string; // 这条消息指定用哪个系统连接（气泡上显示 chip）
+  mcpServer?: string;     // 这条消息指定用哪个 MCP 服务（气泡上显示 chip；其工具本轮直接可用）
   handoff?: HandoffContext; // 交接会话的首条消息携带的交接单（折叠展示，发给模型时注入上下文）
   referencedSessions?: SessionRef[]; // 用户通过 @会话 引用的其他会话（气泡上显示可跳转 chip）
   error?: string;        // 本轮的错误信息（独立字段，不混进正文）

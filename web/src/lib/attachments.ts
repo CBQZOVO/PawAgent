@@ -137,14 +137,15 @@ export interface SessionDraft {
   skillIds: string[];
   referencedSessions: SessionRef[];
   connectionCode: string | null;
+  mcpServer: string | null;
 }
 
 export function emptySessionDraft(): SessionDraft {
-  return { text: '', attachments: [], skillIds: [], referencedSessions: [], connectionCode: null };
+  return { text: '', attachments: [], skillIds: [], referencedSessions: [], connectionCode: null, mcpServer: null };
 }
 
 export function isSessionDraftEmpty(d: SessionDraft): boolean {
-  return !d.text && !d.attachments.length && !d.skillIds.length && !d.referencedSessions.length && !d.connectionCode;
+  return !d.text && !d.attachments.length && !d.skillIds.length && !d.referencedSessions.length && !d.connectionCode && !d.mcpServer;
 }
 
 /**
@@ -166,6 +167,7 @@ export function switchSessionDraft(
         skillIds: [...current.skillIds],
         referencedSessions: [...current.referencedSessions],
         connectionCode: current.connectionCode,
+        mcpServer: current.mcpServer,
       });
     }
   }

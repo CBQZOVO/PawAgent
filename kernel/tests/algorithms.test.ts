@@ -416,4 +416,54 @@ await test('回归：子代理通过 onTrace 落库并记录准确轮次、first
     '子代理必须继承调用方传入的 budgetTokens');
 });
 
+// 回归：宿主点名的工具必须常驻——用户本轮明确选了某个 MCP 服务时，
+// 它的工具不该还藏在延迟清单里逼模型先 tool_search 一轮。
+await test('tool-search：宿主声明的常驻工具覆盖延迟清单，直接可见可调用', async () => {
+  const schemas: ToolSchema[] = [
+    { name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: {} } },
+    { name: 'tfs__tfs_get_workitem', description: 'Get workitem', parameters: { type: 'object', properties: {} } },
+    { name: 'tfs__tfs_update_workitem', description: 'Update workitem', parameters: { type: 'object', properties: {} } },
+    { name: 'k8s_get', description: 'Get k8s resource', parameters: { type: 'object', properties: {} } },
+  ];
+  const deferredNames = ['tfs__tfs_get_workitem', 'tfs__tfs_update_workitem', 'k8s_get'];
+  const split = splitDeferredTools(schemas, 45, {
+    deferredNames,
+    eagerNames: ['tfs__tfs_get_workitem'],
+  });
+  assert.ok(split.eager.some((t) => t.name === 'tfs__tfs_get_workitem'), '点名的工具必须常驻');
+  assert.ok(split.deferred.some((t) => t.name === 'tfs__tfs_update_workitem'), '同服务未点名的工具仍走延迟');
+
+  let round = 0;
+  const seenPerRound: string[][] = [];
+  const streamChat: StreamChatFn = async function* ({ tools }) {
+    seenPerRound.push(tools.map((t) => t.name));
+    round++;
+    if (round === 1) {
+      yield { toolCalls: [{ index: 0, id: 'call_k', name: 'tfs__tfs_get_workitem', arguments: '{}' }], finishReason: 'tool_calls' };
+      return;
+    }
+    yield { content: '已取到工作项', finishReason: 'stop' };
+  };
+  let called = false;
+  const tools: ToolRuntime = {
+    getSchemas: () => schemas,
+    getDeferredToolNames: () => deferredNames,
+    getEagerToolNames: () => ['tfs__tfs_get_workitem'],
+    execute: async (name, _args, id) => {
+      if (name === 'tfs__tfs_get_workitem') called = true;
+      return { tool_call_id: id, content: '{"id":1492656}' };
+    },
+  };
+  for await (const ev of runAgent({
+    streamChat,
+    model: 'test-model',
+    tools,
+    input: [{ role: 'user', content: '查工作项 1492656' }],
+  })) {
+    if (ev.type === 'text') void ev.delta;
+  }
+  assert.ok(seenPerRound[0].includes('tfs__tfs_get_workitem'), '首轮就应可见该工具');
+  assert.equal(called, true, '模型应能直接调用，不必先 tool_search');
+});
+
 console.log(`\nkernel algorithms tests: ${passed} passed`);

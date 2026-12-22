@@ -15,6 +15,17 @@ export interface ComposeInput {
   handoff?: HandoffContext;
   /** 用户通过 @会话 引用的其他会话内容（已拼好的 <referenced_sessions> 块） */
   referencedSessionsBlock?: string;
+  /**
+   * 已连接的 MCP 服务清单（<available_mcp_servers> 块）。
+   * 放在本轮最后一条 user 消息而不是人设里：人设注入在整段历史的**第一条** user 消息上，
+   * 长对话里会被埋在几十轮之前，模型根本注意不到「还有 MCP 可用」。
+   */
+  mcpBlock?: string;
+  /**
+   * 用户为本条消息指定了某个 MCP 服务时的说明块（<selected_mcp_server>）。
+   * 指定了就用它，不再重复注入全量清单——指定块里已经列了该服务的工具。
+   */
+  selectedMcpBlock?: string;
   attachments: Attachment[];
   /** 非读图模型时由视觉模型生成的描述（与图片附件顺序一一对应） */
   imageDescriptions?: string[];
@@ -149,6 +160,14 @@ export function composeChatMessages(input: ComposeInput): ComposeResult {
   // 2.6 用户通过 @会话 引用的其他会话：注入 <referenced_sessions> 块
   if (input.referencedSessionsBlock) {
     messages = withLastUser(messages, (c) => `${input.referencedSessionsBlock}\n\n` + c);
+  }
+
+  // 2.7 已连接的 MCP 服务清单：模型必须知道「还有 MCP 可用、各服务能干什么」，
+  //     否则工具要么不在清单里（只能盲搜），要么以普通工具形式出现看不出是外部服务。
+  //     用户已指定某个 MCP 服务时只注入指定块（全量清单会重复列同一批工具）。
+  const mcpContextBlock = input.selectedMcpBlock || input.mcpBlock;
+  if (mcpContextBlock) {
+    messages = withLastUser(messages, (c) => `${mcpContextBlock}\n\n` + c);
   }
 
   // 3. 附件：正文里的 `@"文件名"` 占位符**原位**替换 ——

@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, FileDown, Folder, Link2, MessageSquare, Pencil, Play, Sparkles, Trash2 } from 'lucide-react';
+import { Activity, ArrowRightLeft, Bot, Brain, Check, ChevronDown, ClipboardType, Copy, CornerUpLeft, Database, FileDown, Folder, Link2, MessageSquare, Pencil, Play, Plug, Sparkles, Trash2 } from 'lucide-react';
 import FileBadge from './FileBadge';
 import { messageText, splitAttachmentPlaceholders, type ContentBlock, type PermissionDecision, type ToolCallBlock, type ViewMessage } from '@paw/shared';
 import { extractSources } from '../lib/search-results';
@@ -185,7 +185,7 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
             })}
           </AttachmentHoverArea>
           {/* 技能、引用会话和连接放气泡外面（右对齐），气泡内只留文字更干净 */}
-          {(displaySkills.length || m.connectionCode || m.referencedSessions?.length) ? (
+          {(displaySkills.length || m.connectionCode || m.mcpServer || m.referencedSessions?.length) ? (
             <div className="msg-extras">
               {(m.referencedSessions || []).map((r) => (
                 onOpenSession ? (
@@ -212,6 +212,11 @@ function MessageRow({ m, fallbackModel, streaming, workspace, onOpenSession, onP
               {m.connectionCode && (
                 <span className="msg-skill-chip" title={`这条消息指定用系统连接 ${m.connectionCode}`}>
                   <Link2 size={12} /> {m.connectionCode}
+                </span>
+              )}
+              {m.mcpServer && (
+                <span className="msg-skill-chip is-mcp" title={`这条消息指定用 MCP 服务 ${m.mcpServer}`}>
+                  <Plug size={12} /> {m.mcpServer}
                 </span>
               )}
             </div>

@@ -59,6 +59,61 @@ function collectKatexStyles(): string {
   }).filter(Boolean).join('\n');
 }
 
+/**
+ * 把 KaTeX 的 @font-face 字体换成 data: URI 内联进导出样式表。
+ *
+ * 为什么必须内联：导出的 PDF 是一份独立文档——桌面端把它写到临时文件用 file:// 加载，
+ * 浏览器取字体属于跨源请求（Origin: null），会被本机服务的 Origin 校验挡成 403。
+ * 字体一丢，KaTeX 的每个 span 就退化成 Times/AppleSymbols 的逐字矢量（Type3）渲染，
+ * 公式会变得又扁又歪（实测导出 PDF 里一个 KaTeX 字体都没嵌上，只剩 TimesNewRoman + AppleSymbols）。
+ * 内联后导出物自包含，不依赖服务是否在线，也不受来源校验影响。
+ *
+ * 只内联 woff2（现代浏览器都支持，是 src 列表里的第一项）：KaTeX 的 woff2 合计约 290KB，
+ * 转 base64 后约 390KB，导出体积可接受；woff/ttf 备用格式留着不取（浏览器不会再去请求）。
+ */
+export async function inlineKatexFonts(css: string): Promise<string> {
+  if (!css || !css.includes('KaTeX') || typeof fetch !== 'function') return css;
+  const faces = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+  const cache = new Map<string, string>();
+  // 字体 URL 是相对应用源的路径（/assets/xxx.woff2），要按当前页面地址解析
+  const base = typeof location !== 'undefined' ? location.href : undefined;
+  let out = css;
+  for (const face of faces) {
+    if (!face.includes('KaTeX')) continue;
+    const m = face.match(/url\((["']?)([^)"']+\.woff2)\1\)/);
+    if (!m) continue;
+    const url = m[2];
+    let dataUri = cache.get(url);
+    if (dataUri === undefined) {
+      dataUri = '';
+      try {
+        const res = await fetch(base ? new URL(url, base).href : url);
+        if (res.ok) {
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          dataUri = `data:font/woff2;base64,${btoa(binary)}`;
+        }
+      } catch {
+        // 取不到就保留原 URL：浏览器会回退到系统字体，导出仍可用（只是不够好看）
+      }
+      cache.set(url, dataUri);
+    }
+    if (!dataUri) continue;
+    // 整个 src 换成内联的 woff2，避免浏览器再去请求会被 403 的 woff/ttf 备用格式
+    const inlined = face.replace(/src:[^;}]+/, `src:url(${dataUri}) format("woff2")`);
+    out = out.split(face).join(inlined);
+  }
+  return out;
+}
+
+/** 导出 PDF 用的附加样式表：KaTeX 样式 + 内联公式字体（保证公式在导出的独立文档里正常显示） */
+export async function collectPdfExtraCss(): Promise<string> {
+  return inlineKatexFonts(collectKatexStyles());
+}
+
 function renderMarkdownHtml(md: string): string {
   if (!md.trim()) return '';
   return renderToStaticMarkup(createElement(Markdown, null, md));
@@ -291,6 +346,14 @@ const PDF_STYLES = `
   .pdf-answer th { background: #f4f4f5; font-weight: 600; }
   .pdf-answer a { color: #2563eb; text-decoration: none; }
   .pdf-answer hr { border: 0; border-top: 1px solid #e4e4e7; margin: 7px 0; }
+  /* 公式：按正文排版比例收一档（KaTeX 默认 1.21em 在 9.5pt 正文里偏大），
+     行间公式不撑破页宽——超宽时按块级缩放而不是横向裁掉 */
+  .pdf-answer .katex { font-size: 1.08em; }
+  .pdf-answer .katex-display {
+    margin: 6px 0; padding: 2px 0; text-align: center;
+    max-width: 100%; overflow-x: auto; overflow-y: hidden;
+  }
+  .pdf-answer .katex-display > .katex { display: inline-block; }
   .pdf-error { padding: 6px 8px; border-radius: 6px; background: #fef2f2; color: #b91c1c; font-size: 8.8pt; }
   .pdf-muted { color: #a1a1aa; font-size: 8.8pt; }
 `;

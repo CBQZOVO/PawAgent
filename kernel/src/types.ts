@@ -245,6 +245,7 @@ export interface ViewMessage {
   model?: string;
   skillIds?: string[];
   connectionCode?: string;
+  mcpServer?: string;
   error?: string;
   stopped?: boolean;
   durationMs?: number;
@@ -277,6 +278,11 @@ export interface ToolRuntime {
   getSchemas(): Promise<ToolSchema[]> | ToolSchema[];
   /** 宿主声明的「按需加载」工具名：这些工具不进常驻清单，只能通过 tool_search 检索后注入 */
   getDeferredToolNames?(): string[];
+  /**
+   * 宿主声明的「必须常驻」工具名：即使在延迟清单里也直接可见。
+   * 用于「用户本轮明确指定了某个服务」的场景（如选中某个 MCP 服务后，其工具不必先搜再调）。
+   */
+  getEagerToolNames?(): string[];
   /** 当 tool_search 首次水合延迟工具时，按需返回所属插件的 SOP/提示词块 */
   getPromptBlocksForTools?(toolNames: readonly string[]): Promise<string[]> | string[];
   execute(name: string, args: Record<string, unknown>, toolCallId: string, ctx: ToolExecutionContext): Promise<ToolResult>;

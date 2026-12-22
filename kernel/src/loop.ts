@@ -291,9 +291,10 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   // 白名单里被点名的工具保持常驻：调用方点名要了就直接可见，不必先搜一轮
   const namedEagerTools = (allowedTools ?? []).filter((n) => !n.includes('*'));
   const hostDeferredTools = tools.getDeferredToolNames?.() ?? [];
+  const hostEagerTools = tools.getEagerToolNames?.() ?? [];
   const { eager: initialEagerTools, deferred: initialDeferredTools } = splitDeferredTools(visibleTools, deferThreshold, {
     deferredNames: hostDeferredTools,
-    eagerNames: namedEagerTools,
+    eagerNames: [...namedEagerTools, ...hostEagerTools],
   });
   const deferredByName = new Map(initialDeferredTools.map((t) => [t.name, t]));
   const hydratedToolNames = new Set(initialEagerTools.map((t) => t.name));

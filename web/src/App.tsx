@@ -16,7 +16,7 @@ import Composer, { type BtwState, type QueuedMessage } from './components/Compos
 import ChatFindBar from './components/ChatFindBar';
 import { isChatFindShortcut } from './lib/chat-find';
 import ExportPdfModal, { type ExportPdfConfirmOptions, type ExportPdfRequest } from './components/ExportPdfModal';
-import { buildSessionsPdfHtml, exportPdfDocument, exportPdfDocumentsBatch, type PdfSessionSlice } from './lib/session-pdf';
+import { buildSessionsPdfHtml, collectPdfExtraCss, exportPdfDocument, exportPdfDocumentsBatch, type PdfSessionSlice } from './lib/session-pdf';
 import MessageRow from './components/MessageRow';
 import AgentHud from './components/AgentHud';
 import type { PermissionAskItem } from './components/PermissionCard';
@@ -179,6 +179,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const selectedSkillsRef = useRef<string[]>([]);
   const referencedSessionsRef = useRef<SessionRef[]>([]);
   const selectedConnectionRef = useRef<string | null>(null);
+  const selectedMcpServerRef = useRef<string | null>(null);
   const modelRef = useRef(choice);
   modelRef.current = choice;
   const persistSessionModels = () => saveSessionModels(Object.fromEntries(sessionModelsRef.current));
@@ -229,6 +230,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         skillIds: selectedSkillsRef.current,
         referencedSessions: referencedSessionsRef.current,
         connectionCode: selectedConnectionRef.current,
+        mcpServer: selectedMcpServerRef.current,
       });
       // 输入框的附件/技能/连接/引用会话按会话隔离：切走时已存入草稿，切回时原样恢复，不串到其他会话
       if (next.attachments.length) setFiles(next.attachments);
@@ -236,6 +238,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       setSelectedSkills(next.skillIds);
       setReferencedSessions(next.referencedSessions);
       setSelectedConnection(next.connectionCode);
+      setSelectedMcpServer(next.mcpServer);
       if (inputRef.current !== next.text) { inputRef.current = next.text; setInput(next.text); }
       // 切走时不盲目把当前模型写入旧会话：避免刚浏览一个尚未加载完的历史会话，就把默认/上个会话的模型污染给它
       applySessionModel(id, modelsRef.current);
@@ -698,11 +701,14 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [referencedSessions, setReferencedSessions] = useState<SessionRef[]>([]);
   /** 这条消息指定用哪个系统连接（code）；null=不指定 */
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
+  /** 这条消息指定用哪个 MCP 服务；null=不指定（选中后其工具本轮直接可用） */
+  const [selectedMcpServer, setSelectedMcpServer] = useState<string | null>(null);
   const { attachments, readingFiles, addFiles, addRefs, setFiles, removeFile, clearFiles } = useAttachments(setError);
   attachmentsRef.current = attachments;
   selectedSkillsRef.current = selectedSkills;
   referencedSessionsRef.current = referencedSessions;
   selectedConnectionRef.current = selectedConnection;
+  selectedMcpServerRef.current = selectedMcpServer;
   const active = sessions.find((s) => s.id === activeId) || null;
   // 切会话：清掉上一个会话里点开的附件预览请求
   useEffect(() => { setPreviewRequest(null); }, [activeId]);
@@ -823,6 +829,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setSelectedSkills([]);
     setReferencedSessions([]);
     setSelectedConnection(null);
+    setSelectedMcpServer(null);
     setError('');
     setTimeout(() => focusRef.current?.focus(), 50);
   };
@@ -841,6 +848,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setSelectedSkills([]);
     setReferencedSessions([]);
     setSelectedConnection(null);
+    setSelectedMcpServer(null);
     setError('');
     setTimeout(() => focusRef.current?.focus(), 50);
   };
@@ -976,6 +984,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     permissionOverride?: SessionPermission,
     /** 用户通过 @会话 引用的其他会话 */
     sessionRefs?: SessionRef[],
+    /** 这条消息指定用哪个 MCP 服务（空=不指定；其工具本轮直接可用） */
+    mcpServer?: string,
   ) => {
     const { model: mdl } = selected;
     if (!text && !atts.length && !handoff && !sessionRefs?.length) return;
@@ -1067,6 +1077,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       attachments: atts.length ? atts : undefined,
       skillIds: skills.length ? skills : undefined,
       connectionCode: connectionCode || undefined,
+      mcpServer: mcpServer || undefined,
       handoff: handoff || undefined,
       referencedSessions: sessionRefs?.length ? sessionRefs : undefined,
     };
@@ -1115,6 +1126,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       for await (const ev of streamChat(history, {
         ...selected, signal: ctrl.signal, attachments: atts, skillIds: skills,
         connectionCode: connectionCode || undefined,
+        mcpServer: mcpServer || undefined,
         workspace: ws, taskRun: runId && taskId ? { taskId, runId } : undefined,
         sessionId: targetId, turnId: userMsg.id,
         handoff, parentSessionId,
@@ -1378,7 +1390,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       // 编辑的正好是本会话第一条用户消息时，标题跟着改
       title: kept.some((m) => m.role === 'user') ? x.title : titleFromText(text),
     } : x));
-    await dispatch(text, modelChoice(lastMessageModel([msg]) ?? choice), useAtts, msg.skillIds || [], sid, undefined, undefined, kept, msg.connectionCode);
+    await dispatch(text, modelChoice(lastMessageModel([msg]) ?? choice), useAtts, msg.skillIds || [], sid, undefined, undefined, kept, msg.connectionCode, undefined, undefined, undefined, msg.mcpServer);
     return true;
   };
 
@@ -1587,6 +1599,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       }
       setSelectedSkills(res.inherited.skillIds || []);
       setSelectedConnection(res.inherited.connectionCode || null);
+      setSelectedMcpServer(res.inherited.mcpServer || null);
       void setWorkspace(ws);
       setIdeRoot(ws);
       switchSession(newSid);
@@ -1737,12 +1750,16 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         }));
       if (!slices.length) throw new Error('未找到可导出的会话内容');
 
+      // 公式字体内联进样式表：导出的 PDF 是独立文档，跨源取 KaTeX 字体会被拒，字体一丢公式就变形
+      const extraCss = await collectPdfExtraCss();
+      const pdfOpts = { ...opts, extraCss };
+
       if (opts.mode === 'separate' && slices.length > 1) {
         const items = slices.map((slice) => ({
           name: slice.title,
-          html: buildSessionsPdfHtml([slice], opts),
+          html: buildSessionsPdfHtml([slice], pdfOpts),
         }));
-        const mergedFallback = buildSessionsPdfHtml(slices, opts);
+        const mergedFallback = buildSessionsPdfHtml(slices, pdfOpts);
         const res = await exportPdfDocumentsBatch(items, mergedFallback, '选择会话 PDF 导出目录');
         if (res) {
           setPdfExportReq(null);
@@ -1750,7 +1767,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         }
       } else {
         const name = slices.length === 1 ? slices[0].title : `Paw-会话合集-${slices.length}个`;
-        const html = buildSessionsPdfHtml(slices, opts);
+        const html = buildSessionsPdfHtml(slices, pdfOpts);
         const saved = await exportPdfDocument(name, html, slices.length === 1 ? '导出会话为 PDF' : '合并导出会话为 PDF');
         if (saved) {
           setPdfExportReq(null);
@@ -1780,6 +1797,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         includeImages: msgPdfImages,
         includeTools: msgPdfTools,
         includeThinking: msgPdfThinking,
+        extraCss: await collectPdfExtraCss(),
       });
       const saved = await exportPdfDocument(title, html, '导出对话内容为 PDF');
       if (saved) {
@@ -2057,6 +2075,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         skillIds: skills,
         referencedSessions: sentSessionRefs.length ? sentSessionRefs : undefined,
         connectionCode: selectedConnection || undefined,
+        mcpServer: selectedMcpServer || undefined,
         handoff: activeDraft,
         ...choice,
         createdAt: Date.now(),
@@ -2099,8 +2118,9 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setSelectedSkills([]);
     setReferencedSessions([]);
     setSelectedConnection(null); // 连接只对这一条消息生效，不能悄悄注入后续消息
+    setSelectedMcpServer(null); // 同上：MCP 服务的选择也只对本条消息生效
     debugLog(`SEND content="${text.slice(0, 120)}" atts=[${sentAttachments.map((a) => a.name).join(', ')}]`);
-    void dispatch(text, choice, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft, undefined, sentSessionRefs.length ? sentSessionRefs : undefined);
+    void dispatch(text, choice, sentAttachments, skills, activeId, undefined, undefined, undefined, selectedConnection || undefined, activeDraft, undefined, sentSessionRefs.length ? sentSessionRefs : undefined, selectedMcpServer || undefined);
   };
   widgetSendRef.current = send;
 
@@ -2157,7 +2177,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     if (!item) return;
     const ctrl = abortMap.current.get(sid);
     if (!ctrl && !dispatchingIdsRef.current.has(sid)) {
-      void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+      void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions, item.mcpServer);
       return;
     }
     pendingInterruptSendRef.current.set(sid, item);
@@ -2182,6 +2202,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
     setSelectedSkills(item.skillIds);
     setReferencedSessions(item.referencedSessions ?? []);
     setSelectedConnection(item.connectionCode ?? null);
+    setSelectedMcpServer(item.mcpServer ?? null);
     if (item.handoff) {
       setHandoffDrafts((prev) => new Map(prev).set(activeId, item.handoff!));
     }
@@ -2200,7 +2221,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       for (const [sid, item] of [...pendingInterruptSendRef.current]) {
         if (runningIds.has(sid) || dispatchingIdsRef.current.has(sid)) continue;
         pendingInterruptSendRef.current.delete(sid);
-        void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions);
+        void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions, item.mcpServer);
       }
     }
     if (autoDrainIdsRef.current.size === 0) return;
@@ -2419,6 +2440,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             setSelectedSkills([]);
             setReferencedSessions([]);
             setSelectedConnection(null);
+            setSelectedMcpServer(null);
             if (inputRef.current) { inputRef.current = ''; setInput(''); }
           }
           void deleteSession(id).then((res) => {
@@ -2890,6 +2912,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
             else setDraftPermissionMode(mode);
           }}
           selectedConnection={selectedConnection} onSelectConnection={setSelectedConnection}
+          selectedMcpServer={selectedMcpServer} onSelectMcpServer={setSelectedMcpServer}
           onInput={setInput}
           onSkillPaste={onSkillPaste}
           onRestoreAttachment={(a) => addRefs([a])}

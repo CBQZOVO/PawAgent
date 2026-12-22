@@ -20,6 +20,7 @@ export interface QueuedMessage {
   skillIds: string[];
   referencedSessions?: SessionRef[];
   connectionCode?: string;
+  mcpServer?: string;
   handoff?: HandoffContext;
   model: string;
   modelChannel?: string;
@@ -42,7 +43,7 @@ const PERMISSION_MODES: ReadonlyArray<{ mode: SessionPermission['mode']; label: 
 /** 输入区：队列卡片 + /btw 旁路卡片 + textarea + 附件/技能 chip + 上传/技能/模型/发送 */
 export default function Composer({
   input, attachments, readingFiles, busy, compacting, model, modelChannel, models, modelMenu, modelSearch, modelsRefreshing,
-  contextSessionId, contextTurn, contextMessages, contextReading, selectedSkills, selectedConnection, onSelectConnection, focusRef,
+  contextSessionId, contextTurn, contextMessages, contextReading, selectedSkills, selectedConnection, onSelectConnection, selectedMcpServer, onSelectMcpServer, focusRef,
   sessions = [], referencedSessions = [], onAddReferencedSession, onRemoveReferencedSession,
   permissionMode, onSetPermissionMode,
   handoffDraft, onUpdateHandoffDraft, onClearHandoffDraft, onOpenHandoffSource, onCompact, onHandoff,
@@ -77,6 +78,9 @@ export default function Composer({
   /** 这条消息指定用哪个系统连接（null=不指定） */
   selectedConnection: string | null;
   onSelectConnection: (code: string | null) => void;
+  /** 本轮指定的 MCP 服务（选中后其工具直接可用，不必先 tool_search） */
+  selectedMcpServer: string | null;
+  onSelectMcpServer: (name: string | null) => void;
   /** 富文本输入区暴露的 focus（发送后自动聚焦） */
   focusRef: RefObject<ComposerFocus | null>;
   /** 当前会话权限模式（默认模式时可不传） */
@@ -125,6 +129,7 @@ export default function Composer({
   const [connMenu, setConnMenu] = useState(false);
   const [permMenu, setPermMenu] = useState(false);
   const [conns, setConns] = useState<{ code: string; name: string; kind?: string }[]>([]);
+  const [mcpServers, setMcpServers] = useState<{ name: string; status: string; transport: string; toolCount: number; error?: string }[]>([]);
   const [skillSearch, setSkillSearch] = useState('');
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const isImageModel = /^gpt-image-/i.test(model);
@@ -140,12 +145,18 @@ export default function Composer({
     if (skillMenu) void getSkills().then(setSkills);
   }, [skillMenu]);
 
-  // 连接列表按需拉（和技能一样，打开菜单才请求）
+  // 连接列表按需拉（和技能一样，打开菜单才请求）：系统连接 + MCP 服务并列
   useEffect(() => {
     if (!connMenu) return;
     fetch('/api/connections').then((r) => r.json())
-      .then((d: { connections?: { code: string; name: string; kind?: string }[] }) => setConns(d.connections || []))
-      .catch(() => setConns([]));
+      .then((d: {
+        connections?: { code: string; name: string; kind?: string }[];
+        mcpServers?: { name: string; status: string; transport: string; toolCount: number; error?: string }[];
+      }) => {
+        setConns(d.connections || []);
+        setMcpServers(d.mcpServers || []);
+      })
+      .catch(() => { setConns([]); setMcpServers([]); });
   }, [connMenu]);
 
   useEffect(() => {
@@ -381,7 +392,7 @@ export default function Composer({
         </div>
       )}
       <div
-        className={'composer' + (dragging ? ' dragging' : '')}
+        className={'composer' + (dragging ? ' dragging' : '') + (busy ? ' is-running' : '')}
         onDragOver={(e) => {
           if (!hasDroppedFiles(e.dataTransfer)) return;
           e.preventDefault();
@@ -488,12 +499,17 @@ export default function Composer({
                   </div>
                 )}
               </div>
-              {/* 系统连接选择：这条消息要不要指定一个连接 */}
+              {/* 系统连接 / MCP 服务选择：这条消息要用哪个外部服务 */}
               <div className="skill-wrap conn-wrap" ref={connWrapRef}>
-                <button type="button" className={'attach-btn' + (selectedConnection ? ' active' : '')}
-                  onClick={() => setConnMenu((v) => !v)} title="选择系统连接">
+                <button type="button" className={'attach-btn' + (selectedConnection || selectedMcpServer ? ' active' : '')}
+                  onClick={() => setConnMenu((v) => !v)} title="选择系统连接或 MCP 服务">
                   <Link2 size={15} />
                 </button>
+                {selectedMcpServer && (
+                  <span className="conn-picked is-mcp" onClick={() => setConnMenu(true)} title="点击更换">
+                    {selectedMcpServer}
+                  </span>
+                )}
                 {selectedConnection && (
                   <span className="conn-picked" onClick={() => setConnMenu(true)} title="点击更换">
                     {conns.find((c) => c.code === selectedConnection)?.name || selectedConnection}
@@ -513,9 +529,24 @@ export default function Composer({
                         </button>
                       ))}
                       {conns.length === 0 && <div className="popup-hint">还没有配置系统连接</div>}
+                      {mcpServers.length > 0 && <div className="conn-group-label">MCP 服务</div>}
+                      {mcpServers.map((m) => (
+                        <button key={m.name} className={'skill-opt' + (selectedMcpServer === m.name ? ' selected' : '') + (m.status !== 'connected' ? ' disabled' : '')}
+                          disabled={m.status !== 'connected'}
+                          title={m.status === 'connected'
+                            ? `本轮优先用 MCP 服务 ${m.name}（${m.toolCount} 个工具将直接可用）`
+                            : `MCP 服务 ${m.name} 未连接（${m.error || m.status}）`}
+                          onClick={() => { onSelectMcpServer(m.name); setConnMenu(false); }}>
+                          <span>
+                            <strong>{m.name}</strong>
+                            <small>{m.transport} · {m.toolCount} 个工具{m.status !== 'connected' ? ` · ${m.status}` : ''}</small>
+                          </span>
+                          {selectedMcpServer === m.name && <Check size={13} />}
+                        </button>
+                      ))}
                     </div>
-                    {selectedConnection && (
-                      <button className="skill-clear" onClick={() => { onSelectConnection(null); setConnMenu(false); }}>
+                    {(selectedConnection || selectedMcpServer) && (
+                      <button className="skill-clear" onClick={() => { onSelectConnection(null); onSelectMcpServer(null); setConnMenu(false); }}>
                         不使用连接
                       </button>
                     )}

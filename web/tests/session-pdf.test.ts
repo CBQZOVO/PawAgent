@@ -14,7 +14,7 @@ registerHooks({
   },
 });
 
-const { buildSessionsPdfHtml } = await import('../src/lib/session-pdf.js');
+const { buildSessionsPdfHtml, inlineKatexFonts } = await import('../src/lib/session-pdf.js');
 
 let pass = 0;
 let total = 0;
@@ -110,6 +110,39 @@ test('happy：Electron IPC、侧栏与对话内单选/多选 PDF 导出接线完
   assert.match(msgRowSrc, /msg-select-check/);
   assert.match(msgRowSrc, /删除此消息/);
   assert.match(msgRowSrc, /删除此回复/);
+});
+
+test('回归：导出 PDF 的公式字体必须内联（桌面端用 file:// 加载独立文档，跨源取字体会被 403，公式会退化成难看的矢量渲染）', async () => {
+  const css = [
+    '@font-face{font-display:block;font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(/assets/KaTeX_Main-Regular-x.woff2) format("woff2"),url(/assets/KaTeX_Main-Regular-x.woff) format("woff")}',
+    '@font-face{font-display:block;font-family:Other;font-style:normal;font-weight:400;src:url(/assets/other-x.woff2) format("woff2")}',
+    '.katex{font:normal 1.21em KaTeX_Main,serif}',
+  ].join('');
+  const bytes = new Uint8Array([0x77, 0x4f, 0x46, 0x32]);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(input);
+    if (!url.includes('KaTeX_Main-Regular-x.woff2')) return { ok: false } as unknown as Response;
+    return { ok: true, arrayBuffer: async () => bytes.buffer } as unknown as Response;
+  }) as typeof fetch;
+  try {
+    const out = await inlineKatexFonts(css);
+    assert.match(out, /src:url\(data:font\/woff2;base64,/,
+      'KaTeX 字体的 src 必须换成 data: URI，否则导出的独立文档取不到字体');
+    assert.ok(!out.includes('url(/assets/KaTeX_Main-Regular-x.woff2)'), '原来的相对 URL 不应再留着（会被跨源校验拒掉）');
+    assert.ok(!out.includes('url(/assets/KaTeX_Main-Regular-x.woff)'),
+      '备用格式也应一并去掉，避免浏览器再去请求被拒的资源');
+    assert.match(out, /font-family:KaTeX_Main/, '字体声明本身要保留');
+    assert.match(out, /url\(\/assets\/other-x\.woff2\)/, '非 KaTeX 的字体不该被内联');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('回归：导出的 PDF 样式里有公式排版规则（字号与行间公式留白跟正文匹配）', () => {
+  const html = buildSessionsPdfHtml([{ id: 's1', title: 't', messages: sampleMessages }], { extraCss: '' });
+  assert.match(html, /\.pdf-answer \.katex \{ font-size:/, 'PDF 里应有公式字号规则');
+  assert.match(html, /\.pdf-answer \.katex-display \{/, 'PDF 里应有行间公式排版规则');
 });
 
 console.log(`\nsession-pdf: ${pass}/${total} passed`);

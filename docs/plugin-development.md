@@ -231,6 +231,9 @@ routes(router) {
 
 - `promptBlocks(ctx)`：返回字符串（或 `null`），可向 Agent 上下文注入领域约定。
 - `subagentDirs`：字符串数组，声明附加子代理 Markdown 定义目录。
+- `deferTools`：为 `true` 时，该插件的全部工具**默认不进模型常驻工具清单**，模型需要时用 `tool_search` 检索后才注入本轮上下文。
+  工具 schema 每个模型请求都要重发一遍，如果插件的工具平时根本用不到（如运维类工具族），声明 `deferTools: true` 能显著省下上下文与 token。
+  白名单里被点名的工具（如子代理的 `tools: ["k8s_get"]`）仍会常驻，不受此选项影响；`PAW_DEFER_TOOLS_THRESHOLD=0` 可整体关闭延迟加载。
 - `hooks`：
   - `onInit()`：插件注册完成后调用，用于初始化本地状态或连接。
   - `onTurnComplete(turn)`：每轮对话结束后回调。

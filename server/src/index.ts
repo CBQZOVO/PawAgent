@@ -34,7 +34,7 @@ import {
 import type { GatewayConfig } from './gateway/client.js';
 import { loadSkillContent, loadSkills, SKILLS_DIR } from './skills.js';
 import {
-  deleteMcpServer, disconnectAllMcp, importMcpServers, initMcp, mcpServerNames, mcpServerViews, mcpToolSchemas,
+  deleteMcpServer, disconnectAllMcp, formatSelectedMcpServerBlock, importMcpServers, initMcp, mcpServerNames, mcpServerViews, mcpServersBlock, mcpToolSchemas,
   reconnectMcpServer, reloadMcp, upsertMcpServer, type McpServerConfig,
 } from './mcp.js';
 import {
@@ -797,6 +797,10 @@ app.post('/api/db/execute', async (c) => {
 // 模型侧通过 call_api 工具使用，见 server/src/connections.ts。
 app.get('/api/connections', async (c) => c.json({
   connections: await listConnectionViews(),
+  // MCP 服务与系统连接并列：两者都是「这条消息要用哪个外部服务」，前端放在同一个选择器里
+  mcpServers: mcpServerViews().map((v) => ({
+    name: v.name, status: v.status, transport: v.transport, toolCount: v.toolCount, error: v.error,
+  })),
   authProviders: listConnectionAuthProviderViews(),
   ssoProviders: listConnectionSsoProviderViews(),
 }));
@@ -1919,6 +1923,12 @@ app.post('/api/chat', (c) => {
       }
     }
 
+    // 用户这条消息指定了 MCP 服务：其工具本轮直接常驻（不必先 tool_search），并拼一段说明让模型优先用它
+    const selectedMcpBlock = body.mcpServer ? formatSelectedMcpServerBlock(body.mcpServer) : undefined;
+    if (body.mcpServer && !selectedMcpBlock) {
+      console.warn(`[chat] 指定的 MCP 服务不存在或未连接，忽略：${body.mcpServer}`);
+    }
+
     // 附件先按需从落盘恢复图片 data URL（兼容编辑重发已瘦身的 /api/attachments/... 附件），再落盘（~/.paw/attachments/<会话>/）
     await hydrateAttachmentsForModel(body.attachments || []);
     await persistAttachments(body.attachments || [], { sessionId: body.sessionId });
@@ -1961,6 +1971,9 @@ app.post('/api/chat', (c) => {
       connectionBlock,
       handoff: body.handoff,
       referencedSessionsBlock,
+      // 已连接的 MCP 服务清单：放在本轮最后一条 user 消息里，长对话中也不会被埋在历史深处
+      mcpBlock: mcpServersBlock(),
+      selectedMcpBlock,
       attachments: body.attachments || [],
       imageDescriptions,
       canSeeImages: canSee,
@@ -2035,6 +2048,7 @@ app.post('/api/chat', (c) => {
         referencedSessionIds: referencedSessionIds.length ? referencedSessionIds : undefined,
         turnId: body.turnId,
         connectionCode: body.connectionCode,
+        mcpServer: body.mcpServer,
         rawHistory: body.messages,
         drainSteering: () => (steerQ.length ? steerQ.splice(0).map((e) => ({ text: e.text, images: e.images })) : []),
         hasSteering: () => steerQ.length > 0,

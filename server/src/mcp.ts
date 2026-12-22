@@ -491,6 +491,85 @@ export function mcpToolSchemas(): ToolSchema[] {
   return servers.flatMap((s) => [...s.tools.values()].map((t) => t.schema));
 }
 
+/** 单个 MCP 服务在清单里的摘要 */
+export interface McpServerSummary {
+  name: string;
+  description?: string;
+  toolCount: number;
+  /** 带命名空间前缀的全名（如 tfs__tfs_get_workitem），即模型实际调用的名字 */
+  toolNames: string[];
+}
+
+/** 已连接且有工具的 MCP 服务摘要（连接失败/未启用的服务不在其中：模型对它们无事可做） */
+export function mcpServerSummaries(): McpServerSummary[] {
+  return servers
+    .filter((s) => s.tools.size > 0)
+    .map((s) => ({
+      name: s.name,
+      description: serverViews.get(s.name)?.config.description?.trim() || undefined,
+      toolCount: s.tools.size,
+      toolNames: [...s.tools.keys()].sort(),
+    }));
+}
+
+const MCP_BLOCK_MAX_SERVERS = 20;
+const MCP_BLOCK_MAX_TOOLS = 6;
+
+/**
+ * 生成 <available_mcp_servers> 块（与 <available_skills> 同构）。
+ *
+ * 没有这条时模型完全不知道 MCP 存在：工具要么不在清单里（只能盲搜 tool_search），
+ * 要么以普通工具形式出现（看不出背后是外部服务）。实测 6 个已连接 MCP 服务里
+ * 5 个五天内一次都没被用到——模型不知道它们能干什么。
+ */
+export function formatMcpServersBlock(summaries: McpServerSummary[]): string {
+  if (!summaries.length) return '';
+  const lines = summaries.slice(0, MCP_BLOCK_MAX_SERVERS).map((s) => {
+    const shown = s.toolNames.slice(0, MCP_BLOCK_MAX_TOOLS);
+    const more = s.toolNames.length > shown.length ? ` 等 ${s.toolNames.length} 个` : '';
+    const desc = s.description ? `：${s.description}` : '';
+    return `- **${s.name}**（${s.toolCount} 个工具）${desc} 工具：${shown.join('、')}${more}`;
+  });
+  const rest = summaries.length - MCP_BLOCK_MAX_SERVERS;
+  if (rest > 0) lines.push(`…另有 ${rest} 个 MCP 服务未列出`);
+  return [
+    '<available_mcp_servers>',
+    'The following MCP servers are connected. Their tools are provided by external MCP servers (not by Paw) and are named "<server>__<tool>".',
+    'If a tool is missing from your tool list, load it first with tool_search: query "<server>__" to list that server\'s tools, or "select:tool_a,tool_b" to load exact ones. Then call them like any other tool.',
+    ...lines,
+    '</available_mcp_servers>',
+  ].join('\n');
+}
+
+/** 当前已连接 MCP 服务的清单块（无连接时返回空串，调用方据此不注入） */
+export function mcpServersBlock(): string {
+  return formatMcpServersBlock(mcpServerSummaries());
+}
+
+/** 某个已连接 MCP 服务的工具全名（`<server>__<tool>`）；服务不存在或未连接时返回空数组 */
+export function mcpToolNamesForServer(serverName: string): string[] {
+  const target = servers.find((s) => s.name === serverName);
+  return target ? [...target.tools.keys()].sort() : [];
+}
+
+/**
+ * 用户为本轮消息指定了某个 MCP 服务时注入的说明块。
+ * 选中后该服务的工具会直接常驻（不必先 tool_search），这里告诉模型「本轮优先用它」。
+ */
+export function formatSelectedMcpServerBlock(serverName: string): string {
+  const summary = mcpServerSummaries().find((s) => s.name === serverName);
+  if (!summary) return '';
+  const shown = summary.toolNames.slice(0, 12);
+  const more = summary.toolNames.length > shown.length ? ` 等 ${summary.toolNames.length} 个` : '';
+  return [
+    `<selected_mcp_server name="${summary.name}">`,
+    '用户这条消息指定用这个 MCP 服务。它的工具已经可以直接调用（无需先用 tool_search 加载），优先用它们完成任务。',
+    `工具：${shown.join('、')}${more}`,
+    '工具名里的前缀就是服务名（如 tfs__tfs_get_workitem 属于 tfs）。',
+    '</selected_mcp_server>',
+  ].join('\n');
+}
+
 /** 查询已连接 MCP 工具是否显式声明了 annotations.readOnlyHint === true */
 export function isMcpToolReadOnly(name: string): boolean {
   const sep = name.indexOf('__');

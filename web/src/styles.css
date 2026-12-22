@@ -1749,6 +1749,14 @@ button { font-family: inherit; cursor: pointer; }
 }
 .simple-badge.is-skill { color: #6d28d9; background: #f3e8ff; }
 .simple-badge.is-vision { color: #0f766e; background: #ccfbf1; }
+.simple-badge.is-mcp { color: #1d4ed8; background: #dbeafe; }
+/* MCP 工具卡：标出是哪个 MCP 服务干的（工具条上与服务名、工具名并列） */
+.mcp-icon { color: #2563eb; flex: 0 0 auto; }
+.mcp-server-pill {
+  flex: 0 0 auto; font-family: var(--font-mono); font-size: 11px;
+  color: #1d4ed8; background: #eff6ff;
+  padding: 1px 7px; border-radius: 5px;
+}
 .tool-output.simple-markdown {
   padding: 13px 16px; background: #fff; font-family: inherit;
   font-size: 13.5px; line-height: 1.72; color: var(--ink); max-height: 420px; overflow: auto;
@@ -2727,6 +2735,31 @@ button { font-family: inherit; cursor: pointer; }
   border-color: #C9D3E1;
   box-shadow: 0 6px 28px rgb(25 34 50 / 8%), 0 1px 4px rgb(25 34 50 / 4%);
 }
+/* 对话运行中：输入框边框亮起橙色呼吸灯，提示这一轮正在生成（用户不用盯着「已完成」才知道在跑）。
+   幅度压得很小：边框在浅粉橘↔暖橘之间呼吸，光晕只有 2~4px——之前 9px 的光晕太抢眼。 */
+.composer.is-running,
+.composer.is-running:focus-within {
+  border-color: #F9D8C6;
+  animation: composer-breathe 2.1s ease-in-out infinite;
+}
+@keyframes composer-breathe {
+  0%, 100% {
+    border-color: #FADFCC;
+    box-shadow: 0 0 2px rgb(242 162 119 / 12%), 0 5px 24px rgb(25 34 50 / 6%), 0 1px 3px rgb(25 34 50 / 3%);
+  }
+  50% {
+    border-color: #F3AC80;
+    box-shadow: 0 0 4px rgb(242 162 119 / 20%), 0 5px 24px rgb(25 34 50 / 6%), 0 1px 3px rgb(25 34 50 / 3%);
+  }
+}
+/* 拖拽态优先：正在拖文件时不要同时呼吸 */
+.composer.dragging.is-running { animation: none; border-color: var(--brand); box-shadow: 0 5px 24px rgb(25 34 50 / 6%); }
+@media (prefers-reduced-motion: reduce) {
+  .composer.is-running, .composer.is-running:focus-within {
+    animation: none; border-color: #F3AC80;
+    box-shadow: 0 0 3px rgb(242 162 119 / 16%);
+  }
+}
 /* 附件：预览条 + 上传按钮 */
 .attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .attach-chip {
@@ -2973,6 +3006,13 @@ button { font-family: inherit; cursor: pointer; }
   background: var(--brand-soft); border-radius: 4px; padding: 4px 7px; cursor: pointer;
 }
 .conn-picked:hover { filter: brightness(.97); }
+/* 选中的 MCP 服务：用蓝色区分于系统连接（品牌绿） */
+.conn-picked.is-mcp { color: #1d4ed8; background: #eff6ff; }
+/* 连接菜单里的分组标题：把系统连接与 MCP 服务分开 */
+.conn-group-label {
+  flex: 0 0 auto; padding: 8px 9px 4px; font-size: 11px; font-weight: 600;
+  color: var(--text-muted); letter-spacing: .04em;
+}
 .conn-menu { width: 260px; }
 .attach-btn.active { color: var(--brand); background: var(--brand-soft); }
 .skill-menu { position: absolute; bottom: calc(100% + 8px); left: 0; width: 290px; max-height: 330px; display: flex; flex-direction: column; overflow: hidden; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px rgb(41 72 110 / 10%); z-index: 60; padding: 8px; }
@@ -3038,6 +3078,8 @@ button { font-family: inherit; cursor: pointer; }
 /* 用户消息里的技能标识 */
 .msg-skill-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
 .msg-skill-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-soft); padding: 3px 8px; border-radius: 6px; }
+/* 消息上的 MCP 服务 chip：用蓝色区分于系统连接 */
+.msg-skill-chip.is-mcp { color: #1d4ed8; background: #eff6ff; border-color: #dbeafe; }
 
 /* 消息内的错误条（与顶部 .error-bar 统一异常语义色与圆角） */
 .msg-error { margin: 8px 0; padding: 9px 13px; background: #FEF2F2; border: 1px solid #FDE2E2; border-radius: 10px; color: #B91C1C; font-size: 13.5px; line-height: 1.6; }
