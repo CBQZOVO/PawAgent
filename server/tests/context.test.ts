@@ -11,7 +11,9 @@ try {
   process.env.PAW_CONTEXT_WINDOW_TOKENS = '800';
   const estimate = inspectContext([{ role: 'user', content: '问题' }], [], ['data:image/...']);
   assert.equal(estimate.windowTokens, 1_000_000);
-  assert.equal(estimate.thresholdTokens, 800_000);
+  // 压缩触发线取「硬窗口 80%」与「软预算 128K」的较小值：软预算才是真正起作用的那条线
+  assert.equal(estimate.budgetTokens, 128_000);
+  assert.equal(estimate.thresholdTokens, 128_000);
   assert.equal(estimate.estimatedTokens, estimate.byCategory.dialog + 1024);
 
   // 7 类分项拆分：<available_skills> + <selected_skills> → skills；call_api + srv__tool → mcp；各项之和严格等于 estimatedTokens
@@ -74,7 +76,7 @@ try {
   requests = 0;
   assert.equal((await compactMessages(cfg, short, [], { manual: true, historyEnd: 2, stream })).cut, 2);
   const boundary = short.map(message => ({ ...message }));
-  boundary[2].content += '字'.repeat(799_999 - inspectContext(boundary, []).estimatedTokens);
+  boundary[2].content += '字'.repeat(127_999 - inspectContext(boundary, []).estimatedTokens);
   assert.equal((await compactMessages(cfg, boundary, [], { stream })).messages, boundary);
   boundary[2].content += '字';
   requests = 0;
@@ -82,6 +84,70 @@ try {
   const noGain: typeof streamChat = async function* () { yield { content: '历史摘要'.repeat(20), finishReason: 'stop' }; };
   const tiny: ChatMessage[] = [{ role: 'user', content: '旧' }, { role: 'user', content: '新' }];
   assert.equal((await compactMessages(cfg, tiny, [], { manual: true, stream: noGain })).messages, tiny);
+
+  // 回归：上下文超过软预算（128K）就必须自动压缩，不能一直等到硬窗口的 80%
+  // （实测线上 5 天一次都没压缩过，上下文一路涨到 290K，首字等待被拖到 100s+）
+  {
+    let budgetSummaries = 0;
+    const budgetStream: typeof streamChat = async function* () {
+      budgetSummaries++;
+      yield { content: '历史摘要正文', finishReason: 'stop' };
+    };
+    const history = (repeats: number): ChatMessage[] => [
+      { role: 'user', content: '最初的任务' },
+      { role: 'assistant', content: '历史记录'.repeat(repeats) },
+      { role: 'user', content: '最新指令' },
+    ];
+    const under = history(20_000);   // ≈80K tokens
+    const over = history(40_000);    // ≈160K tokens
+    assert.ok(inspectContext(under, []).estimatedTokens < 128_000, '样本必须落在软预算之下');
+    assert.ok(inspectContext(over, []).estimatedTokens > 128_000, '样本必须落在软预算之上');
+
+    const underResult = await compactMessages(cfg, under, [], { stream: budgetStream });
+    assert.equal(underResult.summary, undefined, '未超软预算时不应触发压缩');
+    assert.equal(budgetSummaries, 0, '未超软预算时不应调用摘要模型');
+
+    const overResult = await compactMessages(cfg, over, [], { stream: budgetStream });
+    assert.ok(overResult.summary, '超过软预算必须触发压缩');
+    assert.equal(budgetSummaries, 1, '压缩应只调用一次摘要模型');
+    assert.ok(overResult.insight.estimatedTokens < overResult.beforeTokens, '压缩后上下文必须变小');
+
+    // 软预算可用环境变量覆盖（PAW_CONTEXT_BUDGET_TOKENS），且压缩后返回的 insight 必须保留该预算值
+    process.env.PAW_CONTEXT_BUDGET_TOKENS = '1000';
+    try {
+      const tuned = await compactMessages(cfg, under, [], { stream: budgetStream });
+      assert.ok(tuned.summary, 'PAW_CONTEXT_BUDGET_TOKENS 调低后应立刻触发压缩');
+      assert.equal(tuned.insight.budgetTokens, 1000, '回归：压缩后 insight 不能丢掉自定义 budgetTokens');
+      assert.equal(tuned.insight.thresholdTokens, 1000, '回归：压缩后 insight.thresholdTokens 必须与自定义预算一致');
+    } finally {
+      delete process.env.PAW_CONTEXT_BUDGET_TOKENS;
+    }
+
+    // 回归：微压缩若只把上下文压到触发线的 85%~100% 之间，不应短路，而应直接做完整摘要避免贴线反复抖动打碎缓存
+    process.env.PAW_CONTEXT_BUDGET_TOKENS = '2000';
+    try {
+      const hoverMsgs: ChatMessage[] = [
+        { role: 'user', content: '任务开始' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'old-1', name: 'read_file', arguments: '{}' }] },
+        { role: 'tool', tool_call_id: 'old-1', content: '旧结果'.repeat(160) },
+        ...Array.from({ length: 5 }, (_, i): ChatMessage[] => [
+          { role: 'assistant', content: '', tool_calls: [{ id: `recent-${i}`, name: 'read_file', arguments: '{}' }] },
+          { role: 'tool', tool_call_id: `recent-${i}`, content: '近结果'.repeat(120) },
+        ]).flat(),
+        { role: 'user', content: '继续' },
+      ];
+      const hoverBefore = inspectContext(hoverMsgs, []).estimatedTokens;
+      assert.ok(hoverBefore > 2000, `前置条件：样本应超过 2000（实际 ${hoverBefore}）`);
+      let hoverSummaries = 0;
+      const hoverRes = await compactMessages(cfg, hoverMsgs, [], {
+        stream: async function* () { hoverSummaries++; yield { content: '完整摘要', finishReason: 'stop' }; },
+      });
+      assert.equal(hoverSummaries, 1, '微压缩未能压到 85% 以下时应走完整摘要');
+      assert.ok(hoverRes.summary, '应返回完整摘要而非仅贴线微压缩');
+    } finally {
+      delete process.env.PAW_CONTEXT_BUDGET_TOKENS;
+    }
+  }
   console.log('context tests passed');
 } finally {
   if (originalWindow === undefined) delete process.env.PAW_CONTEXT_WINDOW_TOKENS;

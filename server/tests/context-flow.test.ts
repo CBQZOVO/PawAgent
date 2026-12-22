@@ -91,7 +91,12 @@ try {
     (await fetch(`${url}/api/context/${session}/usage?turnId=${turn}&since=${since}`)).json();
   const manual = await (await post('/api/context/compact', old, 'manual', 'first')).json();
   assert.deepEqual(await reading('manual', 'first'), {
-    reading: { tokens: manual.insight.estimatedTokens, estimated: true, byCategory: manual.insight.byCategory },
+    reading: {
+      tokens: manual.insight.estimatedTokens,
+      estimated: true,
+      budgetTokens: manual.insight.thresholdTokens,
+      byCategory: manual.insight.byCategory,
+    },
   });
   const catSum = Object.values(manual.insight.byCategory as Record<string, number>).reduce((a, b) => a + b, 0);
   assert.equal(catSum, manual.insight.estimatedTokens);
@@ -136,14 +141,14 @@ try {
   assert.doesNotMatch(JSON.stringify(replies.at(-1)), /自动压缩记录/);
   const { latest } = await (await fetch(url + '/api/context/auto')).json();
   assert.equal(latest.windowTokens, 1_000_000);
-  assert.equal(latest.thresholdTokens, 800_000);
+  assert.equal(latest.thresholdTokens, 128_000);
   assert.equal(latest.compacted, true);
   assert.equal(latest.usage.prompt, 123);
   assert.equal(latest.turnId, 'second');
   const events = stream.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)));
-  const actual = { tokens: 123, estimated: false, byCategory: latest.byCategory };
+  const actual = { tokens: 123, estimated: false, budgetTokens: latest.thresholdTokens, byCategory: latest.byCategory };
   assert.deepEqual(events.filter(ev => ev.type === 'context_usage').map(ev => ev.reading),
-    [{ tokens: latest.estimatedTokens, estimated: true, byCategory: latest.byCategory }, actual]);
+    [{ tokens: latest.estimatedTokens, estimated: true, budgetTokens: latest.thresholdTokens, byCategory: latest.byCategory }, actual]);
   assert.deepEqual(await reading('auto', 'second'), { reading: actual });
   assert.deepEqual(await reading('manual', 'second'), { reading: null });
   assert.deepEqual(await reading('auto', 'first'), { reading: null });
@@ -216,6 +221,8 @@ try {
   // ---------- 同轮 write_file → subagent 严格因果顺序 + structured_output 校验重试与零空跑收尾 ----------
   const causalFile = join(dir, 'causal.txt');
   let subStage = 0;
+  // 网关实测用量单独一个 chunk（choices 为空），子代理轨迹要用它验证 token 落库
+  const USAGE_FRAME = { choices: [], usage: { prompt_tokens: 123, completion_tokens: 9 } };
   scripted = (messages) => {
     const sys = messages[0]?.role === 'system' ? messages[0].content : '';
     const isSub = sys.includes('你是被派生出来的子代理');
@@ -238,26 +245,26 @@ try {
               },
               finish_reason: 'tool_calls',
             }],
-          }],
+          }, USAGE_FRAME],
         };
       }
-      return { frames: [{ choices: [{ delta: { content: '主代理收尾' }, finish_reason: 'stop' }] }] };
+      return { frames: [{ choices: [{ delta: { content: '主代理收尾' }, finish_reason: 'stop' }] }, USAGE_FRAME] };
     }
     // 子代理第 1 轮读文件（验证 write_file 已先落盘）；第 2 轮故意交错 schema 看能否收到校验错误；第 3 轮交合法结构化结果并直接收尾
     subStage++;
     if (subStage === 1) {
-      return { frames: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 's-read', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: causalFile }) } }] }, finish_reason: 'tool_calls' }] }] };
+      return { frames: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 's-read', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: causalFile }) } }] }, finish_reason: 'tool_calls' }] }, USAGE_FRAME] };
     }
     if (subStage === 2) {
       const readOut = messages.find(m => m.role === 'tool')?.content || '';
       assert.match(readOut, /READY_ON_DISK/, 'write_file 必须在同轮 subagent 之前落盘');
-      return { frames: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 's-bad', type: 'function', function: { name: 'structured_output', arguments: JSON.stringify({ data: {} }) } }] }, finish_reason: 'tool_calls' }] }] };
+      return { frames: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 's-bad', type: 'function', function: { name: 'structured_output', arguments: JSON.stringify({ data: {} }) } }] }, finish_reason: 'tool_calls' }] }, USAGE_FRAME] };
     }
     if (subStage === 3) {
       const lastTool = [...messages].reverse().find(m => m.role === 'tool')?.content || '';
       assert.match(lastTool, /结构化校验失败.*verdict/, '子代理必须收到 schema 校验失败原因才能修正重试');
       assert.ok(!messages.slice(2).some(m => m.role === 'user'), '工具失败提醒应挂在 tool 消息上而非伪造 user 消息');
-      return { frames: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 's-ok', type: 'function', function: { name: 'structured_output', arguments: JSON.stringify({ data: { verdict: 'confirmed' } }) } }] }, finish_reason: 'tool_calls' }] }] };
+      return { frames: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 's-ok', type: 'function', function: { name: 'structured_output', arguments: JSON.stringify({ data: { verdict: 'confirmed' } }) } }] }, finish_reason: 'tool_calls' }] }, USAGE_FRAME] };
     }
     throw new Error('structured_output 校验通过后应立即收尾，不应再发起第 4 轮模型请求');
   };
@@ -267,6 +274,20 @@ try {
   const subStart = subEvents.find(ev => ev.type === 'subagent_start');
   assert.equal(subStart?.toolCallId, 'sub-second', 'subagent_start 应携带外层 toolCallId');
   assert.equal(subStage, 3, '子代理在合法 structured_output 后零空跑收尾');
+
+  // 回归：子代理也要有自己的执行轨迹，否则「子代理跑了多久、烧了多少 token」在轨迹接口里根本查不到
+  const subSessionId = (subDone as { id: string } | undefined)?.id;
+  assert.ok(subSessionId, 'subagent_done 必须带子会话 id');
+  const subTraces = (await (await fetch(`${url}/api/traces/${subSessionId}`)).json()).traces as
+    { turnId: string; rounds: number; totalMs: number; modelMs: number; toolMs: number; usage?: { prompt: number; completion: number }; tools: { name: string }[] }[];
+  assert.equal(subTraces.length, 1, '子代理应落一条轨迹');
+  assert.equal(subTraces[0].turnId, subSessionId);
+  assert.equal(subTraces[0].rounds, 3, '子代理 3 轮模型请求应精确记录 rounds=3');
+  assert.ok(subTraces[0].totalMs >= 0 && subTraces[0].modelMs >= 0 && subTraces[0].toolMs >= 0);
+  assert.ok(subTraces[0].usage && subTraces[0].usage.prompt > 0, '子代理轨迹应记录网关实测用量');
+  assert.ok(subTraces[0].tools.some((t) => t.name === 'read_file'), '子代理轨迹应记录其内部工具调用');
+  const subSamples = (await (await fetch(`${url}/api/context/${subSessionId}`)).json()).samples as unknown[];
+  assert.equal(subSamples.length, 3, '子代理每轮 context_samples 应独立落到子会话 ID 下');
 
   // ---------- 会话交接：/api/context/handoff + 双向元数据持久化 + search_parent_session 按需回查 ----------
   await fetch(url + '/api/sessions', {
