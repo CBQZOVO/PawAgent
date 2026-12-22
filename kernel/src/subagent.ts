@@ -36,18 +36,63 @@ export interface SubagentSessionRecord {
   parentId?: string;
 }
 
+export interface SubagentTraceTool {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
+  ms: number;
+  ok: boolean;
+}
+
+export interface SubagentTrace {
+  turnId: string;
+  at: number;
+  totalMs: number;
+  firstTextMs?: number;
+  toolMs: number;
+  approvalWaitMs: number;
+  modelMs: number;
+  rounds: number;
+  usage?: { prompt: number; completion: number };
+  model?: string;
+  tools: SubagentTraceTool[];
+}
+
 export interface RunSubagentOptions {
   loadDefs: () => Promise<SubagentDef[]> | SubagentDef[];
   createStreamChat: (model?: string) => { streamChat: StreamChatFn; model: string };
   tools: ToolRuntime;
   workspacePrompt?: string;
   store?: CheckpointStore;
+  windowTokens?: number;
+  budgetTokens?: number;
   parentSignal?: AbortSignal;
   parentSessionId?: string;
   emit?: (ev: AgentEvent) => void;
   parentMessages?: ChatMessage[];
   timeoutMs?: number;
   onSessionSave?: (record: SubagentSessionRecord) => void;
+  onTrace?: (trace: SubagentTrace) => void;
+}
+
+function unionIntervalsMs(intervals: Array<[number, number]>): number {
+  if (!intervals.length) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let [curS, curE] = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const [s, e] = sorted[i];
+    if (s <= curE) {
+      if (e > curE) curE = e;
+    } else {
+      total += Math.max(0, curE - curS);
+      curS = s;
+      curE = e;
+    }
+  }
+  total += Math.max(0, curE - curS);
+  return total;
 }
 
 /** fork：把父已完成对话压成一段上下文文本（保最近的内容，截断保尾） */
@@ -172,8 +217,12 @@ export async function runSubagent(
   // 只记录最后一轮（无后续工具调用）的正文，避免中间过渡旁白（如「我先看看…」）挤占结论与前端 500 字预览
   let finalRoundOutput = '';
   let rounds = 0;
+  let reportedRounds: number | undefined;
+  let firstTextMs: number | undefined;
   let toolCount = 0;
   let prevWasTool = false;
+  const toolStarts = new Map<string, number>();
+  const traceTools: SubagentTraceTool[] = [];
   let structuredData: unknown = undefined;
   let structuredError = '';
   const usage = { prompt: 0, completion: 0 };
@@ -224,8 +273,11 @@ export async function runSubagent(
       depth: 1,
       allowedTools: structuredTools,
       maxRounds,
+      windowTokens: opts.windowTokens,
+      budgetTokens: opts.budgetTokens,
       systemOverride: system + (opts.workspacePrompt ? '\n\n' + opts.workspacePrompt : ''),
       sessionId: opts.parentSessionId,
+      sampleSessionId: runId,
       unattended: true,
       outputSchema: wantStructured ? args.output_schema : undefined,
     })) {
@@ -233,12 +285,16 @@ export async function runSubagent(
       // 一串工具调用，看起来像不思考只会铺开搜索（对标 CodeBuddy 的「深度思考」步骤）。
       const forward: AgentEvent | null = (ev.type === 'text' || ev.type === 'reasoning'
         || ev.type === 'tool_start' || ev.type === 'tool_done') ? ev : null;
-      if (ev.type === 'text' || ev.type === 'reasoning') { prevWasTool = false; }
+      if (ev.type === 'text' || ev.type === 'reasoning') {
+        if (firstTextMs === undefined) firstTextMs = Math.max(0, Date.now() - t0);
+        prevWasTool = false;
+      }
       if (ev.type === 'text') { output += ev.delta; finalRoundOutput += ev.delta; appendText(assistant, ev.delta); }
       else if (ev.type === 'reasoning') appendReasoning(assistant, ev.delta);
       else if (ev.type === 'tool_start') {
         finalRoundOutput = '';
         if (!prevWasTool) rounds++; prevWasTool = true; toolCount++;
+        toolStarts.set(ev.id, Date.now());
         appendTool(assistant, { type: 'tool-call', id: ev.id, name: ev.name, summary: ev.summary, args: ev.args });
         if (ev.name === 'structured_output' && wantStructured) {
           const data = (ev.args as Record<string, unknown>)?.data;
@@ -248,9 +304,16 @@ export async function runSubagent(
         }
       }
       else if (ev.type === 'tool_done') {
+        const end = Date.now();
+        const start = toolStarts.get(ev.id) ?? end;
+        toolStarts.delete(ev.id);
+        traceTools.push({ id: ev.id, name: ev.name, start, end, ms: Math.max(0, end - start), ok: ev.ok });
         setToolResult(assistant, ev.id, ev.ok, ev.output);
       }
-      else if (ev.type === 'done' && ev.usage) { usage.prompt += ev.usage.prompt; usage.completion += ev.usage.completion; }
+      else if (ev.type === 'done') {
+        if (ev.usage) { usage.prompt += ev.usage.prompt; usage.completion += ev.usage.completion; }
+        if (typeof ev.rounds === 'number' && ev.rounds > 0) reportedRounds = ev.rounds;
+      }
       if (forward) {
         emit({ type: 'subagent_event', id: runId, event: forward });
         scheduleSave();
@@ -276,7 +339,9 @@ export async function runSubagent(
     opts.parentSignal?.removeEventListener('abort', onParentAbort);
   }
 
-  const seconds = (Date.now() - t0) / 1000;
+  const totalMs = Math.max(0, Date.now() - t0);
+  const seconds = totalMs / 1000;
+  const finalRounds = reportedRounds ?? Math.max(1, rounds);
   if (wantStructured && status === 'completed') {
     if (structuredData === undefined) {
       status = 'error';
@@ -285,6 +350,24 @@ export async function runSubagent(
   }
   if (status === 'aborted' || status === 'timeout') assistant.stopped = true;
   persistSnapshot();
+  if (opts.onTrace) {
+    try {
+      const toolMs = unionIntervalsMs(traceTools.map((t) => [t.start, t.end]));
+      opts.onTrace({
+        turnId: runId,
+        at: t0,
+        totalMs,
+        ...(firstTextMs !== undefined ? { firstTextMs } : {}),
+        toolMs,
+        approvalWaitMs: 0,
+        modelMs: Math.max(0, totalMs - toolMs),
+        rounds: finalRounds,
+        ...(usage.prompt || usage.completion ? { usage: { prompt: usage.prompt, completion: usage.completion } } : {}),
+        model,
+        tools: traceTools,
+      });
+    } catch { /* 轨迹落库失败不影响子代理返回 */ }
+  }
 
   const statusText: Record<SubagentStatus, string> = {
     running: '运行中', completed: '完成', error: '失败',
@@ -311,7 +394,8 @@ export async function runSubagent(
     status,
     summary: body.slice(0, 500),
     seconds,
-    rounds: Math.max(1, rounds),
+    rounds: finalRounds,
+    model,
     tokens: usage.prompt || usage.completion ? usage : undefined,
   });
   const hardFail = status === 'error' || status === 'timeout' || status === 'aborted'
