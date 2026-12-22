@@ -202,8 +202,11 @@ function resolveGitTarget(
 
 async function runGit(cmd: string, cwd: string, signal?: AbortSignal, timeout = 15000): Promise<string> {
   try {
+    // git 默认把非 ASCII 路径转义成八进制（"人加班-行业分布.txt" → "\344\272\272..."），
+    // 模型读不懂这种转义，git_status / git_diff 的结果会变成一堆乱码。统一关掉这个转义。
+    const gitCmd = cmd.startsWith('git ') ? `git -c core.quotepath=false ${cmd.slice(4)}` : cmd;
     // push 等远端操作不能卡在交互式登录提示上：失败就带着 git 的错误文案返回
-    const { stdout, stderr } = await execAsync(cmd, {
+    const { stdout, stderr } = await execAsync(gitCmd, {
       cwd, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout, maxBuffer: 4e6, signal,
     });
     const out = (stdout + (stderr ? '\n' + stderr : '')).trim();
