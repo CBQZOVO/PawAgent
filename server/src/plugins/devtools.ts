@@ -900,6 +900,8 @@ export async function executeDiffFiles(args: Record<string, unknown>, workspace?
 
 export const devtoolsPlugin: PawPlugin<ServerToolExecCtx> = {
   name: 'devtools',
+  // 按需加载：编解码/时间戳/JSON 查询/文件比对在 5 天实测中仅调用 13 次（占 2656 次请求 <0.5%），改由 tool_search 检索后注入
+  deferTools: true,
   tools: [
     {
       schema: TEXT_CODEC_SCHEMA,

@@ -2,6 +2,12 @@
 
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 1_000_000;
 
+/**
+ * 上下文软预算（超过就压缩历史）：远小于硬窗口，用作"我们自己希望上下文长到多少"的上限。
+ * 硬窗口很大时不设软预算，压缩就永远不会触发。
+ */
+export const DEFAULT_CONTEXT_BUDGET_TOKENS = 128_000;
+
 /** 附着在单条消息上的多模态图片（仅内存请求态携带，不落盘） */
 export interface MessageImage {
   /** data:image/...;base64,... */
@@ -86,6 +92,7 @@ export interface ContextCategory {
 export interface ContextReading {
   tokens: number;
   estimated: boolean;
+  budgetTokens?: number;
   byCategory?: ContextCategory;
 }
 
@@ -123,7 +130,7 @@ export type AgentEvent =
   | { type: 'subagent_start'; id: string; toolCallId?: string; name: string; agentName: string; task: string }
   | { type: 'subagent_event'; id: string; event: AgentEvent }
   | { type: 'subagent_done'; id: string; status: SubagentStatus; summary: string;
-      seconds: number; rounds: number; tokens?: { prompt: number; completion: number } }
+      seconds: number; rounds: number; model?: string; tokens?: { prompt: number; completion: number } }
   | { type: 'open_browser'; url: string; key?: string; partition?: string; title?: string }
   | { type: 'ask'; questions: AskQuestion[] }
   | { type: 'steer_unconsumed'; ids: string[] }
@@ -268,6 +275,10 @@ export interface ToolExecutionContext {
 /** 宿主工具运行时适配器：将工具注册、元信息分类与执行与内核解耦 */
 export interface ToolRuntime {
   getSchemas(): Promise<ToolSchema[]> | ToolSchema[];
+  /** 宿主声明的「按需加载」工具名：这些工具不进常驻清单，只能通过 tool_search 检索后注入 */
+  getDeferredToolNames?(): string[];
+  /** 当 tool_search 首次水合延迟工具时，按需返回所属插件的 SOP/提示词块 */
+  getPromptBlocksForTools?(toolNames: readonly string[]): Promise<string[]> | string[];
   execute(name: string, args: Record<string, unknown>, toolCallId: string, ctx: ToolExecutionContext): Promise<ToolResult>;
   authorize?(
     name: string,

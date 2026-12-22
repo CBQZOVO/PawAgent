@@ -167,34 +167,58 @@ const ALWAYS_EAGER_TOOLS = new Set([
   'memory_save',
 ]);
 
+export interface SplitDeferredOptions {
+  /** 宿主显式声明的按需加载工具（如插件声明 deferTools 的扩展工具） */
+  deferredNames?: readonly string[];
+  /** 必须常驻的工具（如白名单里被点名的工具：调用方点名要了就直接可见） */
+  eagerNames?: readonly string[];
+}
+
 /**
- * 当工具总数超过 deferThreshold 时，把非核心的 MCP / 扩展工具拆分为 deferred，
- * 返回初始常驻清单（eager）和待水合清单（deferred）。未超阈值时全量直出。
+ * 拆分常驻工具（eager）与待水合工具（deferred）：deferred 不进模型可见的工具清单，
+ * 只有模型用 tool_search 检索到之后才会注入本轮上下文。
+ *
+ * 三条判定规则（优先级从高到低）：
+ * 1. ALWAYS_EAGER_TOOLS / options.eagerNames：永远常驻；
+ * 2. options.deferredNames：宿主点名要按需加载的（如插件声明 deferTools），无条件延迟；
+ * 3. 名字带 `__` 的 MCP 工具：仅在工具总数超过 deferThreshold 时延迟。
  */
 export function splitDeferredTools(
   allTools: readonly ToolSchema[],
   deferThreshold = DEFAULT_DEFER_TOOLS_THRESHOLD,
+  options: SplitDeferredOptions = {},
 ): { eager: ToolSchema[]; deferred: ToolSchema[] } {
-  if (deferThreshold <= 0 || allTools.length <= deferThreshold) {
-    return { eager: [...allTools], deferred: [] };
-  }
+  // deferThreshold <= 0 是「整体关闭延迟加载」的总开关，连宿主点名的也不延迟
+  if (deferThreshold <= 0) return { eager: [...allTools], deferred: [] };
+  const explicitDeferred = new Set(options.deferredNames ?? []);
+  const forcedEager = new Set(options.eagerNames ?? []);
+  const overThreshold = allTools.length > deferThreshold;
   const eager: ToolSchema[] = [];
   const deferred: ToolSchema[] = [];
   for (const tool of allTools) {
-    if (ALWAYS_EAGER_TOOLS.has(tool.name) || !tool.name.includes('__')) {
-      eager.push(tool);
-    } else {
-      deferred.push(tool);
-    }
+    const alwaysEager = ALWAYS_EAGER_TOOLS.has(tool.name) || forcedEager.has(tool.name);
+    const wantDeferred = !alwaysEager
+      && (explicitDeferred.has(tool.name) || (overThreshold && tool.name.includes('__')));
+    if (wantDeferred) deferred.push(tool);
+    else eager.push(tool);
   }
   if (!deferred.length) return { eager: [...allTools], deferred: [] };
   return { eager, deferred };
 }
 
-export function buildToolSearchSchema(deferredCount: number): ToolSchema {
+/**
+ * tool_search 的 schema：除了用法说明，还要把「可延迟加载的工具名」列出来，
+ * 否则模型不知道有哪些工具可以搜，白白多花一轮才找到工具。
+ * 名字列表按预算截断，避免描述本身又变成新的常驻开销。
+ */
+export function buildToolSearchSchema(deferredCount: number, deferredNames: readonly string[] = []): ToolSchema {
+  const MAX_NAMES = 80;
+  const shown = deferredNames.slice(0, MAX_NAMES);
+  const more = deferredNames.length > shown.length ? ` 等 ${deferredNames.length} 个` : '';
+  const catalog = shown.length ? ` 可按需加载的工具：${shown.join('、')}${more}。` : '';
   return {
     name: TOOL_SEARCH_NAME,
-    description: `Search and load deferred tools (${deferredCount} available, e.g. MCP integrations) into this session. Supports keyword search ("+required keyword"), MCP prefix ("server__"), or exact loading ("select:tool_a,tool_b"). Loaded tools become immediately callable on the next step.`,
+    description: `Search and load deferred tools (${deferredCount} available, e.g. MCP integrations) into this session. Supports keyword search ("+required keyword"), MCP prefix ("server__"), or exact loading ("select:tool_a,tool_b"). Loaded tools become immediately callable on the next step.${catalog}`,
     parameters: {
       type: 'object',
       properties: {

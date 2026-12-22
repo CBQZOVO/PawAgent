@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CONTEXT_WINDOW_TOKENS, toolStepSummary, type AgentEvent, type ChatMessage } from '@paw/shared';
 import { isReadOnlySql } from '../tools/sql.js';
+import { contextBudgetTokens } from './context.js';
 import {
   canonicalToolKey,
   isSafeReadOnlyShellCommand,
@@ -128,6 +129,9 @@ export function createPawToolRuntime(
       hasParentSession: !!opts.parentSessionId,
       hasReferencedSessions: !!(opts.referencedSessionIds && opts.referencedSessionIds.length > 0),
     }),
+    // 插件声明 deferTools 的工具族不进常驻清单，只在 tool_search 检索后注入；命中时一并按需附带该插件 SOP
+    getDeferredToolNames: () => pawPlugins.getDeferredToolNames(),
+    getPromptBlocksForTools: (names) => pawPlugins.collectDeferredPromptBlocks(names, { workspace: opts.workspace }),
     authorize: opts.authorize
       ? (name, args, toolCallId, ctx) => opts.authorize!(name, args, toolCallId, {
           ...ctx,
@@ -259,6 +263,7 @@ export async function* runAgent(
     allowedTools: options.allowedTools,
     maxRounds: options.maxRounds,
     windowTokens: CONTEXT_WINDOW_TOKENS,
+    budgetTokens: contextBudgetTokens(),
     systemPrompt: persona || undefined,
     injectSystemPrompt: withPersona,
     systemOverride: resolvedSystemOverride,

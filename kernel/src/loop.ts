@@ -175,6 +175,8 @@ export interface RunAgentParams {
   maxParallelCalls?: number;
   maxParallelSubagents?: number;
   windowTokens?: number;
+  /** 上下文软预算：超过就触发历史压缩（缺省用内核默认 128K） */
+  budgetTokens?: number;
   /** 工具总数超过该阈值时将 MCP/扩展工具延迟加载，仅通过 tool_search 按需水合（默认 45，设 0 关闭） */
   deferToolsThreshold?: number;
   /** 主代理固定人设/系统提示（不参与压缩） */
@@ -184,6 +186,8 @@ export interface RunAgentParams {
   /** 子代理 system prompt（直接置顶为 system 消息，不走 systemPrompt/injectSystemPrompt） */
   systemOverride?: string;
   sessionId?: string;
+  /** 可选：context_samples 落库归属会话（缺省同 sessionId；子代理传自身 sub-xxx 避免污染父会话采样） */
+  sampleSessionId?: string;
   turnId?: string;
   rawHistory?: ChatMessage[];
   unattended?: boolean;
@@ -239,6 +243,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     injectSystemPrompt,
     systemOverride,
     sessionId,
+    sampleSessionId,
     turnId,
     rawHistory,
     unattended,
@@ -250,6 +255,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
   const maxRounds = params.maxRounds || DEFAULT_MAX_ROUNDS;
   const maxParallelCalls = params.maxParallelCalls || DEFAULT_MAX_PARALLEL_CALLS;
   const maxParallelSubagents = params.maxParallelSubagents || DEFAULT_MAX_PARALLEL_SUBAGENTS;
+  const budgetTokens = params.budgetTokens;
   const runId = randomUUID();
   const usageTotal = { prompt: 0, completion: 0 };
 
@@ -282,11 +288,18 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     : undefined;
   const deferThreshold = params.deferToolsThreshold
     ?? (envDefer !== undefined && Number.isFinite(envDefer) ? envDefer : DEFAULT_DEFER_TOOLS_THRESHOLD);
-  const { eager: initialEagerTools, deferred: initialDeferredTools } = splitDeferredTools(visibleTools, deferThreshold);
+  // 白名单里被点名的工具保持常驻：调用方点名要了就直接可见，不必先搜一轮
+  const namedEagerTools = (allowedTools ?? []).filter((n) => !n.includes('*'));
+  const hostDeferredTools = tools.getDeferredToolNames?.() ?? [];
+  const { eager: initialEagerTools, deferred: initialDeferredTools } = splitDeferredTools(visibleTools, deferThreshold, {
+    deferredNames: hostDeferredTools,
+    eagerNames: namedEagerTools,
+  });
   const deferredByName = new Map(initialDeferredTools.map((t) => [t.name, t]));
   const hydratedToolNames = new Set(initialEagerTools.map((t) => t.name));
+  const injectedPromptBlocks = new Set<string>();
   const toolSchemas = initialDeferredTools.length > 0
-    ? [...initialEagerTools, buildToolSearchSchema(initialDeferredTools.length)]
+    ? [...initialEagerTools, buildToolSearchSchema(initialDeferredTools.length, initialDeferredTools.map((t) => t.name))]
     : initialEagerTools;
 
   const summarize = (name: string, args?: Record<string, unknown>, provided?: string) =>
@@ -333,7 +346,7 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
 
     // 所有多模态图片都绑定在所属 ChatMessage.images 上（用户图跟原 user 消息，read_image 图跟紧随其后的桥接 user 消息），
     // 不再通过顶层 images 旁路回改旧消息，从而既跨轮保留画面，又保持历史前缀不变以命中 Prompt Cache。
-    const budgetOptions = { signal, windowTokens };
+    const budgetOptions = { signal, windowTokens, budgetTokens };
     const plan = round === 0 && store && sessionId && rawHistory && isConversationHistory(rawHistory)
       ? await prepareSessionContext(streamChat, store, sessionId, rawHistory, effectiveInput, pinned, toolSchemas, budgetOptions)
       : await compactMessages(streamChat, messages, toolSchemas, budgetOptions);
@@ -342,7 +355,12 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     if (plan.summary) seenImages = indexContextImages(messages);
     yield {
       type: 'context_usage',
-      reading: { tokens: plan.insight.estimatedTokens, estimated: true, byCategory: plan.insight.byCategory },
+      reading: {
+        tokens: plan.insight.estimatedTokens,
+        estimated: true,
+        budgetTokens: plan.insight.thresholdTokens,
+        byCategory: plan.insight.byCategory,
+      },
     };
 
     const wire = pinned && injectSystemPrompt && systemPrompt
@@ -434,8 +452,9 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
         }
       }
     } finally {
-      if (sessionId && !signal?.aborted) {
-        store?.addSample?.(sessionId, {
+      const targetSampleSessionId = sampleSessionId ?? sessionId;
+      if (targetSampleSessionId && !signal?.aborted) {
+        store?.addSample?.(targetSampleSessionId, {
           kind: 'request',
           model,
           turnId,
@@ -456,7 +475,12 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       usageTotal.completion += usage.completion;
       yield {
         type: 'context_usage',
-        reading: { tokens: usage.prompt, estimated: false, byCategory: plan.insight.byCategory },
+        reading: {
+          tokens: usage.prompt,
+          estimated: false,
+          budgetTokens: plan.insight.thresholdTokens,
+          byCategory: plan.insight.byCategory,
+        },
       };
     }
 
@@ -619,8 +643,20 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
           }
           lines.push(`- ${schema.name}: ${(schema.description || '').slice(0, 120)}`);
         }
+        let extraGuidance = '';
+        if (loaded.length > 0 && tools.getPromptBlocksForTools) {
+          try {
+            const blocks = await tools.getPromptBlocksForTools(loaded);
+            const fresh = blocks.filter((b) => {
+              if (injectedPromptBlocks.has(b)) return false;
+              injectedPromptBlocks.add(b);
+              return true;
+            });
+            if (fresh.length) extraGuidance = `\n\n${fresh.join('\n\n')}`;
+          } catch { /* 按需 SOP 获取失败不影响工具水合 */ }
+        }
         const output = lines.length
-          ? `已加载 ${loaded.length} 个新工具（共命中 ${lines.length} 个，下一轮可直接调用）：\n${lines.join('\n')}`
+          ? `已加载 ${loaded.length} 个新工具（共命中 ${lines.length} 个，下一轮可直接调用）：\n${lines.join('\n')}${extraGuidance}`
           : `未找到与「${query}」匹配的延迟工具（共 ${deferredByName.size} 个延迟工具可用）。可尝试更换关键词或传 MCP 服务前缀（如 server__）。`;
         results.set(p.call.id, { tool_call_id: p.call.id, content: output });
         yield {

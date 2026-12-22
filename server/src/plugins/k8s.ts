@@ -264,6 +264,9 @@ async function validate(args: Record<string, unknown>, ctx: Ctx): Promise<string
 export const k8sPlugin: PawPlugin<ServerToolExecCtx> = {
   name: 'k8s',
   version: '1.0.0',
+  // 按需加载：17 个 k8s_* 工具的 schema 每个请求都要重发（约 4.4K tokens/次），
+  // 实际只在排查集群问题时才用得上，改由 tool_search 检索后注入。
+  deferTools: true,
   promptBlocks: () => `<devops-k8s-sop>
 排查 Pod 问题按顺序：k8s_get → k8s_describe（看 Events / Conditions / 挂载）→ k8s_logs（必要时 previous=true）→ k8s_events，再决定是否变更。
 完整命令能力按领域拆分：k8s_get / describe / logs / events / config_query / rollout_query 只读；apply / delete / patch / exec / port_forward / cp / context / scale / rollout / set_env 写操作，Paw 不提供 zsh 风格简写。

@@ -123,6 +123,13 @@ pnpm build
 | `pnpm package-app` | 在 macOS 上打包 `Paw.app` |
 | `pnpm package-app:win` | 在 Windows 上打包桌面应用 |
 
+可调环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `PAW_CONTEXT_BUDGET_TOKENS` | 上下文软预算（默认 `128000`）。估算上下文超过它就自动压缩历史，输入框旁的小圆环按这个刻度显示用量。调大＝上下文留得更多但每次请求更贵。 |
+| `PAW_DEFER_TOOLS_THRESHOLD` | 工具延迟加载阈值（默认 `45`）。`k8s_*` / `docker_*` 等低频工具族默认不进常驻清单，模型用 `tool_search` 检索后才注入；设 `0` 关闭延迟加载。 |
+
 </details>
 
 ## 扩展与文档

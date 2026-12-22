@@ -7,6 +7,7 @@ import {
   type StreamChatFn,
 } from '@paw/kernel';
 import { addContextSample, getContextCheckpoint, saveContextCheckpoint } from '../db.js';
+import { contextBudgetTokens } from './context.js';
 import { streamChat, type GatewayConfig } from '../gateway/client.js';
 
 export { isConversationHistory, prefixDigest };
@@ -30,5 +31,6 @@ export async function prepareSessionContext(
   return kernelPrepareSessionContext(provider, dbCheckpointStore, sessionId, raw, input, persona, tools, {
     ...options,
     windowTokens: CONTEXT_WINDOW_TOKENS,
+    budgetTokens: contextBudgetTokens(),
   });
 }

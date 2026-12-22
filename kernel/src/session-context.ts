@@ -62,7 +62,7 @@ export async function prepareSessionContext(
   input: ChatMessage[],
   persona: ChatMessage | undefined,
   tools: ToolSchema[],
-  options: { manual?: boolean; signal?: AbortSignal; images?: string[]; windowTokens?: number } = {},
+  options: { manual?: boolean; signal?: AbortSignal; images?: string[]; windowTokens?: number; budgetTokens?: number } = {},
 ) {
   const previous = store.getCheckpoint(sessionId);
   const valid = previous && previous.covered < raw.length && previous.digest === prefixDigest(raw, previous.covered);

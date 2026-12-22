@@ -212,6 +212,9 @@ async function validate(args: Record<string, unknown>, id: string, ctx: Ctx): Pr
 export const dockerPlugin: PawPlugin<ServerToolExecCtx> = {
   name: 'docker',
   version: '1.0.0',
+  // 按需加载：12 个 docker_* 工具的 schema 每个请求都要重发（约 2.8K tokens/次），
+  // 实际只在排查容器问题时才用得上，改由 tool_search 检索后注入。
+  deferTools: true,
   promptBlocks: () => `<devops-docker-sop>
 排查容器问题按顺序：docker_container_query(list) → logs → inspect → port/top/stats，再判断是否镜像或配置问题。
 需要完整 Docker / Compose 命令能力时，用 docker_* 工具的 action 选择具体操作（对应 docker / docker compose 的完整命令），Paw 不提供 zsh 风格的简写。

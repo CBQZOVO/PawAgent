@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CONTEXT_BUDGET_TOKENS,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   type ChatMessage,
   type StreamChatFn,
@@ -36,6 +37,7 @@ export function inspectContext(
   tools: ToolSchema[],
   images: string[] = [],
   windowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
+  budgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS,
 ) {
   let messageImageCount = 0;
   for (const message of messages) {
@@ -67,7 +69,9 @@ export function inspectContext(
     else byCategory.agentTools += cost;
   }
   const estimatedTokens = Object.values(byCategory).reduce((sum, n) => sum + n, 0);
-  return { estimatedTokens, windowTokens, thresholdTokens: Math.ceil(windowTokens * 0.8), byCategory };
+  // 压缩触发线取「硬窗口的 80%」与「软预算」的较小值：软预算才是真正起作用的那条线
+  const thresholdTokens = Math.min(Math.ceil(windowTokens * 0.8), Math.max(1, budgetTokens));
+  return { estimatedTokens, windowTokens, budgetTokens, thresholdTokens, byCategory };
 }
 
 export type ContextInsight = ReturnType<typeof inspectContext>;
@@ -86,11 +90,14 @@ export interface CompactResult {
 export const MICROCOMPACT_CLEARED_PLACEHOLDER = '[旧工具结果已清理]';
 export const DEFAULT_MICROCOMPACT_KEEP_RECENT = 5;
 export const DEFAULT_MIN_COMPACT_SAVINGS_TOKENS = 256;
+/** 微压缩迟滞系数：必须把上下文压到触发线的 85% 以下才跳过摘要模型，避免贴着 128K 临界线反复微压缩打碎 Prompt Cache */
+export const MICROCOMPACT_TARGET_RATIO = 0.85;
 
 export interface MicrocompactOptions {
   keepRecentGroups?: number;
   minTokenSavings?: number;
   windowTokens?: number;
+  budgetTokens?: number;
   images?: string[];
 }
 
@@ -103,7 +110,7 @@ export function microcompactMessages(
   tools: ToolSchema[],
   options: MicrocompactOptions = {},
 ): { messages: ChatMessage[]; clearedCount: number; tokensSaved: number; insight: ContextInsight } {
-  const before = inspectContext(messages, tools, options.images, options.windowTokens);
+  const before = inspectContext(messages, tools, options.images, options.windowTokens, options.budgetTokens);
   const keepRecent = Math.max(1, options.keepRecentGroups ?? DEFAULT_MICROCOMPACT_KEEP_RECENT);
   const minSavings = options.minTokenSavings ?? DEFAULT_MIN_COMPACT_SAVINGS_TOKENS;
 
@@ -142,7 +149,7 @@ export function microcompactMessages(
   const next = messages.map((m, idx) => (
     clearIndices.has(idx) ? { ...m, content: MICROCOMPACT_CLEARED_PLACEHOLDER } : m
   ));
-  const after = inspectContext(next, tools, options.images, options.windowTokens);
+  const after = inspectContext(next, tools, options.images, options.windowTokens, options.budgetTokens);
   const tokensSaved = Math.max(0, before.estimatedTokens - after.estimatedTokens);
   if (tokensSaved < minSavings) {
     return { messages, clearedCount: 0, tokensSaved: 0, insight: before };
@@ -283,22 +290,26 @@ export async function compactMessages(
     images?: string[];
     historyEnd?: number;
     windowTokens?: number;
+    budgetTokens?: number;
     instruction?: string;
   } = {},
 ): Promise<CompactResult> {
-  const before = inspectContext(messages, tools, options.images, options.windowTokens);
+  const before = inspectContext(messages, tools, options.images, options.windowTokens, options.budgetTokens);
   const beforeTokens = before.estimatedTokens;
   const original: CompactResult = { messages, insight: before, beforeTokens };
   options.signal?.throwIfAborted();
   if (!options.manual && beforeTokens < before.thresholdTokens) return original;
 
-  // 自动压缩时先尝试零 LLM 成本微压缩（保留最近 5 组工具结果）；若已降到阈值以下直接返回
+  // 自动压缩时先尝试零 LLM 成本微压缩（保留最近 5 组工具结果）；
+  // 只有压到触发线的 85% 以下才短路返回，否则直接做一次完整摘要并落 checkpoint，避免贴线抖动打碎 Prompt Cache。
   if (!options.manual) {
     const micro = microcompactMessages(messages, tools, {
       windowTokens: options.windowTokens,
+      budgetTokens: options.budgetTokens,
       images: options.images,
     });
-    if (micro.clearedCount > 0 && micro.insight.estimatedTokens < before.thresholdTokens) {
+    const microTarget = Math.floor(before.thresholdTokens * MICROCOMPACT_TARGET_RATIO);
+    if (micro.clearedCount > 0 && micro.insight.estimatedTokens <= microTarget) {
       return {
         messages: micro.messages,
         insight: micro.insight,
@@ -334,7 +345,9 @@ export async function compactMessages(
   // 软目标（引导模型精炼）与硬上限（容忍模型轻微超写，避免因为多写几百字就打断整次压缩）分开设定；
   // 硬上限同时受 requestBudget * 0.5 约束，确保多块分片时下一块始终有足够空间容纳新记录。
   const targetBudget = Math.min(4000, Math.floor(before.windowTokens / 6));
-  const requestBudget = Math.min(before.thresholdTokens, before.windowTokens - targetBudget);
+  // 摘要请求的预算跟硬窗口走，不跟软预算走：软预算只是"什么时候开始压缩"的触发线，
+  // 一旦触发就应该尽量一次请求把整段历史摘要掉（分块会变成多次串行模型调用，更慢更贵）。
+  const requestBudget = Math.min(Math.floor(before.windowTokens * 0.8), before.windowTokens - targetBudget);
   const hardBudget = Math.max(
     targetBudget,
     Math.min(Math.max(targetBudget * 2, 8000), Math.floor(requestBudget * 0.5)),
@@ -412,18 +425,18 @@ export async function compactMessages(
     if (options.manual) throw new Error(`历史压缩失败：${failure}`);
     return { ...original, failure };
   }
-  const preservedUsers = formatPreservedUserQuotes(history, before.windowTokens);
+  const preservedUsers = formatPreservedUserQuotes(history, before.thresholdTokens);
   const summaryWithQuotes = preservedUsers
     ? `历史摘要（供参考）\n${preservedUsers}\n\n${summary}`
     : `历史摘要（供参考）\n${summary}`;
   let memory: ChatMessage = { role: 'assistant', content: summaryWithQuotes };
   let compacted = [...prefix.filter(keep), memory, ...messages.slice(cut)];
-  let insight = inspectContext(compacted, tools, options.images, before.windowTokens);
+  let insight = inspectContext(compacted, tools, options.images, before.windowTokens, before.budgetTokens);
   // 若附带原话后没有真正省下空间，则退回纯摘要
   if (preservedUsers && insight.estimatedTokens >= beforeTokens) {
     memory = { role: 'assistant', content: `历史摘要（供参考）\n${summary}` };
     compacted = [...prefix.filter(keep), memory, ...messages.slice(cut)];
-    insight = inspectContext(compacted, tools, options.images, before.windowTokens);
+    insight = inspectContext(compacted, tools, options.images, before.windowTokens, before.budgetTokens);
   }
   if (insight.estimatedTokens >= beforeTokens) return original;
   return { messages: compacted, insight, summary: memory.content, cut, beforeTokens };

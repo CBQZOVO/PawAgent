@@ -713,13 +713,24 @@ export function getContextReading(id: string, turnId: string, since?: number): C
     }
   }
   if (!row) return null;
-  const { usage, estimatedTokens, byCategory: rawCat } = JSON.parse(String(row.data));
+  const { usage, estimatedTokens, thresholdTokens, byCategory: rawCat } = JSON.parse(String(row.data));
   const byCategory = parseContextCategory(rawCat);
+  const budgetTokens = Number.isFinite(thresholdTokens) && thresholdTokens > 0 ? thresholdTokens : undefined;
   if (Number.isFinite(usage?.prompt) && Number.isFinite(usage?.completion)) {
-    return { tokens: usage.prompt, estimated: false, ...(byCategory ? { byCategory } : {}) };
+    return {
+      tokens: usage.prompt,
+      estimated: false,
+      ...(budgetTokens ? { budgetTokens } : {}),
+      ...(byCategory ? { byCategory } : {}),
+    };
   }
   return Number.isFinite(estimatedTokens)
-    ? { tokens: estimatedTokens, estimated: true, ...(byCategory ? { byCategory } : {}) }
+    ? {
+        tokens: estimatedTokens,
+        estimated: true,
+        ...(budgetTokens ? { budgetTokens } : {}),
+        ...(byCategory ? { byCategory } : {}),
+      }
     : null;
 }
 

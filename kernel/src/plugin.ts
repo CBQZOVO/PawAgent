@@ -53,6 +53,12 @@ export interface TurnSummary {
 export interface PawPlugin<TExecCtx extends ToolExecutionContext = ToolExecutionContext> {
   name: string;
   version?: string;
+  /**
+   * 该插件的工具默认按需加载：不常驻在工具清单里，模型用 tool_search 检索后才注入。
+   * 适合「平时用不到、偶尔才用」的工具族（如 k8s/docker 运维工具）——
+   * 它们的 schema 每个请求都要重发，常驻开销高但几乎不被调用。
+   */
+  deferTools?: boolean;
   tools?: PluginTool<TExecCtx>[];
   promptBlocks?: (ctx: PluginContext) => Promise<string | null | undefined> | string | null | undefined;
   subagentDirs?: string[];
@@ -110,6 +116,19 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
 
   hasTool(name: string): boolean {
     return this.tools.has(name);
+  }
+
+  /**
+   * 声明了 deferTools 的插件族下的全部工具名：它们不常驻在工具清单里，
+   * 只在模型用 tool_search 检索到之后才注入本轮上下文。
+   */
+  getDeferredToolNames(): string[] {
+    const out: string[] = [];
+    for (const plugin of this.plugins.values()) {
+      if (plugin.deferTools !== true) continue;
+      for (const tool of plugin.tools || []) out.push(tool.schema.name);
+    }
+    return out;
   }
 
   getTool(name: string): PluginTool<TExecCtx> | undefined {
@@ -188,7 +207,23 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
   async collectPromptBlocks(ctx: PluginContext = {}): Promise<string[]> {
     const blocks: string[] = [];
     for (const p of this.plugins.values()) {
-      if (!p.promptBlocks) continue;
+      // 延迟加载插件的 SOP 不进常驻系统提示，改在 tool_search 命中其工具时按需附带
+      if (p.deferTools === true || !p.promptBlocks) continue;
+      const b = await p.promptBlocks(ctx);
+      if (b && b.trim()) blocks.push(b.trim());
+    }
+    return blocks;
+  }
+
+  /** 按工具名反查对应延迟插件的 promptBlocks（供 tool_search 首次水合时按需注入，按插件去重） */
+  async collectDeferredPromptBlocks(toolNames: readonly string[], ctx: PluginContext = {}): Promise<string[]> {
+    if (!toolNames.length) return [];
+    const wanted = new Set(toolNames);
+    const blocks: string[] = [];
+    for (const p of this.plugins.values()) {
+      if (p.deferTools !== true || !p.promptBlocks) continue;
+      const hit = (p.tools || []).some((t) => wanted.has(t.schema.name));
+      if (!hit) continue;
       const b = await p.promptBlocks(ctx);
       if (b && b.trim()) blocks.push(b.trim());
     }
@@ -212,6 +247,8 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
     const pluginCtx = opts.pluginCtx ?? {};
     return {
       getSchemas: () => this.getSchemas(pluginCtx),
+      getDeferredToolNames: () => this.getDeferredToolNames(),
+      getPromptBlocksForTools: (names) => this.collectDeferredPromptBlocks(names, pluginCtx),
       execute: async (name, args, toolCallId, ctx) => {
         if (!isToolAllowed(name, ctx.allowedTools)) {
           return { tool_call_id: toolCallId, content: `工具 ${name} 不在本次运行的白名单里，已被拒绝`, isError: true };

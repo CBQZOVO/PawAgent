@@ -4,6 +4,15 @@
 
 export const CONTEXT_WINDOW_TOKENS = 1_000_000;
 
+/**
+ * 上下文软预算：估算上下文超过它就触发历史压缩。
+ *
+ * 和硬窗口（CONTEXT_WINDOW_TOKENS）分开的原因：硬窗口是模型能力的上限（很大），
+ * 软预算才是"我们希望对话上下文长到多大"。只有一个上限时压缩永远不会触发
+ * （实测 5 天内一次都没压缩过，上下文一路涨到 290K，首字等待被拖到 100s+）。
+ */
+export const CONTEXT_BUDGET_TOKENS = 128_000;
+
 /** 附着在单条消息上的多模态图片（仅内存请求态携带，不落盘） */
 export interface MessageImage {
   /** data:image/...;base64,... */
@@ -269,6 +278,7 @@ export interface ContextCategory {
 export interface ContextReading {
   tokens: number;
   estimated: boolean;
+  budgetTokens?: number;
   byCategory?: ContextCategory;
 }
 
@@ -308,7 +318,7 @@ export type AgentEvent =
   | { type: 'subagent_start'; id: string; toolCallId?: string; name: string; agentName: string; task: string }
   | { type: 'subagent_event'; id: string; event: AgentEvent }
   | { type: 'subagent_done'; id: string; status: SubagentStatus; summary: string;
-      seconds: number; rounds: number; tokens?: { prompt: number; completion: number } }
+      seconds: number; rounds: number; model?: string; tokens?: { prompt: number; completion: number } }
   // 内置浏览器：服务端 SSO 换票后只把最终 URL 给 UI，不把 token 写进模型上下文
   | { type: 'open_browser'; url: string; key?: string; partition?: string; title?: string }
   // 结构化提问：ask_user 命中即**暂停本轮**（后面没有 done，前端发起时不要等流结束）

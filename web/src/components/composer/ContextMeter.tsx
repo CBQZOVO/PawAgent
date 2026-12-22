@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRightLeft, Minimize2 } from 'lucide-react';
-import { CONTEXT_WINDOW_TOKENS, type ContextCategory, type ContextReading, type SessionUsage, type ViewMessage } from '@paw/shared';
+import { CONTEXT_BUDGET_TOKENS, type ContextCategory, type ContextReading, type SessionUsage, type ViewMessage } from '@paw/shared';
 import { getContextReading, getUsageApi } from '../../api/client';
 import { toChatMessages } from '../../lib/store';
 import Tips from '../Tips';
@@ -77,11 +77,14 @@ export default function ContextMeter({ sessionId, turn, messages, live, disabled
     const encoder = new TextEncoder();
     return toChatMessages(messages ?? []).reduce((sum, m) => sum + 4 + Math.ceil(encoder.encode(JSON.stringify(m)).length / 3), 0);
   }, [reading, turnId, saved, messages]);
-  const percent = (used ?? 0) / CONTEXT_WINDOW_TOKENS * 100;
+  // 量程优先用服务端实时透出的压缩触发线（支持 PAW_CONTEXT_BUDGET_TOKENS 覆盖），缺省回退默认软预算 128K
+  const budget = reading?.budgetTokens && reading.budgetTokens > 0 ? reading.budgetTokens : CONTEXT_BUDGET_TOKENS;
+  const budgetLabel = budget >= 1000 ? `${Math.round(budget / 1000)}K` : String(budget);
+  const percent = (used ?? 0) / budget * 100;
   const fraction = percent > 0 && percent < 0.1 ? '<0.1' : Number(percent.toFixed(1));
   const count = formatTokenCount(used ?? 0);
   const note = reading?.estimated ? '（估算）' : !reading && turnId ? '（按历史正文估算）' : '';
-  const label = used === null ? '正在读取上下文用量' : `${fraction}% · ${count} / ${CONTEXT_WINDOW_TOKENS / 1000}K 上下文已使用${note}`;
+  const label = used === null ? '正在读取上下文用量' : `${fraction}% · ${count} / ${budgetLabel} 上下文预算已使用${note}`;
   const canAct = !!sessionId && !!messages?.length && !disabled;
 
   const breakdown = useMemo(() => {
@@ -109,8 +112,8 @@ export default function ContextMeter({ sessionId, turn, messages, live, disabled
           role="meter"
           aria-label="上下文用量"
           aria-valuemin={0}
-          aria-valuemax={CONTEXT_WINDOW_TOKENS}
-          aria-valuenow={used === null ? undefined : Math.min(used, CONTEXT_WINDOW_TOKENS)}
+          aria-valuemax={budget}
+          aria-valuenow={used === null ? undefined : Math.min(used, budget)}
           aria-valuetext={label}
           onClick={() => setOpen((v) => !v)}
         >
@@ -127,7 +130,7 @@ export default function ContextMeter({ sessionId, turn, messages, live, disabled
           <div className="context-meter-stat">
             <span className="context-meter-big">{used === null ? '…' : `${fraction}%`}</span>
             {used !== null && (
-              <span className="context-meter-used">已使用 {count} / {CONTEXT_WINDOW_TOKENS / 1000}K{note}</span>
+              <span className="context-meter-used">已使用 {count} / {budgetLabel}{note}</span>
             )}
           </div>
           <div className="context-meter-segbar" aria-hidden="true">
