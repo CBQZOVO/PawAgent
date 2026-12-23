@@ -350,7 +350,7 @@ await atest('回归：用户同名配置不影响内置 code-review 主模型和
   assert.ok(reviewer);
   assert.equal(reviewer.model, undefined);
   assert.deepEqual([...reviewer.tools].sort(), [
-    'archive_list', 'archive_read', 'git_diff', 'git_log', 'git_status',
+    'analyze_code_impact', 'archive_list', 'archive_read', 'git_diff', 'git_log', 'git_status',
     'jar_explore', 'java_decompile', 'list_dir', 'load_skill', 'read_file', 'search_content', 'search_file',
   ]);
   assert.ok(!reviewer.tools.includes('write_file'));

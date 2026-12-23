@@ -7,6 +7,7 @@ import { isToolAllowed } from '@paw/kernel';
 import { mcpToolSchemas, executeMcpTool } from '../mcp.js';
 import { describeImage, modelCanSeeImages } from '../vision.js';
 import { loadSubagents } from '../agent/agents.js';
+import { LOGIC_REVIEW_PRESETS, resolveSubagentOutputSchema } from '../agent/logic-review.js';
 import { runSubagentTool } from '../agent/subagent.js';
 import { getSpawnedSessionDetail, listSpawnedSessions, spawnParallelSession } from '../spawn.js';
 import { getSession } from '../db.js';
@@ -155,16 +156,17 @@ export async function getAllToolSchemas(
   const defs = await loadSubagents(workspace);
   const subagentSchema: ToolSchema[] = defs.length ? [{
     name: 'subagent',
-    description: '把一个独立子任务交给子代理，它在自己的上下文里跑完只回报结论（不占你的上下文）。适合：大范围探查、几个方向并行研究、你只要结论不要全文的事。不适合：读一两个已知文件、改一处代码、需要跟用户来回确认的事。默认看不到当前对话（任务描述必须自包含）；fork=true 可继承上下文。同一轮发起多个 subagent 调用会并行执行（最多4个），互相独立的任务请一次发多个调用而不是逐个等。',
+    description: '把一个独立子任务交给子代理，它在自己的上下文里跑完只回报结论（不占你的上下文）。适合：大范围探查、几个方向并行研究、你只要结论不要全文的事。不适合：读一两个已知文件、改一处代码、需要跟用户来回确认的事。默认看不到当前对话（任务描述必须自包含）；fork=true 可继承上下文。同一轮发起多个 subagent 调用会并行执行（最多4个），互相独立的任务请一次发多个调用而不是逐个等。需要机器可读产物时传 output_schema（JSON Schema）或 output_schema_preset="logic-review"（逻辑审查门禁产物 logic-review.json）。',
     parameters: {
       type: 'object',
       properties: {
         subagent_name: { type: 'string', enum: defs.map((d) => d.name), description: '要调用的子代理名' },
         description: { type: 'string', description: '3-5 个词的短名，用于界面显示' },
-        prompt: { type: 'string', description: '完整、自包含的任务说明：要做什么、在哪做（路径）、交付什么、已知的线索' },
+        prompt: { type: 'string', description: '完整、自包含的任务说明：要做什么、在哪做（路径）、交付什么、已知的线索；逻辑审查类任务要写清 diff 基准（base_commit 或基线分支）与模式（mr/local/gate）' },
         thoroughness: { type: 'string', enum: ['quick', 'medium', 'very thorough'], description: '探查彻底程度（quick / medium / very thorough），仅作为深度提示，不限制轮次预算。默认 medium' },
         fork: { type: 'boolean', description: 'true=继承主对话已完成的上下文（适合"基于刚才的讨论去深挖"）；默认 false=独立上下文，任务描述必须自包含' },
         output_schema: { type: 'object', description: '可选 JSON Schema：要求子代理最终用 structured_output 工具提交结构化结果（适合需要机器可读产出的任务）' },
+        output_schema_preset: { type: 'string', enum: [...LOGIC_REVIEW_PRESETS], description: '可选：直接套用内置 JSON Schema 预设（logic-review = 逻辑审查门禁产物 logic-review.json，维度安全/逻辑/基础设施/规范，严重度 P0/P1/P2/待验证）。与 output_schema 二选一，同传时以 output_schema 为准' },
         summary: { type: 'string', description: '用简体中文简述本次派活的目的，20字以内' },
       },
       required: ['subagent_name', 'prompt'],
@@ -246,7 +248,15 @@ export async function executeTool(
     if (!ctx.gateway) {
       return { tool_call_id: toolCallId, content: 'subagent 缺少网关配置', isError: true };
     }
-    return await runSubagentTool(args as never, toolCallId, {
+    // output_schema_preset 只是省去主代理手抄一份 JSON Schema：解析成实际 schema 后再派给子代理。
+    // 显式传了 output_schema 就以它为准，避免两个来源打架时静默覆盖。
+    const subagentArgs: Record<string, unknown> = { ...args };
+    const resolvedSchema = resolveSubagentOutputSchema({
+      output_schema: subagentArgs.output_schema,
+      output_schema_preset: subagentArgs.output_schema_preset,
+    });
+    if (resolvedSchema) subagentArgs.output_schema = resolvedSchema;
+    return await runSubagentTool(subagentArgs as never, toolCallId, {
       cfg: ctx.gateway,
       workspace: ctx.workspace,
       parentSignal: ctx.signal,

@@ -106,6 +106,20 @@ model: inherit
 - **结构化输出与落库**：支持 `output_schema` JSON Schema 校验；执行过程实时透传到父对话卡片，并以 `source: 'subagent'` 持久化到 SQLite 供随时点开复查。
 - **jar/class 阅读**：`java_decompile` 默认用随包内置的 CFR（`server/vendor/cfr-0.152.jar`）反编译出 Java 源码；`mode=bytecode` 时改用本机 JDK 的 javap。子进程走 `execFile` 不经 shell，JDK 从 PATH / `JAVA_HOME` / 标准安装目录解析。
 
+### 逻辑审查（logic review）
+
+`code-review` 子代理按「定基准 → 装规则 → 需求验收 → 质量四维 → 分级产出」跑，产出的结论既能直接读，也能喂门禁：
+
+| 环节 | 做法 |
+| --- | --- |
+| diff 基准 | **MR 模式**以 `base_commit` 为基准（`git_diff` 传 `commit="<base>..<head>"`）；**本地模式**按 `test` → `master` → `main` 取基线分支对比当前分支。基准取不到时判「证据不足」，不拿工作区 diff 顶包 |
+| 审查规则 | 优先 `load_skill` 载入项目/团队的 bug 模式规则包，其次读仓库规范文件（`AGENTS.md`、`docs/`、lint 配置），都没有才用内置四维度清单兜底 |
+| 推理方式 | 沿调用链逐函数分析语义影响：`analyze_code_impact`（dependents）+ `search_content` 找直接调用方，再向上追到入口，逐个调用方判断「语义是否变、方向如何、谁会感知」 |
+| 四个维度 | 安全（注入 / 越权 / 反序列化 / 敏感日志 / 空值陷阱）、逻辑（语义反转、游标分页边界、TOCTOU 竞态、数据契约、死代码）、基础设施（全量同步 checkpoint、BSON 16MB 上限、暂停恢复竞态、多实例 token、资源并发）、规范（仓库规范文件明写的条目） |
+| 分级 | `P0 阻断` / `P1 应修` / `P2 建议` / `待验证`，每条发现给全「文件:行号 → 最小触发条件 → 实际后果 → 最小修复建议」 |
+
+门禁模式（`mode=gate`）下子代理只提交结构化结果，不追问、不改码、不跑测试。产物结构由 [`server/src/agent/logic-review.ts`](../server/src/agent/logic-review.ts) 里的 `LOGIC_REVIEW_SCHEMA` 固定（`mode`/`base`/`head`/`verdict`/`summary`/`findings[]`/`uncovered[]`，维度与严重度走枚举），派单时用 `output_schema_preset: "logic-review"` 即可套用，不必手抄 Schema。
+
 ---
 
 ## 6. 本机数据目录与环境变量
