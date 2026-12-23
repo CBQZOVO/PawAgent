@@ -123,4 +123,29 @@ test('Markdown 预览支持行内/块级 KaTeX 且不影响安全过滤', () => 
   assert.ok(html.includes('$100-$200'), '金额区间不被误伤');
 });
 
+test('回归：同行 <details> <summary><b>...</b></summary> 包裹 Markdown 列表与 KaTeX 公式正常折叠渲染', () => {
+  const md = [
+    '<details> <summary><b>点击展开参考答案</b></summary>',
+    '',
+    '**第一道**',
+    '',
+    '1. 项。',
+    '2. 原子公式。',
+    '',
+    '$$',
+    '9 \\times 27 \\times 8 = \\boxed{1944}',
+    '$$',
+    '',
+    '</details>',
+  ].join('\n');
+  const html = render(md);
+  assert.match(html, /<details>/);
+  assert.match(html, /<summary><b>点击展开参考答案<\/b><\/summary>/);
+  assert.match(html, /<strong>第一道<\/strong>/);
+  assert.match(html, /<ol>/);
+  assert.match(html, /class="katex"/);
+  assert.ok(!html.includes('&#x3C;details') && !html.includes('&lt;details'), '<details> 不应被当成纯文本输出');
+  assert.ok(!html.includes('&lt;/details&gt;') && !html.includes('&#x3C;/details'), '</details> 不应被当成纯文本输出');
+});
+
 console.log(`\n${pass}/${total} 通过`);

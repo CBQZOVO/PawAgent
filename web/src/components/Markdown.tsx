@@ -3,15 +3,19 @@ import { ShieldAlert } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
+import rehypeRaw from 'rehype-raw';
+import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
+import { mdSchema } from '../lib/markdown-schema';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../lib/markdown-math';
 import { splitSystemNotices } from '../lib/markdown-notices';
 import { mermaidComponents } from './MermaidBlock';
 import 'katex/dist/katex.min.css';
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkMathGuard];
-// strict: false 允许公式里直接出现中文（如 \frac{检出相关}{检出总数}）而不刷控制台警告
-const REHYPE_PLUGINS: any[] = [[rehypeKatex, { strict: false }]];
+// 顺序要紧：先 raw 解析 <details>/<summary>/<br> 等常见安全 HTML，再按 GitHub 白名单 sanitize 防 XSS，
+// 最后由 KaTeX 渲染经白名单放行的 math-inline / math-display 节点（strict: false 允许公式内含中文）。
+const REHYPE_PLUGINS: any[] = [rehypeRaw, [rehypeSanitize, mdSchema], [rehypeKatex, { strict: false }]];
 
 /**
  * 聊天消息的 Markdown 渲染（GFM 表格/任务列表 + LaTeX 公式 + Mermaid 图）。

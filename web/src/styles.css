@@ -2420,6 +2420,85 @@ button { font-family: inherit; cursor: pointer; }
 }
 .answer blockquote > p:first-child { margin-top: 0; }
 .answer blockquote > p:last-child { margin-bottom: 0; }
+/* 折叠块（<details>/<summary>）：参考答案、补充推导等默认收起，点击展开 */
+.answer details {
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.answer details:hover {
+  border-color: color-mix(in srgb, var(--brand) 28%, var(--line));
+}
+.answer details[open] {
+  box-shadow: 0 2px 10px rgb(15 23 42 / 4%);
+}
+.answer details > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--soft) 72%, var(--bg));
+  user-select: none;
+  transition: background-color .15s ease, color .15s ease;
+}
+.answer details > summary::-webkit-details-marker { display: none; }
+.answer details > summary::marker { content: ''; }
+.answer details > summary::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-right: 1.8px solid var(--text-secondary);
+  border-bottom: 1.8px solid var(--text-secondary);
+  transform: rotate(-45deg);
+  transition: transform .18s ease, border-color .15s ease;
+}
+.answer details > summary:hover {
+  background: color-mix(in srgb, var(--brand-soft) 55%, var(--soft));
+  color: var(--brand);
+}
+.answer details > summary:hover::before,
+.answer details[open] > summary::before {
+  border-color: var(--brand);
+}
+.answer details[open] > summary {
+  border-bottom: 1px solid var(--line-light);
+  background: color-mix(in srgb, var(--brand-soft) 35%, var(--soft));
+}
+.answer details[open] > summary::before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+.answer details > summary b,
+.answer details > summary strong {
+  font-weight: 600;
+}
+.answer details > :not(summary) {
+  margin-left: 16px;
+  margin-right: 16px;
+}
+.answer details > summary + * { margin-top: 14px; }
+.answer details > :last-child:not(summary) { margin-bottom: 14px; }
+.answer details > pre { margin-left: 16px; margin-right: 16px; }
+.answer details > table { width: calc(100% - 32px); }
+.answer kbd {
+  font-family: var(--font-mono); font-size: .84em;
+  padding: 2px 6px; border: 1px solid var(--line); border-bottom-width: 2px;
+  border-radius: 5px; background: var(--soft); color: var(--ink);
+}
+.answer mark {
+  background: #fef08a; color: var(--ink);
+  padding: 0 4px; border-radius: 4px;
+}
 /* 系统校正提示条：内核防幻觉守卫作废上一段不可信正文并触发重述时渲染，视觉上明确区别于助手正文 */
 .sys-correction-notice {
   display: flex; align-items: flex-start; gap: 9px;
