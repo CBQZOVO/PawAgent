@@ -11,7 +11,7 @@ import { applyEventsToMessage, applyToolDone, createEventBuffer, interleavePermi
 import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { formatMessageTime, formatMessageTimeFull } from '../src/lib/tool-execution.js';
 import { resolveStickOnScroll } from '../src/hooks/useStickToBottom.js';
-import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
+import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveRewindModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
 
 let pass = 0;
 const test = (label: string, fn: () => void) => {
@@ -391,6 +391,25 @@ test('回归：重开 Agent 冷启动与切换历史会话时记住上次使用�
     if (prev) g.localStorage = prev;
     else delete g.localStorage;
   }
+});
+
+test('回归：停止后编辑气泡并切换模型/渠道重发时必须使用新选模型，而不是沿用原消息旧模型', () => {
+  const originalMsg = { model: 'glm-5.3-flash', modelChannel: '渠道A' };
+  // 切换为新模型时，不得被原消息里的 glm-5.3-flash 覆盖
+  assert.deepEqual(
+    resolveRewindModel({ model: 'gpt-6.3-astra' }, originalMsg),
+    { model: 'gpt-6.3-astra' },
+  );
+  // 同模型切换渠道时也必须使用新渠道
+  assert.deepEqual(
+    resolveRewindModel({ model: 'glm-5.3-flash', modelChannel: '渠道B' }, originalMsg),
+    { model: 'glm-5.3-flash', modelChannel: '渠道B' },
+  );
+  // 仅当当前未选中任何模型时才回退到原消息模型
+  assert.deepEqual(
+    resolveRewindModel({ model: '' }, originalMsg),
+    { model: 'glm-5.3-flash', modelChannel: '渠道A' },
+  );
 });
 
 test('回归：权限卡插在触发它的工具块后面，不被后续工具顶到底部', () => {

@@ -119,6 +119,19 @@ export function lastMessageModel(messages?: readonly ViewMessage[]): StoredModel
   return undefined;
 }
 
+/**
+ * 编辑/重新发送时优先使用当前已选模型（用户在停止并编辑重发前切换模型或渠道应立即生效）；
+ * 仅当当前尚未选定模型时，才回退到原消息记录的模型。
+ */
+export function resolveRewindModel(
+  current: ModelChoice,
+  msg?: { model?: string; modelChannel?: string },
+): ModelChoice {
+  if (current.model) return modelChoice(current);
+  if (msg?.model) return modelChoice({ model: msg.model, modelChannel: msg.modelChannel });
+  return modelChoice(current);
+}
+
 /** 按优先级挑第一个仍在可用列表里的模型；列表未就绪或全不可用时返回 fallback */
 export function resolvePreferredModel(
   candidates: readonly (StoredModel | null | undefined)[],

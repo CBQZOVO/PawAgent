@@ -9,7 +9,7 @@ import { createEventBuffer, isSubagentSessionRunning, stopRunningSubagents, widg
 import { clearAttachments, createDbContextAttachment, switchSessionDraft, type SessionDraft } from './lib/attachments';
 import { filesFromDataTransfer, hasDroppedFiles } from './lib/dnd-files';
 import { extractSkillRefs } from './lib/skill-refs';
-import { modelChoice, type ModelChoice, lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
+import { modelChoice, type ModelChoice, lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveRewindModel, saveLastModel, saveSessionModels, toChatMessages } from './lib/store';
 import { useAttachments } from './hooks/useAttachments';
 import { useSessions } from './hooks/useSessions';
 import Composer, { type BtwState, type QueuedMessage } from './components/Composer';
@@ -1390,7 +1390,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       // 编辑的正好是本会话第一条用户消息时，标题跟着改
       title: kept.some((m) => m.role === 'user') ? x.title : titleFromText(text),
     } : x));
-    await dispatch(text, modelChoice(lastMessageModel([msg]) ?? choice), useAtts, msg.skillIds || [], sid, undefined, undefined, kept, msg.connectionCode, undefined, undefined, undefined, msg.mcpServer);
+    // 优先使用当前已选模型（读 modelRef 避免 MessageRow.memo 忽略回调引用时读到切换模型/渠道前的旧闭包）
+    await dispatch(text, resolveRewindModel(modelRef.current, msg), useAtts, msg.skillIds || [], sid, undefined, undefined, kept, msg.connectionCode, undefined, undefined, undefined, msg.mcpServer);
     return true;
   };
 
@@ -1473,7 +1474,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
       });
       return marked ? { ...s, messages, updatedAt: Date.now() } : s;
     }));
-    await dispatch(text, choice, [], [], sid);
+    await dispatch(text, modelRef.current, [], [], sid);
     return true;
   };
 
