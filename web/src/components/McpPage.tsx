@@ -326,6 +326,8 @@ export default function McpPage() {
   };
 
   const applySave = async (name: string, originalName: string | undefined, config: McpServerConfig) => {
+    // 确认即立刻收起上层确认弹窗，让下层表单的「保存中…」与失败提示立即可见、不再被挡住
+    setTrustAsk(null);
     setFormErr('');
     setSaving(true);
     try {
@@ -341,7 +343,6 @@ export default function McpPage() {
       }
       applyStatus(d);
       setDraft(null);
-      setTrustAsk(null);
     } catch (e) {
       setFormErr((e as Error).message || '保存失败');
     } finally {
@@ -380,6 +381,7 @@ export default function McpPage() {
   const confirmDelete = async () => {
     const target = deletingName;
     if (!target) return;
+    setDeletingName(null);
     setFormErr('');
     try {
       const r = await fetch(`/api/mcp/${encodeURIComponent(target)}`, { method: 'DELETE' });
@@ -387,7 +389,6 @@ export default function McpPage() {
       if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
       applyStatus(d);
       if (active === target) setActive(null);
-      setDeletingName(null);
     } catch (e) {
       setFormErr(`删除失败：${(e as Error).message}`);
     }
@@ -507,8 +508,8 @@ export default function McpPage() {
       {active && (() => {
         const v = views.find((x) => x.name === active);
         return (
-          <div className="modal-backdrop" onClick={() => setActive(null)}>
-            <div className="modal mcp-detail" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-backdrop">
+            <div className="modal mcp-detail">
               <div className="modal-head">
                 <span><Server size={15} /> {active} · 工具列表</span>
                 <button onClick={() => setActive(null)}><X size={15} /></button>
@@ -565,8 +566,8 @@ export default function McpPage() {
       })()}
 
       {importModal && (
-        <div className="modal-backdrop" onClick={() => { if (!importing) setImportModal(false); }}>
-          <div className="modal mcp-form-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal mcp-form-modal">
             <div className="modal-head">
               <span><Download size={15} /> 批量导入 MCP 配置（JSON）</span>
               <button disabled={importing} onClick={() => setImportModal(false)}><X size={15} /></button>
@@ -644,8 +645,8 @@ export default function McpPage() {
       )}
 
       {draft && (
-        <div className="modal-backdrop" onClick={() => { if (!saving) setDraft(null); }}>
-          <div className="modal mcp-form-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal mcp-form-modal">
             <div className="modal-head">
               <span><Plug size={15} /> {draft.originalName ? `编辑 MCP · ${draft.originalName}` : '新增 MCP 服务'}</span>
               <button disabled={saving} onClick={() => setDraft(null)}><X size={15} /></button>

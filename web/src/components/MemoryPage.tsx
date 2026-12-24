@@ -377,8 +377,8 @@ export default function MemoryPage() {
       </div>
 
       {editing && (
-        <div className="modal-backdrop" onClick={() => setEditing(null)}>
-          <div className="modal mem-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal mem-modal">
             <div className="modal-head">
               <span>{editing.kind === 'memory' ? (editing.id ? '编辑记忆' : '新建记忆') : '编辑工作日志'}</span>
               <button className="skill-detail-close" onClick={() => setEditing(null)} title="关闭（Esc）"><X size={16} /></button>
@@ -445,8 +445,8 @@ export default function MemoryPage() {
         </div>
       )}
       {conflict && (
-        <div className="modal-backdrop" onClick={() => setConflict(null)}>
-          <div className="modal confirm-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal confirm-modal">
             <h3 className="confirm-title">已存在同名记忆</h3>
             <p className="confirm-text">「{conflict.existingTitle}」已存在，旧内容：{conflict.existingContent.slice(0, 240)}</p>
             <div className="confirm-actions">

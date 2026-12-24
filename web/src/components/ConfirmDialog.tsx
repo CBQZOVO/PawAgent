@@ -10,8 +10,8 @@ export default function ConfirmDialog({ title, body, confirmText, cancelText = '
   onConfirm: () => void;
 }) {
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
-      <div className="modal confirm-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal confirm-modal">
         <button className="confirm-close" onClick={onCancel} aria-label="关闭"><X size={18} /></button>
         <h3 className="confirm-title">{title}</h3>
         <p className="confirm-text">{body}</p>

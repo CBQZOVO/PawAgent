@@ -65,4 +65,13 @@ test('happy：MCP 卡片与服务标签的样式已就位', () => {
   assert.match(css, /\.msg-skill-chip\.is-mcp\s*\{/, '消息气泡上的 MCP chip 要有样式');
 });
 
+test('回归：MCP 工具卡片不复用 McpPage 的 .mcp-card 类名，避免被外层 padding 包出白边', () => {
+  const html = renderCard({
+    id: 'c3', name: 'heimdall__namespace_list', ok: false,
+    output: '403 Forbidden',
+  });
+  assert.match(html, /class="tool-card mcp-tool-card"/);
+  assert.ok(!/\bmcp-card\b/.test(html), '不得挂载会与 McpPage 冲突的 .mcp-card');
+});
+
 console.log(`\nmcp-card tests: ${pass}/${total} passed`);

@@ -239,8 +239,8 @@ export default function PluginsPage() {
       </div>
 
       {activeItem && (
-        <div className="modal-backdrop" onClick={() => setActiveKey(null)}>
-          <div className="modal mcp-detail" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal mcp-detail">
             <div className="modal-head">
               <span><Package size={15} /> {activeItem.name}{activeItem.version ? ` v${activeItem.version}` : ''}</span>
               <button onClick={() => setActiveKey(null)}><X size={15} /></button>

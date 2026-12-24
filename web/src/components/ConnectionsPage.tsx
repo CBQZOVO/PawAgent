@@ -190,8 +190,8 @@ function ProbeDialog({ conn, onClose }: { conn: ConnView; onClose: () => void })
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal probe-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal probe-modal">
         <div className="modal-head">
           <span><Zap size={15} /> 连接检测 · {conn.name}</span>
           <button onClick={onClose}><X size={15} /></button>
@@ -511,8 +511,8 @@ export default function ConnectionsPage() {
       </div>
 
       {draft && (
-        <div className="modal-backdrop" onClick={() => setDraft(null)}>
-          <div className="modal conn-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal conn-modal">
             <div className="modal-head">
               <span><Link2 size={15} /> {editingExisting ? `编辑 ${draft.name || draft.code}` : '新增系统连接'}</span>
               <button onClick={() => setDraft(null)}><X size={15} /></button>

@@ -104,8 +104,8 @@ export default function WorktreeMergeModal({
     && (preview.ahead > 0 || (preview.wtDirty && autoCommitDirty));
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal wt-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal wt-modal">
         <div className="wt-modal-head">
           <div className="wt-modal-title">
             <GitMerge size={16} />

@@ -426,8 +426,8 @@ export default function CredentialsPage() {
       </div>
 
       {draft && (
-        <div className="modal-backdrop" onClick={() => setDraft(null)}>
-          <div className="modal conn-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal conn-modal">
             <div className="modal-head">
               <span>
                 <TypeIcon type={draft.type} /> {editingExisting ? `编辑 ${draft.name || draft.code}` : '新增凭证'}

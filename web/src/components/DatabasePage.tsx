@@ -990,8 +990,8 @@ export default function DatabasePage({ onManageCredentials, onSendToChat }: Prop
 
       {/* 高危 SQL 二次确认弹窗（EXPLAIN 预检 + 风险规则） */}
       {pendingConfirm && (
-        <div className="modal-mask" onClick={() => setPendingConfirm(null)}>
-          <div className="modal db-confirm-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-mask">
+          <div className="modal db-confirm-modal">
             <div className="db-confirm-head">
               <AlertTriangle size={17} className="db-warn-icon" />
               <h3>检测到高危 SQL 操作，请二次确认</h3>

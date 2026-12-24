@@ -31,7 +31,8 @@ export default function McpCard({ tool, busy, stopped }: CardProps) {
   const split = splitMcpToolName(tool.name);
 
   return (
-    <div className={'tool-card mcp-card' + (open ? ' open' : '')}>
+    // 不要用 .mcp-card：该类名已被 McpPage 服务网格卡片占用（带 padding: 15px 16px + 白色底），会给工具卡包出一圈白边
+    <div className={'tool-card mcp-tool-card' + (open ? ' open' : '')}>
       <button className="tool-head" onClick={() => setOpen((v) => !v)}>
         <ToolStatusDot ok={tool.ok} done={done} running={running} interrupted={interrupted} />
         <Plug size={13} className="mcp-icon" />

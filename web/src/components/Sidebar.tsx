@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, CheckSquare, ChevronDown, Clock, Compass,
@@ -17,6 +17,7 @@ import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
 import { groupTasksByWorkspace, summarizeTaskCounts, type SessionTaskStatus } from '../lib/task-board';
 import { buildInboxItems, type InboxItemKind } from '../lib/inbox';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
+import { computeFloatingMenuPosition, type FloatingAnchor } from '../lib/floating-menu';
 
 /** 侧栏宽度：Agent 默认 304px；IDE 模式固定 360px 起步，可拖到 440px */
 const SIDE_DEFAULT_WIDTH = 304;
@@ -206,7 +207,7 @@ function Sidebar({
   const [searchHits, setSearchHits] = useState<SessionSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [menu, setMenu] = useState<{ key: string; left: number; top: number } | null>(null);
+  const [menu, setMenu] = useState<{ key: string; anchor: FloatingAnchor; left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const closeMenu = () => setMenu(null);
@@ -214,14 +215,28 @@ function Sidebar({
     e.stopPropagation();
     if (menu?.key === key) { setMenu(null); return; }
     const r = e.currentTarget.getBoundingClientRect();
-    const menuH = key.startsWith('session:') ? 240 : 56;
-    const openUp = r.bottom + 4 + menuH > window.innerHeight - 8;
-    setMenu({
-      key,
-      left: Math.max(8, Math.min(r.right - 180, window.innerWidth - 188)),
-      top: openUp ? Math.max(8, r.top - menuH - 4) : r.bottom + 4,
-    });
+    const anchor: FloatingAnchor = { top: r.top, bottom: r.bottom, right: r.right };
+    const estH = key.startsWith('session:') ? 380 : 56;
+    const pos = computeFloatingMenuPosition(
+      anchor,
+      { width: 180, height: estH },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    setMenu({ key, anchor, ...pos });
   };
+  // 按真实渲染高度在绘制前精确校准菜单位置，避免菜单项增减后仍被窗口底部裁切
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const next = computeFloatingMenuPosition(
+      menu.anchor,
+      { width: rect.width || 180, height: rect.height },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    if (Math.abs(next.left - menu.left) > 0.5 || Math.abs(next.top - menu.top) > 0.5) {
+      setMenu((prev) => (prev && prev.key === menu.key ? { ...prev, ...next } : prev));
+    }
+  }, [menu?.key]);
   useEffect(() => {
     if (!menu) return;
     const onDown = (e: globalThis.MouseEvent) => {

@@ -1750,6 +1750,50 @@ button { font-family: inherit; cursor: pointer; }
 .simple-badge.is-skill { color: #6d28d9; background: #f3e8ff; }
 .simple-badge.is-vision { color: #0f766e; background: #ccfbf1; }
 .simple-badge.is-mcp { color: #1d4ed8; background: #dbeafe; }
+.simple-badge.is-tool-search { color: #0369a1; background: #e0f2fe; }
+/* tool_search 工具卡：标题栏关键词 + 命中计数，展开后结构化列出按需加载的工具 */
+.ts-icon { color: #0284c7; flex: 0 0 auto; }
+.ts-query-pill {
+  min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 11.5px;
+  color: var(--text-regular); background: rgb(15 23 42 / 4.5%);
+  padding: 1px 7px; border-radius: 5px;
+}
+.ts-count-pill {
+  flex: 0 0 auto; font-size: 11.5px; font-weight: 500;
+  color: #15803d; background: #dcfce7;
+  padding: 1px 7px; border-radius: 999px;
+}
+.ts-count-pill.is-empty { color: var(--text-secondary); background: var(--soft); }
+.ts-list {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; background: #fff;
+  max-height: 300px; overflow-y: auto;
+  border-top: 1px solid var(--line-light);
+}
+.ts-item {
+  padding: 7px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--soft) 65%, #fff);
+  border: 1px solid var(--line-light);
+  transition: border-color .14s ease, background-color .14s ease;
+}
+.ts-item:hover {
+  border-color: color-mix(in srgb, var(--brand) 24%, var(--line));
+  background: color-mix(in srgb, var(--brand-soft) 30%, #fff);
+}
+.ts-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ts-item-name {
+  font-family: var(--font-mono); font-size: 12.5px; font-weight: 600;
+  color: var(--ink); background: none; padding: 0;
+}
+.ts-item-desc {
+  margin: 4px 0 0; font-size: 12.5px; line-height: 1.55;
+  color: var(--text-secondary); word-break: break-word;
+}
+.ts-empty {
+  padding: 10px 14px; font-size: 12.5px; color: var(--text-secondary);
+  background: #fff; border-top: 1px solid var(--line-light);
+}
 /* MCP 工具卡：标出是哪个 MCP 服务干的（工具条上与服务名、工具名并列） */
 .mcp-icon { color: #2563eb; flex: 0 0 auto; }
 .mcp-server-pill {
@@ -3619,6 +3663,7 @@ button { font-family: inherit; cursor: pointer; }
 /* 行尾更多菜单：portal 到 body，fixed 定位由组件计算 */
 .row-menu {
   position: fixed; z-index: 200; width: 180px; background: #fff;
+  max-height: calc(100vh - 16px); overflow-y: auto;
   border: 1px solid var(--line); border-radius: 10px; padding: 5px;
   box-shadow: 0 8px 28px rgb(23 36 59 / 12%);
 }

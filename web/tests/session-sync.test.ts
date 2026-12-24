@@ -12,6 +12,8 @@ import { browserTabAfterClose } from '../src/components/BrowserPanel.js';
 import { formatMessageTime, formatMessageTimeFull } from '../src/lib/tool-execution.js';
 import { resolveStickOnScroll } from '../src/hooks/useStickToBottom.js';
 import { lastMessageModel, loadLastModel, loadSessionModels, resolvePreferredModel, resolveRewindModel, resolveSessionModel, saveLastModel, saveSessionModels } from '../src/lib/store.js';
+import { computeFloatingMenuPosition } from '../src/lib/floating-menu.js';
+import { parseToolSearchOutput } from '../src/lib/tool-search-view.js';
 
 let pass = 0;
 const test = (label: string, fn: () => void) => {
@@ -410,6 +412,66 @@ test('回归：停止后编辑气泡并切换模型/渠道重发时必须使用�
     resolveRewindModel({ model: '' }, originalMsg),
     { model: 'glm-5.3-flash', modelChannel: '渠道A' },
   );
+});
+
+test('回归：侧栏底部会话菜单高度超过剩余视口时自动向上翻转，不裁切末尾的删除按钮', () => {
+  // 模拟 9 项会话菜单（实际高 380px），按钮距底部仅剩 280px（此前写死 240px 误判为放得下而向下裁切）
+  const flipped = computeFloatingMenuPosition(
+    { top: 492, bottom: 520, right: 240 },
+    { width: 180, height: 380 },
+    { width: 1200, height: 800 },
+  );
+  assert.equal(flipped.top, 492 - 4 - 380, '下方放不下且上方放得下时应贴按钮上方展开');
+  assert.ok(flipped.top >= 8 && flipped.top + 380 <= 800 - 8, '菜单整体必须完整落在视口内');
+
+  // 下方空间充足时正常向下展开
+  const down = computeFloatingMenuPosition(
+    { top: 100, bottom: 128, right: 240 },
+    { width: 180, height: 380 },
+    { width: 1200, height: 800 },
+  );
+  assert.equal(down.top, 132);
+
+  // 极矮视口上下都放不下时，钳制在视口内避免顶出或底出
+  const cramped = computeFloatingMenuPosition(
+    { top: 200, bottom: 228, right: 240 },
+    { width: 180, height: 380 },
+    { width: 1200, height: 320 },
+  );
+  assert.equal(cramped.top, 8);
+});
+
+test('happy：tool_search 输出解析拆分 MCP 服务名、剥离重复前缀并忽略尾部 SOP 块', () => {
+  const sample = [
+    '已加载 2 个新工具（共命中 2 个，下一轮可直接调用）：',
+    '- heimdall__deployment_create: [heimdall] 按 YAML 创建 Deployment。',
+    '- k8s_get: 查询集群资源',
+    '',
+    '<devops-k8s-sop>',
+    '排查 Pod 问题按顺序：k8s_get → k8s_describe',
+    '</devops-k8s-sop>',
+  ].join('\n');
+  const parsed = parseToolSearchOutput(sample);
+  assert.equal(parsed.loadedCount, 2);
+  assert.equal(parsed.matchedCount, 2);
+  assert.equal(parsed.items.length, 2);
+  assert.deepEqual(parsed.items[0], {
+    fullName: 'heimdall__deployment_create',
+    server: 'heimdall',
+    displayName: 'deployment_create',
+    description: '按 YAML 创建 Deployment。',
+  });
+  assert.deepEqual(parsed.items[1], {
+    fullName: 'k8s_get',
+    server: undefined,
+    displayName: 'k8s_get',
+    description: '查询集群资源',
+  });
+
+  const empty = parseToolSearchOutput('未找到与「foo」匹配的延迟工具（共 29 个延迟工具可用）。');
+  assert.equal(empty.matchedCount, 0);
+  assert.equal(empty.items.length, 0);
+  assert.match(empty.emptyMessage ?? '', /未找到/);
 });
 
 test('回归：权限卡插在触发它的工具块后面，不被后续工具顶到底部', () => {

@@ -68,8 +68,8 @@ export default function SkillsPage() {
       </div>
 
       {active && (
-        <div className="modal-backdrop" onClick={() => setActive(null)}>
-          <div className="modal skill-detail" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal skill-detail">
             <div className="modal-head">
               <span>技能详情</span>
               <button className="skill-detail-close" onClick={() => setActive(null)} title="关闭（Esc）"><X size={18} /></button>

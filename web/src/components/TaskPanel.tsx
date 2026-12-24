@@ -364,8 +364,8 @@ export default function TaskPanel({ onClose, onRunInChat, embedded = false }: {
 
   if (embedded) return <div className="task-panel-embedded">{content}</div>;
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal task-panel" onClick={(e) => e.stopPropagation()}>{content}</div>
+    <div className="modal-backdrop">
+      <div className="modal task-panel">{content}</div>
     </div>
   );
 }

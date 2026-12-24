@@ -34,8 +34,8 @@ export default function ExportPdfModal({
   const multi = request.sessionIds.length > 1;
 
   return (
-    <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
-      <div className="modal wt-modal pdf-export-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal wt-modal pdf-export-modal">
         <div className="wt-modal-head">
           <span className="wt-modal-title">
             <FileDown size={15} />
