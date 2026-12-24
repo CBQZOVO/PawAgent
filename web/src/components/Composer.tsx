@@ -51,7 +51,7 @@ export default function Composer({
   queuedMessages = [], onSteerQueued, onInterruptSendQueued, onEditQueued, onDeleteQueued,
   onInput, onAddFiles, onRemoveFile, onSkillPaste, onRestoreAttachment,
   onToggleSkill, onClearSkills,
-  onToggleModel, onCloseModel, onModelSearch, onSelectModel, onSend, onStop,
+  onToggleModel, onCloseModel, onModelSearch, onSelectModel, onOpenModelConfig, onOpenLocalClis, onSend, onStop,
 }: {
   input: string;
   attachments: Attachment[];
@@ -118,6 +118,8 @@ export default function Composer({
   onCloseModel: () => void;
   onModelSearch: (s: string) => void;
   onSelectModel: (id: string, modelChannel?: string) => void;
+  onOpenModelConfig?: () => void;
+  onOpenLocalClis?: () => void;
   onSend: (text: string) => void;
   onStop: () => void;
 }) {
@@ -618,7 +620,7 @@ export default function Composer({
               disabled={busy || compacting} onCompact={onCompact} onHandoff={onHandoff} />
             <ModelMenu
               model={model} modelChannel={modelChannel} models={models} open={modelMenu} search={modelSearch} refreshing={modelsRefreshing}
-              onToggle={onToggleModel} onClose={onCloseModel} onSearch={onModelSearch} onSelect={onSelectModel}
+              onToggle={onToggleModel} onClose={onCloseModel} onSearch={onModelSearch} onSelect={onSelectModel} onOpenConfig={onOpenModelConfig} onOpenLocalClis={onOpenLocalClis}
             />
             <div className="composer-submit">
               {busy ? (

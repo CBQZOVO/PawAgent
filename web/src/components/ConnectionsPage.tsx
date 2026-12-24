@@ -469,21 +469,28 @@ export default function ConnectionsPage() {
             {list.map((c) => {
               const provider = findAuthProvider(c.kind);
               const isCustomKind = Boolean(c.kind && c.kind !== 'http');
+              const statusBadge = provider
+                ? (c.hasSecret ? (provider.badgeSigned || '已授权') : (provider.badgeUnsigned || '未设密钥'))
+                : (c.hasSecret ? '已授权' : '');
+              const hasSsoBadge = Boolean(c.sso && findSsoProvider(c.sso.type));
+              const hasMetaBadges = hasSsoBadge || Boolean(c.credentialCode);
               return (
                 <div className="mcp-card conn-card" key={c.code} role="button" tabIndex={0}
                   onClick={() => openEdit(c)}
                   onKeyDown={(e) => { if (e.key === 'Enter') openEdit(c); }}>
                   <div className="mcp-card-top">
                     <span className="mcp-card-icon">{isCustomKind ? <Cloud size={15} /> : <Link2 size={15} />}</span>
-                    <span className="mcp-card-title">{c.name}</span>
-                    {provider
-                      ? <span className="mcp-card-badge">{c.hasSecret ? (provider.badgeSigned || '已授权') : (provider.badgeUnsigned || '未设密钥')}</span>
-                      : c.hasSecret && <span className="mcp-card-badge">已授权</span>}
-                    {c.sso && findSsoProvider(c.sso.type) && <span className="mcp-card-badge">可开页面</span>}
-                    {c.credentialCode && <span className="mcp-card-badge">凭证:{c.credentialCode}</span>}
+                    <span className="mcp-card-title" title={c.name}>{c.name}</span>
+                    {statusBadge && <span className="mcp-card-badge">{statusBadge}</span>}
                   </div>
                   <div className="mcp-card-url">{c.baseUrl}</div>
                   {c.description && <div className="conn-desc">{c.description}</div>}
+                  {hasMetaBadges && (
+                    <div className="conn-card-badges">
+                      {hasSsoBadge && <span className="mcp-card-badge">可开页面</span>}
+                      {c.credentialCode && <span className="mcp-card-badge" title={`凭证:${c.credentialCode}`}>凭证:{c.credentialCode}</span>}
+                    </div>
+                  )}
                   <div className="mcp-card-foot">
                     <span className="conn-tag">
                       {provider

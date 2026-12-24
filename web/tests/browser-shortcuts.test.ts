@@ -111,4 +111,22 @@ test('UI 接线：BrowserPanel 渲染收藏夹栏与起始页卡片，连接变�
   assert.match(css, /\.bp-shortcut-card\s*\{/);
 });
 
+test('回归：系统连接卡片副标签不再与标题同行，避免把名称挤没', () => {
+  const connPage = readFileSync(fileURLToPath(new URL('../src/components/ConnectionsPage.tsx', import.meta.url)), 'utf-8');
+  const css = readFileSync(fileURLToPath(new URL('../src/styles.css', import.meta.url)), 'utf-8');
+
+  const topMatch = connPage.match(/<div className="mcp-card-top">([\s\S]*?)<\/div>/);
+  assert.ok(topMatch, 'ConnectionsPage 应渲染 .mcp-card-top');
+  assert.ok(!topMatch[1].includes('可开页面'), '可开页面标签不应再挤在标题行');
+  assert.ok(!topMatch[1].includes('凭证:'), '凭证标签不应再挤在标题行');
+
+  const badgesMatch = connPage.match(/<div className="conn-card-badges">([\s\S]*?)<\/div>/);
+  assert.ok(badgesMatch, '副标签应放进独立的 .conn-card-badges 容器');
+  assert.match(badgesMatch[1], /可开页面/);
+  assert.match(badgesMatch[1], /凭证:/);
+
+  assert.match(css, /\.conn-card-badges\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(css, /\.conn-card-badges\s+\.mcp-card-badge\s*\{[^}]*text-overflow:\s*ellipsis/);
+});
+
 console.log(`\n${pass}/${total} 通过`);

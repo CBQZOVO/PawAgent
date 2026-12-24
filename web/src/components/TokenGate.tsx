@@ -19,9 +19,12 @@ const SHOWCASE_LOGOS = [
   { name: '海岳', src: '/logos/haiyue.svg' },
 ];
 
-export default function TokenGate({ status, onDone }: {
+export default function TokenGate({ status, onDone, onSkip, skipLabel, submitLabel }: {
   status: TokenStatus;
   onDone: () => void;
+  onSkip?: () => void;
+  skipLabel?: string;
+  submitLabel?: string;
 }) {
   const savedUrl = status.baseUrl || '';
   const matched = matchGateway(savedUrl);
@@ -201,8 +204,18 @@ export default function TokenGate({ status, onDone }: {
             >
               {busy
                 ? <><Loader2 size={16} className="spin" /> 正在验证连接…</>
-                : <><span>登录并进入工作台</span><ArrowRight size={16} /></>}
+                : <><span>{submitLabel ?? '登录并进入工作台'}</span><ArrowRight size={16} /></>}
             </button>
+            {onSkip && (
+              <button
+                type="button"
+                className="token-gate-skip"
+                onClick={onSkip}
+                disabled={busy}
+              >
+                {skipLabel ?? '跳过，直接进入 ADE'}
+              </button>
+            )}
           </div>
 
           <div className="token-gate-security">

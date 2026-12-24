@@ -254,7 +254,7 @@ export async function* runAgent(
       + (wsBlock ? '\n\n' + wsBlock : '')
       + (extraSystemNote ? '\n\n' + extraSystemNote : '');
   }
-  const provider: StreamChatFn = (s) => streamChat(cfg, s.messages, s.tools, s.images, s.signal);
+  const provider: StreamChatFn = (s) => streamChat({ ...cfg, workspace }, s.messages, s.tools, s.images, s.signal);
   const tools = createPawToolRuntime(cfg, {
     workspace, parentSessionId, referencedSessionIds, connectionCode, authorize,
     eagerToolNames: options.mcpServer ? mcpToolNamesForServer(options.mcpServer) : undefined,

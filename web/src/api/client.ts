@@ -450,10 +450,49 @@ export async function generateTitleApi(text: string, model?: string, modelChanne
 export interface ModelInfo {
   id: string;
   group: string;
+  /** 可选展示名（如本地 Agent CLI 显示 Claude Code / Codex / CodeBuddy / AntiGravity） */
+  label?: string;
   /** 网关渠道倍率，不是单价；null 表示未设置 */
   rate?: number | null;
   /** 是否支持读图（来自网关 capabilities.vision，未声明时服务端按历史清单兜底） */
   vision?: boolean;
+  /** 模型来源：缺省为 HTTP 网关，local-cli 表示本机 Agent CLI */
+  source?: 'local-cli';
+  version?: string | null;
+}
+
+export interface LocalCliInfo {
+  id: 'claude' | 'codex' | 'codebuddy' | 'agy';
+  label: string;
+  modelId: string;
+  description: string;
+  available: boolean;
+  enabled: boolean;
+  bin: string | null;
+  path: string | null;
+  version: string | null;
+  customPath?: string;
+}
+
+export async function getLocalClis(refresh = false): Promise<{ items: LocalCliInfo[] }> {
+  const r = await fetch(`/api/local-clis${refresh ? '?refresh=1' : ''}`);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function updateLocalCli(patch: {
+  id: LocalCliInfo['id'];
+  enabled?: boolean;
+  customPath?: string;
+}): Promise<{ ok: boolean; items: LocalCliInfo[] }> {
+  const r = await fetch('/api/local-clis', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
 }
 
 export async function getModels(): Promise<{ models: ModelInfo[]; default?: string | null; error?: string }> {

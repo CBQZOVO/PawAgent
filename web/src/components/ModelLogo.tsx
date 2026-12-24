@@ -4,7 +4,7 @@ import { useState } from 'react'
 const VENDOR_RULES: [RegExp, string][] = [
   [/gpt-image|gpt-|openai|codex/i, 'openai'],
   [/claude|anthropic/i, 'claude'],
-  [/gemini/i, 'google-gemini'],
+  [/gemini|agy|antigravity/i, 'google-gemini'],
   [/qwen|tongyi|通义/i, 'qwen'],
   [/deepseek/i, 'deepseek'],
   [/hunyuan|hy4/i, 'hunyuan'],
@@ -20,12 +20,13 @@ const VENDOR_RULES: [RegExp, string][] = [
 
 export default function ModelLogo({ model, size = 16 }: { model: string; size?: number }) {
   const [failed, setFailed] = useState(false)
-  const vendor = VENDOR_RULES.find(([re]) => re.test(model))?.[1]
+  const clean = model.replace(/^cli:/i, '')
+  const vendor = VENDOR_RULES.find(([re]) => re.test(clean))?.[1]
   const style = { width: size, height: size }
   if (vendor && !failed) {
     return <img className="model-logo" style={style} src={`/logos/${vendor}.svg`} alt=""
       onError={() => setFailed(true)} />
   }
-  const initial = (model.replace(/^[^a-z0-9]+/i, '').charAt(0) || '?').toUpperCase()
+  const initial = (clean.replace(/^[^a-z0-9]+/i, '').charAt(0) || '?').toUpperCase()
   return <span className="model-logo-fallback" style={style}>{initial}</span>
 }

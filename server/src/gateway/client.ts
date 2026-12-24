@@ -1,6 +1,7 @@
 // 网关客户端：调 channelhub /v1/chat/completions，流式解析。
 // 网关已修好 reasoning_content / tool_calls 归一，这里只管读 SSE。
 import type { ChatMessage, ToolSchema } from '@paw/shared';
+import { isLocalCliModel, streamLocalCliChat } from './local-cli.js';
 
 /**
  * 把网关的原始错误（JSON 包 HTML、技术链路）翻译成人话。
@@ -107,6 +108,7 @@ export interface GatewayConfig {
   apiKey: string;
   model: string;
   modelChannel?: string;
+  workspace?: string | null;
 }
 
 export function channelHeaders(channel?: string): Record<string, string> {
@@ -170,6 +172,10 @@ export async function* streamChat(
   signal?: AbortSignal, // 客户端停止时中断上游模型请求
   timeouts?: { connectMs?: number; idleMs?: number },
 ): AsyncGenerator<StreamDelta> {
+  if (isLocalCliModel(cfg.model)) {
+    yield* streamLocalCliChat(cfg.model, messages, signal, { cwd: cfg.workspace });
+    return;
+  }
   // 图片优先跟各自所属的 user 消息走（ChatMessage.images），彻底避免：
   // 1) read_image 往旧 user 消息回填破坏 Prompt Cache；
   // 2) 内核插入 todo/护栏/插话等合成 user 消息时把原图整体劫持漂移。

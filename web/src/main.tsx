@@ -15,24 +15,43 @@ if (desktop?.platform === 'darwin') document.documentElement.classList.add('paw-
 document.documentElement.setAttribute('data-editor-theme',
   localStorage.getItem('paw-editor-theme') === 'dark' ? 'dark' : 'light');
 
-/** 网关 token 门：未配置（文件不存在或空）时先让用户填，保存后进入主界面 */
+/** 网关 token 门：未配置（文件不存在或空）时先让用户填，也可跳过直接进 ADE 后续再配置 */
 function Root() {
-  // null = 检测中；configured=true 直接进；false 显示配置页
+  // null = 检测中；configured=true 直接进；false 显示配置页（除非用户点了跳过）
   const [status, setStatus] = useState<TokenStatus | null>(null);
+  const [skipped, setSkipped] = useState(false);
+  const [showGate, setShowGate] = useState(false);
   useEffect(() => {
     getTokenStatus()
       .then(setStatus)
       .catch(() => setStatus({ configured: true, file: '~/.paw/gateway-config.json' })); // 接口不通时放行，避免卡死
   }, []);
   if (!status) return <div className="token-boot"><Loader /></div>;
-  if (!status.configured) {
-    return <TokenGate status={status} onDone={() => {
-      void getTokenStatus().then(setStatus).catch(() => setStatus({ ...status, configured: true }));
-    }} />;
+  if (showGate || (!status.configured && !skipped)) {
+    const returningToApp = showGate && status.configured;
+    return <TokenGate
+      status={status}
+      submitLabel={returningToApp ? '保存并返回工作台' : '登录并进入工作台'}
+      skipLabel={returningToApp ? '返回工作台' : '跳过，直接进入 ADE'}
+      onDone={() => {
+        setShowGate(false);
+        setSkipped(false);
+        void getTokenStatus().then(setStatus).catch(() => setStatus({ ...status, configured: true }));
+      }}
+      onSkip={() => {
+        setShowGate(false);
+        setSkipped(true);
+      }}
+    />;
   }
   return <App
     gatewayBaseUrl={status.baseUrl}
-    onLogout={() => setStatus({ ...status, configured: false })}
+    onOpenModelConfig={() => setShowGate(true)}
+    onLogout={() => {
+      setShowGate(false);
+      setSkipped(false);
+      setStatus({ ...status, configured: false });
+    }}
   />;
 }
 function Loader() {

@@ -286,3 +286,10 @@ export function upsertMemoryDirect(m: {
 export function deleteMemoryById(id: string): boolean {
   return db.prepare('DELETE FROM memories WHERE id=?').run(id).changes > 0;
 }
+
+export function deleteMemoriesByIds(ids: string[]): number {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  if (!unique.length) return 0;
+  const placeholders = unique.map(() => '?').join(',');
+  return Number(db.prepare(`DELETE FROM memories WHERE id IN (${placeholders})`).run(...unique).changes);
+}

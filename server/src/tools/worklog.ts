@@ -84,6 +84,13 @@ export function deleteWorkLog(id: string): boolean {
   return db.prepare('DELETE FROM work_logs WHERE id=?').run(id).changes > 0;
 }
 
+export function deleteWorkLogsByIds(ids: string[]): number {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  if (!unique.length) return 0;
+  const placeholders = unique.map(() => '?').join(',');
+  return Number(db.prepare(`DELETE FROM work_logs WHERE id IN (${placeholders})`).run(...unique).changes);
+}
+
 // ---------------- Agent 工具 ----------------
 
 export const WORKLOG_TOOL_SCHEMAS: ToolSchema[] = [

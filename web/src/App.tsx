@@ -37,6 +37,7 @@ import SpawnSessionModal from './components/SpawnSessionModal';
 import { buildHtmlPreviewUrl, resolveHtmlPreviewTarget } from './lib/file-preview';
 import WorkspacePicker from './components/WorkspacePicker';
 import ConfirmDialog from './components/ConfirmDialog';
+import LocalCliModal from './components/LocalCliModal';
 import type { PawMode } from './components/ModeMenu';
 import ModeMenu from './components/ModeMenu';
 import BackgroundTasks from './components/BackgroundTasks';
@@ -67,9 +68,10 @@ const CODE_KEEP = 420;
 const MSG_PAGE = 40;
 /** 上次打开的工作区：刷新后 IDE 面板立刻可用，不必先选会话 */
 
-export default function App({ gatewayBaseUrl, onLogout }: {
+export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   gatewayBaseUrl?: string;
   onLogout: () => void;
+  onOpenModelConfig?: () => void;
 }) {
   // 会话（SQLite + localStorage）
   const {
@@ -251,6 +253,7 @@ export default function App({ gatewayBaseUrl, onLogout }: {
   const [hasKimiKey, setHasKimiKey] = useState(true);
   const [providerMenu, setProviderMenu] = useState(false);
   const [modelMenu, setModelMenu] = useState(false);
+  const [localCliOpen, setLocalCliOpen] = useState(false);
   const [taskPanel, setTaskPanel] = useState(false);
   /** Agent 模式右侧文件预览面板开关 */
   const [filePanelOpen, setFilePanelOpen] = useState(false);
@@ -2924,6 +2927,8 @@ export default function App({ gatewayBaseUrl, onLogout }: {
           onToggleModel={toggleModelMenu}
           onCloseModel={() => setModelMenu(false)}
           onModelSearch={setModelSearch}
+          onOpenModelConfig={onOpenModelConfig}
+          onOpenLocalClis={() => setLocalCliOpen(true)}
           onSelectModel={(id, channel) => {
             const next = modelChoice({ model: id, modelChannel: channel });
             modelRef.current = next;
@@ -3168,6 +3173,11 @@ export default function App({ gatewayBaseUrl, onLogout }: {
         error={pdfExportError}
         onClose={() => setPdfExportReq(null)}
         onConfirm={(opts) => void handleConfirmSessionPdf(opts)}
+      />
+      <LocalCliModal
+        open={localCliOpen}
+        onClose={() => setLocalCliOpen(false)}
+        onChanged={() => void refreshModels()}
       />
     </div>
   );

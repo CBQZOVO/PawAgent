@@ -14,8 +14,8 @@ import {
   type BtwRequest, type ChatRequest, type PermissionDecision, type ScheduledTask,
   type Session, type SessionPermission, type SessionSummary, type TurnTrace, type TurnTraceTool,
 } from '@paw/shared';
-import { deleteMemoryById, findMemoryByTitle, listMemories, upsertMemoryDirect } from './tools/memory.js';
-import { deleteWorkLog, listWorkLogs, updateWorkLog } from './tools/worklog.js';
+import { deleteMemoriesByIds, deleteMemoryById, findMemoryByTitle, listMemories, upsertMemoryDirect } from './tools/memory.js';
+import { deleteWorkLog, deleteWorkLogsByIds, listWorkLogs, updateWorkLog } from './tools/worklog.js';
 import { reflectTurn } from './reflection.js';
 import {
   addContextSample, clearSessions, deleteSession, deleteSessionMessages, getContextReading, getContextSamples,
@@ -73,6 +73,13 @@ import {
 } from './worktree.js';
 import { getRunningSpawnIds, isSpawnedSessionRunning, listSpawnedSessions, spawnParallelSession, stopAllSpawnedSessions, stopSpawnedSession } from './spawn.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
+import {
+  detectLocalAgentClis,
+  LOCAL_CLI_GROUP,
+  LOCAL_CLI_SPECS,
+  saveLocalCliConfig,
+  type LocalCliId,
+} from './gateway/local-cli.js';
 import {
   getPluginInventory,
   getPluginRouter,
@@ -1453,25 +1460,65 @@ app.post('/api/rewind', async (c) => {
   return c.json(r);
 });
 
-// 模型列表：代理网关 /v1/models（网关 key 不暴露给前端）
+// 本地 Agent CLI 探测与开关管理（Claude Code / Codex / CodeBuddy / AntiGravity）
+app.get('/api/local-clis', async (c) => {
+  const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+  return c.json({ items: await detectLocalAgentClis(refresh) });
+});
+app.post('/api/local-clis', async (c) => {
+  const body = await c.req.json<{ id?: string; enabled?: boolean; customPath?: string }>().catch(() => null);
+  const spec = LOCAL_CLI_SPECS.find((s) => s.id === body?.id);
+  if (!spec) return c.json({ error: '不支持的本地 CLI 类型' }, 400);
+  if (typeof body?.enabled !== 'boolean' && typeof body?.customPath !== 'string') {
+    return c.json({ error: '请提供 enabled 或 customPath' }, 400);
+  }
+  saveLocalCliConfig({
+    id: spec.id as LocalCliId,
+    ...(typeof body?.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+    ...(typeof body?.customPath === 'string' ? { customPath: body.customPath } : {}),
+  });
+  return c.json({ ok: true, items: await detectLocalAgentClis(true) });
+});
+
+// 模型列表：代理网关 /v1/models（网关 key 不暴露给前端），并合并本机已启用的 Agent CLI 分组
 app.get('/api/models', async (c) => {
+  const cliModels = (await detectLocalAgentClis())
+    .filter((cli) => cli.available && cli.enabled)
+    .map((cli) => ({
+      id: cli.modelId,
+      group: LOCAL_CLI_GROUP,
+      label: cli.label,
+      rate: null,
+      vision: false,
+      source: 'local-cli' as const,
+      version: cli.version,
+    }));
   try {
+    if (!cfg.apiKey) {
+      return c.json({ models: cliModels, default: cliModels[0]?.id ?? null });
+    }
     const r = await fetch(apiBase(cfg.baseUrl) + '/models', {
       headers: { Authorization: 'Bearer ' + cfg.apiKey, 'User-Agent': 'Paw/1.0' },
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) throw new Error(`gateway HTTP ${r.status}`);
     const parsed = parseModelList(await r.json(), 'group-id');
-    const models = parsed.map((m) => ({
+    const gatewayModels = parsed.map((m) => ({
       id: m.id,
       group: m.owned_by || '其它',
       rate: m.rate_multiplier ?? null,
       vision: isVisionSupported(m.id, [m]),
     }));
+    const models = [...gatewayModels, ...cliModels];
     // default 只在网关真返回该模型时才给：本地配置的模型可能已没权限
-    const def = models.some((m) => m.id === cfg.model) ? cfg.model : (models[0]?.id ?? null);
+    const def = gatewayModels.some((m) => m.id === cfg.model)
+      ? cfg.model
+      : (gatewayModels[0]?.id ?? cliModels[0]?.id ?? null);
     return c.json({ models, default: def });
   } catch (e) {
+    if (cliModels.length > 0) {
+      return c.json({ models: cliModels, default: cliModels[0].id, gatewayError: (e as Error).message });
+    }
     return c.json({ error: (e as Error).message, models: [], default: cfg.model }, 502);
   }
 });
@@ -1652,6 +1699,12 @@ app.put('/api/memories', async (c) => {
 app.delete('/api/memories/:id', (c) => {
   return deleteMemoryById(c.req.param('id')) ? c.json({ ok: true }) : c.json({ error: '记忆不存在' }, 404);
 });
+app.post('/api/memories/batch-delete', async (c) => {
+  const b = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const ids = Array.isArray(b?.ids) ? b.ids.filter((x): x is string => typeof x === 'string') : [];
+  if (!ids.length) return c.json({ error: '请提供要删除的记忆 id 列表' }, 400);
+  return c.json({ ok: true, deleted: deleteMemoriesByIds(ids) });
+});
 
 app.get('/api/worklogs', (c) => {
   const day = c.req.query('day');
@@ -1677,6 +1730,12 @@ app.put('/api/worklogs', async (c) => {
 });
 app.delete('/api/worklogs/:id', (c) => {
   return deleteWorkLog(c.req.param('id')) ? c.json({ ok: true }) : c.json({ error: '日志不存在' }, 404);
+});
+app.post('/api/worklogs/batch-delete', async (c) => {
+  const b = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const ids = Array.isArray(b?.ids) ? b.ids.filter((x): x is string => typeof x === 'string') : [];
+  if (!ids.length) return c.json({ error: '请提供要删除的日志 id 列表' }, 400);
+  return c.json({ ok: true, deleted: deleteWorkLogsByIds(ids) });
 });
 
 app.post('/api/context/handoff', async (c) => {

@@ -942,6 +942,22 @@ await atest('memory：Agent 工具禁止跨工作区改删，管理页 upsert �
   deleteMemoryById(id);
 });
 
+await atest('happy：记忆支持多选批量删除（去重并忽略空 ID）', async () => {
+  const { listMemories, upsertMemoryDirect, deleteMemoriesByIds } = await import('../src/tools/memory.js');
+  const ws = '/tmp/paw-test-batch-mem';
+  const id1 = upsertMemoryDirect({ title: '批量删除1', content: 'c1', workspace: ws });
+  const id2 = upsertMemoryDirect({ title: '批量删除2', content: 'c2', workspace: ws });
+  const id3 = upsertMemoryDirect({ title: '保留项', content: 'c3', workspace: ws });
+  try {
+    const deleted = deleteMemoriesByIds([id1, id1, id2, '   ']);
+    assert.equal(deleted, 2);
+    const left = listMemories(ws).map((m) => m.id);
+    assert.ok(!left.includes(id1) && !left.includes(id2) && left.includes(id3));
+  } finally {
+    deleteMemoriesByIds([id1, id2, id3]);
+  }
+});
+
 await atest('全局许可：过滤 run_command / call_api 与空值', async () => {
   const { sanitizeGlobalAllow } = await import('../src/agent/permission.js');
   assert.deepEqual(
@@ -989,6 +1005,22 @@ await atest('worklog：插入 → 按日/按项目查询 → worklog_search 可�
     assert.match(out, /paw-test-projA/);
   } finally {
     deleteWorkLog(id);
+  }
+});
+
+await atest('happy：工作日志支持多选批量删除（去重并忽略空 ID）', async () => {
+  const { insertWorkLog, listWorkLogs, deleteWorkLogsByIds } = await import('../src/tools/worklog.js');
+  const ws = '/tmp/paw-test-batch-log';
+  const id1 = insertWorkLog({ workspace: ws, title: '批量日志1', content: 'l1', day: '2026-12-24' });
+  const id2 = insertWorkLog({ workspace: ws, title: '批量日志2', content: 'l2', day: '2026-12-24' });
+  const id3 = insertWorkLog({ workspace: ws, title: '保留日志', content: 'l3', day: '2026-12-24' });
+  try {
+    const deleted = deleteWorkLogsByIds([id1, id2, id2, '']);
+    assert.equal(deleted, 2);
+    const left = listWorkLogs({ workspace: ws, day: '2026-12-24', days: 1 }).map((l) => l.id);
+    assert.ok(!left.includes(id1) && !left.includes(id2) && left.includes(id3));
+  } finally {
+    deleteWorkLogsByIds([id1, id2, id3]);
   }
 });
 
