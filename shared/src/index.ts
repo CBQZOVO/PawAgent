@@ -437,6 +437,8 @@ export interface ChatRequest {
   turnId?: string;
   messages: ChatMessage[];
   model?: string;
+  /** 本地 Agent CLI 的思考强度档位（如 low / medium / high / xhigh / max）；网关模型忽略 */
+  effort?: string;
   attachments?: Attachment[];
   skillIds?: string[];   // 用户选中的技能，后端把 SKILL.md 全文注入消息
   /** 用户为这条消息指定的系统连接（code）：后端注入一段说明，让模型优先用它调接口 */

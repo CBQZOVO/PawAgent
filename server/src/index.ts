@@ -74,12 +74,17 @@ import {
 import { getRunningSpawnIds, isSpawnedSessionRunning, listSpawnedSessions, spawnParallelSession, stopAllSpawnedSessions, stopSpawnedSession } from './spawn.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
 import {
-  detectLocalAgentClis,
-  LOCAL_CLI_GROUP,
+  expandCliModelsForPicker,
+  getCachedLocalAgentClis,
+  isLocalCliProbing,
   LOCAL_CLI_SPECS,
   saveLocalCliConfig,
+  scanLocalAgentClisProgressive,
   type LocalCliId,
 } from './gateway/local-cli.js';
+import { getMcpBridgeUrl, handleMcpBridgeMessage, MCP_BRIDGE_TOKEN, verifyMcpBridgeAuth } from './gateway/mcp-bridge.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import {
   getPluginInventory,
   getPluginRouter,
@@ -193,9 +198,15 @@ if (!cfg.apiKey) console.warn('[paw] 未配置网关 token，等待在页面填�
 
 type ChannelSelection = Pick<GatewayConfig, 'modelChannel'>;
 
-// 渠道只绑定显式选择的模型，不能写回全局配置或带给默认模型。
-function selectedGateway(body: ChannelSelection & { model?: string }): GatewayConfig {
-  return { ...cfg, model: body.model || cfg.model, modelChannel: typeof body.model === 'string' && body.model.trim() ? body.modelChannel : undefined };
+// 渠道与思考档位只绑定显式选择的模型，不能写回全局配置或带给默认模型。
+function selectedGateway(body: ChannelSelection & { model?: string; effort?: string }): GatewayConfig {
+  const hasExplicitModel = typeof body.model === 'string' && !!body.model.trim();
+  return {
+    ...cfg,
+    model: body.model || cfg.model,
+    modelChannel: hasExplicitModel ? body.modelChannel : undefined,
+    effort: hasExplicitModel && typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim() : undefined,
+  };
 }
 
 configureTools(cfg); // 生图工具走网关
@@ -1460,42 +1471,77 @@ app.post('/api/rewind', async (c) => {
   return c.json(r);
 });
 
-// 本地 Agent CLI 探测与开关管理（Claude Code / Codex / CodeBuddy / AntiGravity）
+// Paw 内置工具 MCP 桥接端点：供本地 Agent CLI（Claude Code / CodeBuddy）按次挂载调用 Paw 工具
+app.post('/api/mcp-bridge', async (c) => {
+  if (!verifyMcpBridgeAuth(c.req.header('authorization'))) {
+    return c.json({ error: '未授权的 MCP 桥接请求' }, 401);
+  }
+  const ws = c.req.query('workspace') || null;
+  const payload = await c.req.json<unknown>().catch(() => null);
+  if (!payload || typeof payload !== 'object') {
+    return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: '无效 JSON' } }, 400);
+  }
+  if (Array.isArray(payload)) {
+    const results = (await Promise.all(
+      payload.map((m) => handleMcpBridgeMessage(m as Record<string, unknown>, { workspace: ws, signal: c.req.raw.signal })),
+    )).filter((r) => r !== null);
+    if (!results.length) return c.body(null, 202);
+    return c.json(results);
+  }
+  const result = await handleMcpBridgeMessage(payload as Record<string, unknown>, { workspace: ws, signal: c.req.raw.signal });
+  if (!result) return c.body(null, 202);
+  return c.json(result);
+});
+
+// 一键把 Paw MCP 桥接注册到 agy 全局 MCP 配置（配合持久化的 MCP_BRIDGE_TOKEN，重启不失效）
+app.post('/api/local-clis/agy-mcp', async (c) => {
+  const clis = await scanLocalAgentClisProgressive(false);
+  const agy = clis.find((x) => x.id === 'agy');
+  if (!agy?.available || !agy.path) {
+    return c.json({ error: '本机未检测到 agy CLI' }, 404);
+  }
+  const url = getMcpBridgeUrl(null, Number(process.env.PORT || 8787));
+  try {
+    await promisify(execFile)(
+      agy.path,
+      ['mcp', 'add', '-t', 'http', '-H', `Authorization: Bearer ${MCP_BRIDGE_TOKEN}`, 'paw', url],
+      { timeout: 8000 },
+    );
+    return c.json({ ok: true, url });
+  } catch (err) {
+    return c.json({ error: `注册 agy MCP 失败：${(err as Error).message}` }, 500);
+  }
+});
+
+// 本地 Agent CLI 探测与开关管理（并行渐进扫描：先秒出二进制路径，各 CLI 后台独立探测模型）
 app.get('/api/local-clis', async (c) => {
   const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
-  return c.json({ items: await detectLocalAgentClis(refresh) });
+  return c.json({ items: await scanLocalAgentClisProgressive(refresh) });
 });
 app.post('/api/local-clis', async (c) => {
-  const body = await c.req.json<{ id?: string; enabled?: boolean; customPath?: string }>().catch(() => null);
+  const body = await c.req.json<{ id?: string; enabled?: boolean; autoApprove?: boolean; customPath?: string }>().catch(() => null);
   const spec = LOCAL_CLI_SPECS.find((s) => s.id === body?.id);
   if (!spec) return c.json({ error: '不支持的本地 CLI 类型' }, 400);
-  if (typeof body?.enabled !== 'boolean' && typeof body?.customPath !== 'string') {
-    return c.json({ error: '请提供 enabled 或 customPath' }, 400);
+  if (typeof body?.enabled !== 'boolean' && typeof body?.autoApprove !== 'boolean' && typeof body?.customPath !== 'string') {
+    return c.json({ error: '请提供 enabled、autoApprove 或 customPath' }, 400);
   }
   saveLocalCliConfig({
     id: spec.id as LocalCliId,
     ...(typeof body?.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+    ...(typeof body?.autoApprove === 'boolean' ? { autoApprove: body.autoApprove } : {}),
     ...(typeof body?.customPath === 'string' ? { customPath: body.customPath } : {}),
   });
-  return c.json({ ok: true, items: await detectLocalAgentClis(true) });
+  return c.json({ ok: true, items: await scanLocalAgentClisProgressive(typeof body?.customPath === 'string') });
 });
 
-// 模型列表：代理网关 /v1/models（网关 key 不暴露给前端），并合并本机已启用的 Agent CLI 分组
+// 模型列表：代理网关 /v1/models（网关 key 不暴露给前端），并异步合并已缓存的本地 Agent CLI 模型分组
+// 关键：绝不 await 慢速 CLI 探测（如 agy models 可能耗时 10s+），避免拖死已配置网关的模型加载
 app.get('/api/models', async (c) => {
-  const cliModels = (await detectLocalAgentClis())
-    .filter((cli) => cli.available && cli.enabled)
-    .map((cli) => ({
-      id: cli.modelId,
-      group: LOCAL_CLI_GROUP,
-      label: cli.label,
-      rate: null,
-      vision: false,
-      source: 'local-cli' as const,
-      version: cli.version,
-    }));
+  const cliModels = expandCliModelsForPicker(getCachedLocalAgentClis());
+  const cliProbing = isLocalCliProbing();
   try {
     if (!cfg.apiKey) {
-      return c.json({ models: cliModels, default: cliModels[0]?.id ?? null });
+      return c.json({ models: cliModels, default: cliModels[0]?.id ?? null, cliProbing });
     }
     const r = await fetch(apiBase(cfg.baseUrl) + '/models', {
       headers: { Authorization: 'Bearer ' + cfg.apiKey, 'User-Agent': 'Paw/1.0' },
@@ -1514,12 +1560,12 @@ app.get('/api/models', async (c) => {
     const def = gatewayModels.some((m) => m.id === cfg.model)
       ? cfg.model
       : (gatewayModels[0]?.id ?? cliModels[0]?.id ?? null);
-    return c.json({ models, default: def });
+    return c.json({ models, default: def, cliProbing });
   } catch (e) {
     if (cliModels.length > 0) {
-      return c.json({ models: cliModels, default: cliModels[0].id, gatewayError: (e as Error).message });
+      return c.json({ models: cliModels, default: cliModels[0].id, gatewayError: (e as Error).message, cliProbing });
     }
-    return c.json({ error: (e as Error).message, models: [], default: cfg.model }, 502);
+    return c.json({ error: (e as Error).message, models: [], default: cfg.model, cliProbing }, 502);
   }
 });
 

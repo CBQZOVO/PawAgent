@@ -43,6 +43,7 @@ const PERMISSION_MODES: ReadonlyArray<{ mode: SessionPermission['mode']; label: 
 /** 输入区：队列卡片 + /btw 旁路卡片 + textarea + 附件/技能 chip + 上传/技能/模型/发送 */
 export default function Composer({
   input, attachments, readingFiles, busy, compacting, model, modelChannel, models, modelMenu, modelSearch, modelsRefreshing,
+  effortsByModel, onSelectEffort,
   contextSessionId, contextTurn, contextMessages, contextReading, selectedSkills, selectedConnection, onSelectConnection, selectedMcpServer, onSelectMcpServer, focusRef,
   sessions = [], referencedSessions = [], onAddReferencedSession, onRemoveReferencedSession,
   permissionMode, onSetPermissionMode,
@@ -64,6 +65,8 @@ export default function Composer({
   modelMenu: boolean;
   modelSearch: string;
   modelsRefreshing: boolean;
+  effortsByModel?: Record<string, string>;
+  onSelectEffort?: (modelId: string, effort: string) => void;
   contextSessionId: string;
   contextTurn?: ViewMessage;
   contextMessages: ViewMessage[];
@@ -620,6 +623,7 @@ export default function Composer({
               disabled={busy || compacting} onCompact={onCompact} onHandoff={onHandoff} />
             <ModelMenu
               model={model} modelChannel={modelChannel} models={models} open={modelMenu} search={modelSearch} refreshing={modelsRefreshing}
+              effortsByModel={effortsByModel} onSelectEffort={onSelectEffort}
               onToggle={onToggleModel} onClose={onCloseModel} onSearch={onModelSearch} onSelect={onSelectModel} onOpenConfig={onOpenModelConfig} onOpenLocalClis={onOpenLocalClis}
             />
             <div className="composer-submit">

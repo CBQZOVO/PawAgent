@@ -16,6 +16,7 @@ import {
   type ToolRuntime,
 } from '@paw/kernel';
 import { streamChat, type GatewayConfig } from '../gateway/client.js';
+import { isLocalCliModel, streamLocalCliEvents } from '../gateway/local-cli.js';
 import { loadPersonaPrompt, withPersona } from '../persona.js';
 import { loadWorkspaceBlock } from '../workspace.js';
 import { getAllToolSchemas, executeTool, REMOTE_DOCUMENT_TOOL_NAMES } from '../tools/index.js';
@@ -243,6 +244,11 @@ export async function* runAgent(
   options: RunAgentOptions = {},
 ): AsyncGenerator<AgentEvent> {
   const { workspace, systemOverride, parentSessionId, referencedSessionIds, connectionCode, authorize, extraSystemNote } = options;
+  // 本地 Agent CLI 直连原生事件流：思维链与工具卡片严格分离，不经过内核重复工具环
+  if (isLocalCliModel(cfg.model)) {
+    yield* streamLocalCliEvents(cfg.model, input, options.signal, { cwd: workspace, effort: cfg.effort });
+    return;
+  }
   const basePersona = systemOverride ? '' : await loadPersonaPrompt(workspace);
   const persona = basePersona && extraSystemNote
     ? `${basePersona}\n\n${extraSystemNote}`

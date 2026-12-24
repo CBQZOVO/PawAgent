@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Loader2, RefreshCw, Terminal, X } from 'lucide-react';
-import { getLocalClis, updateLocalCli, type LocalCliInfo } from '../api/client';
+import { getLocalClis, registerAgyMcpBridge, updateLocalCli, type LocalCliInfo } from '../api/client';
 import ModelLogo from './ModelLogo';
 
 /**
@@ -21,6 +21,7 @@ export default function LocalCliModal({
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const load = async (refresh = false) => {
     setLoading(true);
@@ -39,6 +40,22 @@ export default function LocalCliModal({
     if (open) void load(false);
   }, [open]);
 
+  // 有 CLI 仍在后台探测模型时自动轻量轮询，仅在某项新完成时通知模型选择器刷新
+  const anyProbing = items.some((x) => x.probing);
+  const doneCount = items.filter((x) => x.available && !x.probing).length;
+  useEffect(() => {
+    if (!open || !anyProbing) return;
+    const timer = setTimeout(() => {
+      void getLocalClis(false).then((res) => {
+        const next = res.items || [];
+        const nextDone = next.filter((x) => x.available && !x.probing).length;
+        setItems(next);
+        if (nextDone > doneCount) onChanged();
+      }).catch(() => { /* ignore */ });
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [open, anyProbing, doneCount, onChanged]);
+
   if (!open) return null;
 
   const toggle = async (item: LocalCliInfo) => {
@@ -56,6 +73,35 @@ export default function LocalCliModal({
     }
   };
 
+  const toggleAutoApprove = async (item: LocalCliInfo) => {
+    if (!item.available || busyId) return;
+    setBusyId(`${item.id}:perm`);
+    setError('');
+    try {
+      const res = await updateLocalCli({ id: item.id, autoApprove: !item.autoApprove });
+      setItems(res.items || []);
+    } catch (e) {
+      setError((e as Error).message || '更新权限配置失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const mountAgyMcp = async () => {
+    if (busyId) return;
+    setBusyId('agy:mcp');
+    setError('');
+    setNotice('');
+    try {
+      await registerAgyMcpBridge();
+      setNotice('已将 Paw 工具桥接注册到 agy MCP（Restart agy 或下次调用即生效）。');
+    } catch (e) {
+      setError((e as Error).message || '注册 agy MCP 失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="modal-backdrop">
       <div className="modal cli-modal">
@@ -66,7 +112,7 @@ export default function LocalCliModal({
         <div className="modal-body cli-modal-body">
           <div className="cli-modal-top">
             <p className="cli-modal-desc">
-              自动探测本机已安装的 <b>Claude Code</b>、<b>Codex</b>、<b>CodeBuddy (cbc)</b>、<b>AntiGravity (agy)</b>。
+              自动探测本机已安装的 <b>Claude Code</b>、<b>Codex</b>、<b>CodeBuddy (cbc)</b>、<b>AntiGravity (agy)</b>、<b>Qoder</b>。
               启用后会以「<b>本地 Agent CLI</b>」分组出现在模型选择器中，直接下拉选用。
             </p>
             <button
@@ -81,6 +127,7 @@ export default function LocalCliModal({
           </div>
 
           {error && <div className="cli-modal-err" role="alert">{error}</div>}
+          {notice && <div className="cli-modal-ok" role="status">{notice}</div>}
 
           <div className="cli-list">
             {items.map((item) => (
@@ -95,6 +142,36 @@ export default function LocalCliModal({
                       {!item.available ? '未安装' : item.enabled ? '已连接' : '已停用'}
                     </span>
                     {item.version && <span className="cli-row-ver">{item.version}</span>}
+                    {item.probing && (
+                      <span className="cli-row-probing">
+                        <Loader2 size={10} className="spin" /> 探测模型中…
+                      </span>
+                    )}
+                    {!item.probing && item.available && item.models?.length > 0 && (
+                      <span className="cli-row-models-count">{item.models.length} 个模型</span>
+                    )}
+                    {item.available && (
+                      <button
+                        type="button"
+                        className={'cli-perm-pill' + (item.autoApprove ? ' on' : '')}
+                        disabled={busyId === `${item.id}:perm`}
+                        title="点击切换无头模式下是否自动批准 CLI 工具调用"
+                        onClick={() => void toggleAutoApprove(item)}
+                      >
+                        {item.autoApprove ? '自动允许工具' : '严格拒绝写入'}
+                      </button>
+                    )}
+                    {item.available && item.id === 'agy' && (
+                      <button
+                        type="button"
+                        className="cli-perm-pill"
+                        disabled={busyId === 'agy:mcp'}
+                        title="通过 agy mcp add 将 Paw 内置工具桥接写入 agy 全局配置"
+                        onClick={() => void mountAgyMcp()}
+                      >
+                        {busyId === 'agy:mcp' ? '挂载中…' : '挂载 Paw 工具'}
+                      </button>
+                    )}
                   </div>
                   <div className="cli-row-sub">
                     {item.path ? <code title={item.path}>{item.path}</code> : item.description}

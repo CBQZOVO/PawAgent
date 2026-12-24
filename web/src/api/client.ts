@@ -4,6 +4,8 @@ import { normalizeMessage, type AgentEvent, type Attachment, type ChatMessage, t
 export interface StreamChatOptions {
   model?: string;
   modelChannel?: string;
+  /** 本地 Agent CLI 的思考强度档位（网关模型忽略） */
+  effort?: string;
   signal?: AbortSignal;
   attachments?: Attachment[];
   skillIds?: string[];
@@ -141,7 +143,7 @@ export async function* streamChat(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      messages, model: opts.model, modelChannel: opts.modelChannel, attachments: opts.attachments,
+      messages, model: opts.model, modelChannel: opts.modelChannel, effort: opts.effort, attachments: opts.attachments,
       skillIds: opts.skillIds, connectionCode: opts.connectionCode, mcpServer: opts.mcpServer,
       workspace: opts.workspace, taskRun: opts.taskRun,
       sessionId: opts.sessionId, turnId: opts.turnId,
@@ -459,18 +461,24 @@ export interface ModelInfo {
   /** 模型来源：缺省为 HTTP 网关，local-cli 表示本机 Agent CLI */
   source?: 'local-cli';
   version?: string | null;
+  /** CLI 内置支持的思考强度档位（网关模型不带） */
+  efforts?: string[];
+  defaultEffort?: string;
 }
 
 export interface LocalCliInfo {
-  id: 'claude' | 'codex' | 'codebuddy' | 'agy';
+  id: 'claude' | 'codex' | 'codebuddy' | 'agy' | 'qoder';
   label: string;
   modelId: string;
   description: string;
   available: boolean;
   enabled: boolean;
+  autoApprove: boolean;
   bin: string | null;
   path: string | null;
   version: string | null;
+  models: Array<{ id: string; label: string }>;
+  probing?: boolean;
   customPath?: string;
 }
 
@@ -480,9 +488,17 @@ export async function getLocalClis(refresh = false): Promise<{ items: LocalCliIn
   return r.json();
 }
 
+export async function registerAgyMcpBridge(): Promise<{ ok: boolean; url?: string; error?: string }> {
+  const r = await fetch('/api/local-clis/agy-mcp', { method: 'POST' });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
 export async function updateLocalCli(patch: {
   id: LocalCliInfo['id'];
   enabled?: boolean;
+  autoApprove?: boolean;
   customPath?: string;
 }): Promise<{ ok: boolean; items: LocalCliInfo[] }> {
   const r = await fetch('/api/local-clis', {

@@ -254,6 +254,23 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   const [providerMenu, setProviderMenu] = useState(false);
   const [modelMenu, setModelMenu] = useState(false);
   const [localCliOpen, setLocalCliOpen] = useState(false);
+  // 本地 Agent CLI 的思考强度档位（按模型 ID 记住，网关模型不使用）
+  const [effortsByModel, setEffortsByModel] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('paw-model-efforts');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  });
+  const effortsRef = useRef(effortsByModel);
+  effortsRef.current = effortsByModel;
+  const selectModelEffort = useCallback((modelId: string, effort: string) => {
+    setEffortsByModel((prev) => {
+      const next = { ...prev, [modelId]: effort };
+      try { localStorage.setItem('paw-model-efforts', JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
   const [taskPanel, setTaskPanel] = useState(false);
   /** Agent 模式右侧文件预览面板开关 */
   const [filePanelOpen, setFilePanelOpen] = useState(false);
@@ -1127,7 +1144,9 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     });
     try {
       for await (const ev of streamChat(history, {
-        ...selected, signal: ctrl.signal, attachments: atts, skillIds: skills,
+        ...selected,
+        effort: effortsRef.current[mdl],
+        signal: ctrl.signal, attachments: atts, skillIds: skills,
         connectionCode: connectionCode || undefined,
         mcpServer: mcpServer || undefined,
         workspace: ws, taskRun: runId && taskId ? { taskId, runId } : undefined,
@@ -2905,6 +2924,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
           onCloseBtw={() => { btwAbortRef.current?.abort(); setBtwState(null); }}
           input={input} attachments={attachments} readingFiles={readingFiles} busy={allRunningIds.has(activeId)} model={model} modelChannel={modelChannel} models={models}
           modelMenu={modelMenu} modelSearch={modelSearch} modelsRefreshing={modelsRefreshing}
+          effortsByModel={effortsByModel} onSelectEffort={selectModelEffort}
           selectedSkills={selectedSkills} focusRef={focusRef}
           sessions={sessions}
           referencedSessions={referencedSessions}

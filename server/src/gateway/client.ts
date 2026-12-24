@@ -108,6 +108,8 @@ export interface GatewayConfig {
   apiKey: string;
   model: string;
   modelChannel?: string;
+  /** 本地 Agent CLI 的思考强度档位（网关模型忽略） */
+  effort?: string;
   workspace?: string | null;
 }
 
@@ -173,7 +175,7 @@ export async function* streamChat(
   timeouts?: { connectMs?: number; idleMs?: number },
 ): AsyncGenerator<StreamDelta> {
   if (isLocalCliModel(cfg.model)) {
-    yield* streamLocalCliChat(cfg.model, messages, signal, { cwd: cfg.workspace });
+    yield* streamLocalCliChat(cfg.model, messages, signal, { cwd: cfg.workspace, effort: cfg.effort });
     return;
   }
   // 图片优先跟各自所属的 user 消息走（ChatMessage.images），彻底避免：
