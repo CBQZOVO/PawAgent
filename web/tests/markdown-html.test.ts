@@ -148,4 +148,12 @@ test('回归：同行 <details> <summary><b>...</b></summary> 包裹 Markdown �
   assert.ok(!html.includes('&lt;/details&gt;') && !html.includes('&#x3C;/details'), '</details> 不应被当成纯文本输出');
 });
 
+test('回归：file:// 本地文件链接（含 #L80-L87 行号锚点）经 sanitize 后保留 href，javascript: 仍被剥离', () => {
+  const html = render('[ClipCardViews.swift](file:///Users/bollo/Workspaces/01-codespaces/experimental/paste/Sources/PasteApp/ClipCardViews.swift#L80-L87)');
+  assert.match(html, /href="file:\/\/\/Users\/bollo\/Workspaces\/01-codespaces\/experimental\/paste\/Sources\/PasteApp\/ClipCardViews\.swift#L80-L87"/);
+  assert.match(html, />ClipCardViews\.swift<\/a>/);
+  const bad = render('<a href="javascript:alert(1)">bad</a>');
+  assert.ok(!bad.toLowerCase().includes('javascript:'), 'javascript: 协议仍必须清除');
+});
+
 console.log(`\n${pass}/${total} 通过`);

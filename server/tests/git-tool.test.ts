@@ -60,4 +60,30 @@ await test('主路径：git_status 仍能正常报告分支与改动（关掉转
   }
 });
 
+await test('happy：readGitDiffSummary 正确统计已修改与未跟踪文件的增删行数', async () => {
+  const { parseGitNumstat, readGitDiffSummary } = await import('../src/fs-api.js');
+  const parsed = parseGitNumstat('3\t1\tsrc/a.ts\n-\t-\tlogo.png\n');
+  assert.deepEqual(parsed.get('src/a.ts'), { added: 3, removed: 1 });
+  assert.deepEqual(parsed.get('logo.png'), { added: 0, removed: 0 });
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'paw-git-summary-'));
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@paw.local'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'paw-test'], { cwd: dir });
+    await writeFile(path.join(dir, 'tracked.txt'), 'line1\nline2\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+    await writeFile(path.join(dir, 'tracked.txt'), 'line1\nline2-mod\nline3\n');
+    await writeFile(path.join(dir, 'newfile.txt'), 'a\nb\n');
+    const summary = await readGitDiffSummary(dir);
+    assert.equal(summary.repo, true);
+    assert.equal(summary.files.length, 2);
+    assert.equal(summary.totalAdded, 4);
+    assert.equal(summary.totalRemoved, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 console.log(`\ngit-tool tests: ${passed} passed`);

@@ -96,7 +96,7 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal, readGitDiffSummary } from './fs-api.js';
 import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
@@ -345,6 +345,12 @@ app.get('/api/git/status', async (c) => {
   const root = c.req.query('root');
   if (!root) return c.json({ error: '缺少 root' }, 400);
   return c.json(await readGitStatus(root));
+});
+// 对话底部 Git Diff 摘要卡片：改动文件清单与增删行数
+app.get('/api/git/summary', async (c) => {
+  const root = c.req.query('root');
+  if (!root) return c.json({ error: '缺少 root' }, 400);
+  return c.json(await readGitDiffSummary(root));
 });
 // IDE 编辑器 Diff 视图：取文件在 git HEAD 里的原文（整个文件未提交改动的对比基准）
 app.get('/api/git/original', async (c) => {

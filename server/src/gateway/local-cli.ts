@@ -81,6 +81,35 @@ interface LocalCliConfigFile {
 }
 
 const CONFIG_PATH = path.join(os.homedir(), '.paw', 'local-cli.json');
+const SESSION_MAP_PATH = path.join(os.homedir(), '.paw', 'local-cli-sessions.json');
+
+/** 持久化 Paw sessionId → agy conversation_id 映射，避免每轮冷启动丢弃 Prompt Cache 狂烧额度 */
+function readCliSessionMap(): Record<string, string> {
+  try {
+    if (!existsSync(SESSION_MAP_PATH)) return {};
+    const parsed = JSON.parse(readFileSync(SESSION_MAP_PATH, 'utf8'));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCliSessionId(key: string, conversationId: string): void {
+  if (!key || !conversationId) return;
+  try {
+    const map = readCliSessionMap();
+    if (map[key] === conversationId) return;
+    map[key] = conversationId;
+    mkdirSync(path.dirname(SESSION_MAP_PATH), { recursive: true });
+    writeFileSync(SESSION_MAP_PATH, JSON.stringify(map, null, 2), { mode: 0o600 });
+  } catch { /* 落盘失败不影响当轮回复 */ }
+}
+
+function getCliSessionId(key?: string): string | undefined {
+  if (!key) return undefined;
+  const val = readCliSessionMap()[key];
+  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
 
 export function isLocalCliModel(model?: string | null): boolean {
   return typeof model === 'string' && model.startsWith(LOCAL_CLI_MODEL_PREFIX);
@@ -610,16 +639,27 @@ export interface ParsedCliLine {
   text?: string;
   reasoning?: string;
   toolEvents?: ParsedCliToolEvent[];
+  conversationId?: string;
   isSnapshot?: boolean;
   isFinal?: boolean;
 }
 
 function toolSummary(name: string, input: unknown): string {
   const args = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-  const hint = ['file_path', 'path', 'command', 'cmd', 'pattern', 'query', 'url']
+  const hint = ['file_path', 'path', 'Path', 'command', 'CommandLine', 'cmd', 'toolSummary', 'pattern', 'query', 'url', 'ToolName']
     .map((k) => args[k])
     .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
   return hint ? `${name} ${hint.trim().slice(0, 80)}` : name;
+}
+
+/** 归一化 agy 的 tool_info.parameters 字段名（Path → path、CommandLine → cmd），适配 Paw 原生卡片展示 */
+function normalizeCliToolArgs(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...src };
+  if (typeof src.Path === 'string' && !out.path) out.path = src.Path;
+  if (typeof src.CommandLine === 'string' && !out.cmd) out.cmd = src.CommandLine;
+  return out;
 }
 
 function stringifyToolResult(content: unknown): string {
@@ -656,8 +696,14 @@ export function parseCliStreamLine(line: string): ParsedCliLine | null {
   }
 
   // AntiGravity (`agy --output-format stream-json`) 使用 `obj.event` 而非 `obj.type`
+  if (obj.event === 'init') {
+    const cid = typeof obj.conversation_id === 'string' && obj.conversation_id ? obj.conversation_id : undefined;
+    return cid ? { conversationId: cid } : null;
+  }
+
   if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
     const su = obj.step_update as Record<string, unknown>;
+    const cid = typeof su.conversation_id === 'string' && su.conversation_id ? su.conversation_id : undefined;
     const stepType = typeof su.step_type === 'string' ? su.step_type : '';
     const state = typeof su.state === 'string' ? su.state : '';
     const stepId = `agy-step-${String(su.step_index ?? '0')}`;
@@ -677,19 +723,28 @@ export function parseCliStreamLine(line: string): ParsedCliLine | null {
       return {
         ...(textDelta ? { text: textDelta } : {}),
         ...(thinkingDelta ? { reasoning: thinkingDelta } : {}),
+        ...(cid ? { conversationId: cid } : {}),
       };
     }
-    // agy 工具调用步骤（排除 user_input / system_message / agent_response）
+    // agy 工具调用步骤：真实参数在 tool_info.parameters，结果/报错在 tool_info.output / result / error.message
     if (stepType && stepType !== 'user_input' && stepType !== 'system_message' && stepType !== 'agent_response') {
-      const toolName = typeof su.tool_name === 'string' && su.tool_name ? su.tool_name : stepType;
-      const args = su.tool_args && typeof su.tool_args === 'object'
-        ? (su.tool_args as Record<string, unknown>)
-        : su.arguments && typeof su.arguments === 'object'
-          ? (su.arguments as Record<string, unknown>)
-          : undefined;
+      const toolInfo = su.tool_info && typeof su.tool_info === 'object'
+        ? (su.tool_info as Record<string, unknown>)
+        : undefined;
+      const toolName = typeof su.tool_name === 'string' && su.tool_name
+        ? su.tool_name
+        : (typeof toolInfo?.name === 'string' && toolInfo.name ? toolInfo.name : stepType);
+      const rawArgs = toolInfo?.parameters ?? su.tool_args ?? su.arguments;
+      const args = normalizeCliToolArgs(rawArgs);
       if (state === 'DONE' || state === 'ERROR' || state === 'FAILED') {
-        const output = stringifyToolResult(su.output ?? su.error ?? '').slice(0, 12_000);
+        const infoErr = toolInfo?.error && typeof toolInfo.error === 'object'
+          ? (toolInfo.error as { message?: unknown }).message
+          : toolInfo?.error;
+        const output = stringifyToolResult(
+          toolInfo?.output ?? toolInfo?.result ?? infoErr ?? su.output ?? su.error ?? '',
+        ).slice(0, 12_000);
         return {
+          ...(cid ? { conversationId: cid } : {}),
           toolEvents: [{
             phase: 'done',
             id: stepId,
@@ -700,6 +755,7 @@ export function parseCliStreamLine(line: string): ParsedCliLine | null {
         };
       }
       return {
+        ...(cid ? { conversationId: cid } : {}),
         toolEvents: [{
           phase: 'start',
           id: stepId,
@@ -709,15 +765,16 @@ export function parseCliStreamLine(line: string): ParsedCliLine | null {
         }],
       };
     }
-    return null;
+    return cid ? { conversationId: cid } : null;
   }
 
   if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
     const res = obj.result as Record<string, unknown>;
+    const cid = typeof res.conversation_id === 'string' && res.conversation_id ? res.conversation_id : undefined;
     if (typeof res.response === 'string' && res.response) {
-      return { text: res.response, isFinal: true };
+      return { text: res.response, isFinal: true, ...(cid ? { conversationId: cid } : {}) };
     }
-    return null;
+    return cid ? { conversationId: cid } : null;
   }
 
   if (obj.type === 'stream_event') {
@@ -896,6 +953,7 @@ export function buildCliArgs(
   effort?: string,
   autoApprove = true,
   mcpConfigJson?: string,
+  conversationId?: string,
 ): string[] {
   const e = effort?.trim().toLowerCase();
   const mcpArgs = mcpConfigJson ? ['--mcp-config', mcpConfigJson] : [];
@@ -927,10 +985,11 @@ export function buildCliArgs(
         prompt,
       ];
     case 'agy':
-      // agy 的 -p 直接吃紧随其后的值作为 prompt，必须把 --output-format/--model/--effort 放前面、-p + prompt 放最后
+      // agy 的 -p 直接吃紧随其后的值作为 prompt，必须把 --output-format/--model/--effort/--conversation 放前面、-p + prompt 放最后
       return [
         '--output-format', 'stream-json',
         ...(autoApprove ? ['--dangerously-skip-permissions'] : []),
+        ...(conversationId ? ['--conversation', conversationId] : []),
         ...(model ? ['--model', model] : []),
         ...(e ? ['--effort', e] : []),
         '-p', prompt,
@@ -949,7 +1008,7 @@ export async function* streamLocalCliEvents(
   model: string,
   messages: ChatMessage[],
   signal?: AbortSignal,
-  opts?: { cwd?: string | null; effort?: string },
+  opts?: { cwd?: string | null; effort?: string; sessionId?: string },
 ): AsyncGenerator<AgentEvent> {
   const target = parseLocalCliTarget(model);
   if (!target) throw new Error(`未知的本地 Agent CLI 模型：${model}`);
@@ -961,7 +1020,15 @@ export async function* streamLocalCliEvents(
   if (!status.enabled) {
     throw new Error(`${status.label} CLI 已停用，请在「打开配置 → 本地 CLI」重新启用`);
   }
-  const prompt = formatMessagesForLocalCli(messages);
+  const sessionKey = opts?.sessionId && target.id === 'agy' ? `agy:${opts.sessionId}` : undefined;
+  const savedConversationId = getCliSessionId(sessionKey);
+  // 续用 agy conversation_id 时只发最新一条 user 消息，命中 Prompt Cache 避免每轮全量重算烧额度
+  const prompt = savedConversationId
+    ? (() => {
+        const lastUser = [...messages].reverse().find((m) => m.role === 'user' && typeof m.content === 'string' && m.content.trim());
+        return lastUser ? String(lastUser.content).trim() : formatMessagesForLocalCli(messages);
+      })()
+    : formatMessagesForLocalCli(messages);
   if (!prompt.trim()) throw new Error('提示词为空，无法发送给本地 Agent CLI');
 
   const meta = target.model ? status.models.find((m) => m.id === target.model) : undefined;
@@ -975,7 +1042,7 @@ export async function* streamLocalCliEvents(
   const mcpConfigJson = target.id === 'claude' || target.id === 'codebuddy'
     ? JSON.stringify(buildMcpBridgeConfig(opts?.cwd))
     : undefined;
-  const args = buildCliArgs(target.id, prompt, mappedModel, flagEffort, status.autoApprove, mcpConfigJson);
+  const args = buildCliArgs(target.id, prompt, mappedModel, flagEffort, status.autoApprove, mcpConfigJson, savedConversationId);
   const cwd = opts?.cwd && existsSync(opts.cwd) ? opts.cwd : process.cwd();
   const child = spawn(status.path, args, {
     cwd,
@@ -1058,6 +1125,9 @@ export async function* streamLocalCliEvents(
       }
       const line = pending.shift()!;
       const parsed = parseCliStreamLine(line);
+      if (parsed?.conversationId && sessionKey) {
+        saveCliSessionId(sessionKey, parsed.conversationId);
+      }
       if (!parsed || (!parsed.text && !parsed.reasoning && !parsed.toolEvents?.length)) continue;
       if (parsed.reasoning) {
         if (parsed.isSnapshot) {

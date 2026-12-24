@@ -246,7 +246,11 @@ export async function* runAgent(
   const { workspace, systemOverride, parentSessionId, referencedSessionIds, connectionCode, authorize, extraSystemNote } = options;
   // 本地 Agent CLI 直连原生事件流：思维链与工具卡片严格分离，不经过内核重复工具环
   if (isLocalCliModel(cfg.model)) {
-    yield* streamLocalCliEvents(cfg.model, input, options.signal, { cwd: workspace, effort: cfg.effort });
+    yield* streamLocalCliEvents(cfg.model, input, options.signal, {
+      cwd: workspace,
+      effort: cfg.effort,
+      sessionId: options.sessionId,
+    });
     return;
   }
   const basePersona = systemOverride ? '' : await loadPersonaPrompt(workspace);

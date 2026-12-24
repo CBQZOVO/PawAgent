@@ -38,6 +38,7 @@ import { buildHtmlPreviewUrl, resolveHtmlPreviewTarget } from './lib/file-previe
 import WorkspacePicker from './components/WorkspacePicker';
 import ConfirmDialog from './components/ConfirmDialog';
 import LocalCliModal from './components/LocalCliModal';
+import GitDiffCard from './components/composer/GitDiffCard';
 import type { PawMode } from './components/ModeMenu';
 import ModeMenu from './components/ModeMenu';
 import BackgroundTasks from './components/BackgroundTasks';
@@ -2896,6 +2897,15 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
         {lastMessage?.role === 'assistant' && (
           <AgentHud key={`${activeId}:${lastMessage.id}`} message={lastMessage} running={activeStreaming} />
         )}
+        <GitDiffCard
+          workspace={active?.workspace ?? ideRoot ?? null}
+          busy={allRunningIds.has(activeId)}
+          onPreviewFile={(filePath) => {
+            setBrowserOpen(false);
+            setFilePanelOpen(true);
+            setPreviewRequest({ id: Date.now(), path: filePath });
+          }}
+        />
         <Composer
           compacting={compactingIds.has(activeId) || handoffBusyIds.has(activeId)}
           contextSessionId={activeId} contextTurn={contextTurn} contextMessages={active?.messages ?? []} contextReading={contextLive && contextLive.turnId === contextTurn?.id ? contextLive.reading : undefined}

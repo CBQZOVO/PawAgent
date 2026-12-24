@@ -10,6 +10,12 @@ import { defaultSchema } from 'rehype-sanitize';
  */
 export const mdSchema = {
   ...defaultSchema,
+  protocols: {
+    ...defaultSchema.protocols,
+    // 放行 file:// 本地文件链接（Gemini/Agy 回复常用 [file](file:///abs/path#L10-L20)），
+    // 点击时由应用内拦截并交给右侧文件预览面板打开；javascript:/data: 等危险协议仍被拦截
+    href: [...new Set([...(defaultSchema.protocols?.href || ['http', 'https', 'mailto']), 'file'])],
+  },
   tagNames: [...(defaultSchema.tagNames || []), 'figure', 'figcaption', 'mark', 'abbr', 'center'],
   attributes: {
     ...defaultSchema.attributes,

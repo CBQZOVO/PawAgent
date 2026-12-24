@@ -185,6 +185,53 @@ await test('happy：parseCliStreamLine 解析正文、思维链、工具调用�
     parseCliStreamLine(JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: '好的\n' } })),
     { text: '好的\n' },
   );
+  // 回归：agy 真实工具字段在 tool_info.parameters 与 tool_info.error.message（此前读错字段导致卡片全空）
+  assert.deepEqual(
+    parseCliStreamLine(JSON.stringify({
+      event: 'step_update',
+      step_update: {
+        conversation_id: 'conv-123',
+        step_index: 3,
+        state: 'ACTIVE',
+        step_type: 'tool',
+        tool_name: 'read_file',
+        tool_info: { name: 'read_file', parameters: { Path: '/tmp/a.ts' } },
+      },
+    })),
+    {
+      conversationId: 'conv-123',
+      toolEvents: [{
+        phase: 'start',
+        id: 'agy-step-3',
+        name: 'read_file',
+        summary: 'read_file /tmp/a.ts',
+        args: { Path: '/tmp/a.ts', path: '/tmp/a.ts' },
+      }],
+    },
+  );
+  assert.deepEqual(
+    parseCliStreamLine(JSON.stringify({
+      event: 'step_update',
+      step_update: {
+        conversation_id: 'conv-123',
+        step_index: 3,
+        state: 'ERROR',
+        step_type: 'tool',
+        tool_name: 'read_file',
+        tool_info: { name: 'read_file', error: { type: 'TOOL_ERROR', message: 'permission denied' } },
+      },
+    })),
+    {
+      conversationId: 'conv-123',
+      toolEvents: [{
+        phase: 'done',
+        id: 'agy-step-3',
+        name: 'read_file',
+        ok: false,
+        output: 'permission denied',
+      }],
+    },
+  );
   assert.deepEqual(
     parseCliStreamLine(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '最终回复' } })),
     { text: '最终回复', isFinal: true },

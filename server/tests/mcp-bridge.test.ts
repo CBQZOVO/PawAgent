@@ -61,4 +61,10 @@ await test('happy：buildCliArgs 为 claude / codebuddy 挂载临时 --mcp-confi
   assert.ok(cbArgs.includes('--mcp-config') && cbArgs.includes(mockJson));
 });
 
+await test('回归：导入 mcp-bridge.ts 不得静态依赖 ../tools/index.js，避免服务端启动循环依赖触发 db TDZ 崩溃', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/gateway/mcp-bridge.ts', import.meta.url), 'utf8');
+  assert.ok(!/^import\s+.*['"]\.\.\/tools\/index\.js['"]/m.test(src), '不得在顶层静态 import ../tools/index.js');
+});
+
 console.log(`\nmcp-bridge tests: ${passed} passed`);

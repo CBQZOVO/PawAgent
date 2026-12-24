@@ -470,6 +470,94 @@ export async function readGitStatus(root: string): Promise<GitStatusResult> {
   }
 }
 
+export interface GitDiffFileSummary {
+  path: string;
+  relPath: string;
+  name: string;
+  code: string;
+  added: number;
+  removed: number;
+}
+
+export interface GitDiffSummaryResult {
+  repo: boolean;
+  branch: string;
+  totalAdded: number;
+  totalRemoved: number;
+  files: GitDiffFileSummary[];
+}
+
+/** 解析 `git diff --numstat HEAD` 输出（按相对仓库根路径返回增删行数） */
+export function parseGitNumstat(output: string): Map<string, { added: number; removed: number }> {
+  const map = new Map<string, { added: number; removed: number }>();
+  for (const raw of output.split(/\r?\n/)) {
+    if (!raw) continue;
+    const parts = raw.split('\t');
+    if (parts.length < 3) continue;
+    const added = parts[0] === '-' ? 0 : (Number.parseInt(parts[0], 10) || 0);
+    const removed = parts[1] === '-' ? 0 : (Number.parseInt(parts[1], 10) || 0);
+    const filePath = parts.slice(2).join('\t').trim();
+    if (!filePath) continue;
+    map.set(filePath, { added, removed });
+  }
+  return map;
+}
+
+/**
+ * 对话底部 Git Diff 摘要卡片数据源：返回工作区未提交改动文件及增删行数。
+ * 复用 readGitStatus 过滤工作区外路径，未跟踪文本文件统计总行数计为 added。
+ */
+export async function readGitDiffSummary(root: string): Promise<GitDiffSummaryResult> {
+  const empty: GitDiffSummaryResult = { repo: false, branch: '', totalAdded: 0, totalRemoved: 0, files: [] };
+  if (!root) return empty;
+  const opts = { cwd: root, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: 4e6 };
+  try {
+    const [status, numstatRes, toplevelRes, realRoot] = await Promise.all([
+      readGitStatus(root),
+      execFileAsync('git', ['-c', 'core.quotepath=false', 'diff', '--numstat', 'HEAD'], opts).catch(() => ({ stdout: '' })),
+      execFileAsync('git', ['rev-parse', '--show-toplevel'], opts),
+      realpath(root),
+    ]);
+    if (!status.repo) return empty;
+    const top = toplevelRes.stdout.trim();
+    const numstat = parseGitNumstat(numstatRes.stdout);
+    const files: GitDiffFileSummary[] = [];
+    for (const f of status.files) {
+      const relPath = path.relative(root, f.path).replace(/\\/g, '/');
+      const realFile = path.resolve(realRoot, relPath);
+      const relToTop = top ? path.relative(top, realFile).replace(/\\/g, '/') : relPath;
+      const name = path.basename(f.path);
+      const code = f.status || 'M';
+      let statCounts = numstat.get(relToTop) ?? numstat.get(relPath);
+      if (!statCounts && (code === '?' || code === 'A' || code === '??')) {
+        try {
+          const st = await stat(f.path);
+          if (st.isFile() && st.size <= 200_000) {
+            const text = await readFile(f.path, 'utf8');
+            if (!text.includes('\0')) {
+              const lines = text ? text.split(/\r?\n/).length - (text.endsWith('\n') ? 1 : 0) : 0;
+              statCounts = { added: Math.max(0, lines), removed: 0 };
+            }
+          }
+        } catch { /* ignore */ }
+      }
+      files.push({
+        path: f.path,
+        relPath,
+        name,
+        code,
+        added: statCounts?.added ?? 0,
+        removed: statCounts?.removed ?? 0,
+      });
+    }
+    const totalAdded = files.reduce((s, f) => s + f.added, 0);
+    const totalRemoved = files.reduce((s, f) => s + f.removed, 0);
+    return { repo: true, branch: status.branch, totalAdded, totalRemoved, files };
+  } catch {
+    return empty;
+  }
+}
+
 /**
  * IDE 编辑器 Diff 视图的数据源：取文件在 git HEAD 里的原文，作为「整个文件未提交改动」的对比基准。
  * 对话里的 FileChangeCard 只能看单次 edit 的片段 diff，多轮编辑同一文件时拼不出全貌；

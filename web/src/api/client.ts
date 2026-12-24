@@ -940,6 +940,29 @@ export async function deleteFsFile(root: string, file: string, dir = false): Pro
 // ===== IDE 文件树的 Git 标注：只读 status =====
 export interface GitStatusFile { path: string; status: string; staged: boolean; unstaged: boolean }
 export interface GitStatus { repo: boolean; branch: string; ahead: number; behind: number; files: GitStatusFile[] }
+export interface GitDiffFileSummary {
+  path: string;
+  relPath: string;
+  name: string;
+  code: string;
+  added: number;
+  removed: number;
+}
+
+export interface GitDiffSummary {
+  repo: boolean;
+  branch: string;
+  totalAdded: number;
+  totalRemoved: number;
+  files: GitDiffFileSummary[];
+}
+
+export async function getGitDiffSummary(root: string): Promise<GitDiffSummary> {
+  const r = await fetch(`/api/git/summary?root=${encodeURIComponent(root)}`);
+  if (!r.ok) return { repo: false, branch: '', totalAdded: 0, totalRemoved: 0, files: [] };
+  return r.json();
+}
+
 export async function getGitStatus(root: string): Promise<GitStatus> {
   try {
     return await (await fetch(`/api/git/status?root=${encodeURIComponent(root)}`, { cache: 'no-store' })).json();

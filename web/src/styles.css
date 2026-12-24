@@ -833,6 +833,86 @@ button { font-family: inherit; cursor: pointer; }
   background: #fff; border-color: #E2E2E6;
   box-shadow: 0 2px 10px rgb(0 0 0 / 4%), 0 1px 2px rgb(0 0 0 / 2%);
 }
+
+/* 对话底部 Git Diff 摘要卡片（对齐 Agy / Codex / CodeBuddy） */
+.git-diff-card {
+  width: min(var(--conversation-width, 860px), 100% - 2 * var(--chat-gutter, 12px));
+  margin: 0 auto 8px; flex: none; min-width: 0;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: #FAFAFB; overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+.git-diff-card:hover { border-color: #D6DAE2; }
+.git-diff-card.open {
+  background: #fff;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 4%), 0 1px 2px rgb(15 23 42 / 2%);
+}
+.git-diff-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; cursor: pointer; user-select: none;
+  font-size: 13px; color: var(--ink);
+}
+.git-diff-icon { color: var(--text-secondary); flex: 0 0 auto; }
+.git-diff-title { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.git-diff-stat {
+  font-family: var(--font-mono); font-size: 12.5px; font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.git-diff-stat.add, .git-diff-row-stat.add { color: #16A34A; }
+.git-diff-stat.del, .git-diff-row-stat.del { color: #DC2626; }
+.git-diff-chevron { color: var(--text-placeholder); transition: transform .16s ease; }
+.git-diff-chevron.rot { transform: rotate(180deg); }
+.git-diff-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.git-diff-icon-btn {
+  width: 26px; height: 26px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-secondary);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background .14s, color .14s;
+}
+.git-diff-icon-btn:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+.git-diff-review-btn {
+  height: 26px; padding: 0 9px;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: #fff; color: var(--text-regular);
+  font-size: 12px; font-weight: 550;
+  display: inline-flex; align-items: center; gap: 5px;
+  transition: border-color .14s, color .14s, background .14s;
+}
+.git-diff-review-btn:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+.git-diff-list {
+  display: flex; flex-direction: column;
+  max-height: 220px; overflow-y: auto;
+  border-top: 1px solid var(--line-light);
+  padding: 4px;
+}
+.git-diff-row {
+  width: 100%; border: 0; background: none; text-align: left;
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  font-size: 13px; color: var(--ink);
+  transition: background-color .12s ease;
+}
+.git-diff-row:hover { background: var(--soft); }
+.git-diff-dot {
+  flex: 0 0 auto; width: 12px; height: 12px; border-radius: 4px;
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+}
+.git-diff-dot::after { content: ''; width: 4px; height: 4px; border-radius: 50%; }
+.git-diff-dot.mod { border: 1.5px solid #F59E0B; }
+.git-diff-dot.mod::after { background: #F59E0B; }
+.git-diff-dot.add { border: 1.5px solid #16A34A; }
+.git-diff-dot.add::after { background: #16A34A; }
+.git-diff-dot.del { border: 1.5px solid #DC2626; }
+.git-diff-dot.del::after { background: #DC2626; }
+.git-diff-row-stat {
+  flex: 0 0 auto; min-width: 26px; font-family: var(--font-mono); font-size: 12px;
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.git-diff-name { flex: 0 0 auto; font-weight: 600; color: var(--ink); }
+.git-diff-path {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--text-placeholder);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .run-status-banner {
   display: flex; align-items: center; gap: 8px; padding: 7px 11px;
   cursor: pointer; color: var(--ink); list-style: none; user-select: none;

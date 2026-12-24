@@ -6,7 +6,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { executeTool, getAllToolSchemas } from '../tools/index.js';
 
 const BRIDGE_CONFIG_PATH = path.join(os.homedir(), '.paw', 'mcp-bridge.json');
 
@@ -85,6 +84,8 @@ interface JsonRpcResponse {
 }
 
 export async function listBridgeToolSchemas(workspace?: string | null) {
+  // 懒加载 ../tools/index.js：避免顶层循环依赖（index → mcp-bridge → tools → agent/subagent → db → worklog）导致启动报 db TDZ
+  const { getAllToolSchemas } = await import('../tools/index.js');
   const all = await getAllToolSchemas(workspace);
   // 只暴露 Paw 自有工具：排除递归代理工具及外部 MCP（避免和 CLI 自身挂载的 MCP 环路嵌套）
   return all.filter((t) => !EXCLUDED_BRIDGE_TOOLS.has(t.name) && !t.name.includes('__'));
@@ -149,6 +150,7 @@ export async function handleMcpBridgeMessage(
       if (EXCLUDED_BRIDGE_TOOLS.has(name) || name.includes('__')) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: `工具 ${name} 不通过 MCP 桥接暴露` } };
       }
+      const { executeTool } = await import('../tools/index.js');
       const res = await executeTool(name, args, `mcp-bridge-${randomUUID().slice(0, 8)}`, {
         workspace: opts.workspace,
         signal: opts.signal,
