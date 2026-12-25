@@ -6,7 +6,7 @@ import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
-import { mdSchema, resolveWorkspaceSrc } from '../lib/markdown-schema';
+import { mdSchema, mdUrlTransform, resolveWorkspaceSrc } from '../lib/markdown-schema';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../lib/markdown-math';
 import { parseFrontmatter } from '../lib/markdown-frontmatter';
 import { mermaidComponents } from './MermaidBlock';
@@ -81,9 +81,14 @@ export default function MarkdownPreview({ content, root, filePath, defaultOutlin
     ...mermaidComponents,
     a: ({ href, children, ...rest }) => {
       const external = !!href && /^(https?:|mailto:)/i.test(href);
-      return external
-        ? <a {...rest} href={href} target="_blank" rel="noreferrer noopener">{children}</a>
-        : <span className="md-local-link" title={href}>{children}</span>;
+      const isFileLink = !!href && /^file:/i.test(href);
+      if (external) {
+        return <a {...rest} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+      }
+      if (isFileLink) {
+        return <a {...rest} href={href}>{children}</a>;
+      }
+      return <span className="md-local-link" title={href}>{children}</span>;
     },
     img: ({ src, alt, ...rest }) => (
       <img {...rest} className="md-img" alt={alt || ''} loading="lazy"
@@ -112,6 +117,7 @@ export default function MarkdownPreview({ content, root, filePath, defaultOutlin
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}
+            urlTransform={mdUrlTransform}
             components={components}
           >
             {normalizeLatexDelimiters(parsed?.body ?? content)}

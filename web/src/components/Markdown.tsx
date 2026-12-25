@@ -6,7 +6,7 @@ import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
-import { mdSchema } from '../lib/markdown-schema';
+import { mdSchema, mdUrlTransform } from '../lib/markdown-schema';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../lib/markdown-math';
 import { splitSystemNotices } from '../lib/markdown-notices';
 import { mermaidComponents } from './MermaidBlock';
@@ -30,7 +30,7 @@ const Markdown = memo(function Markdown({ children }: { children: string }) {
   const segments = splitSystemNotices(children);
   if (segments.length === 1 && segments[0].kind === 'markdown') {
     return (
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={mermaidComponents}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={mdUrlTransform} components={mermaidComponents}>
         {normalizeLatexDelimiters(children)}
       </ReactMarkdown>
     );
@@ -51,6 +51,7 @@ const Markdown = memo(function Markdown({ children }: { children: string }) {
             key={`md-${i}`}
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}
+            urlTransform={mdUrlTransform}
             components={mermaidComponents}
           >
             {normalizeLatexDelimiters(seg.text)}

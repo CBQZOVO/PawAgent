@@ -12,7 +12,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
 import rehypeStringify from 'rehype-stringify';
-import { mdSchema, resolveWorkspaceSrc } from '../src/lib/markdown-schema.js';
+import { mdSchema, mdUrlTransform, resolveWorkspaceSrc } from '../src/lib/markdown-schema.js';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../src/lib/markdown-math.js';
 
 let pass = 0;
@@ -154,6 +154,17 @@ test('回归：file:// 本地文件链接（含 #L80-L87 行号锚点）经 sani
   assert.match(html, />ClipCardViews\.swift<\/a>/);
   const bad = render('<a href="javascript:alert(1)">bad</a>');
   assert.ok(!bad.toLowerCase().includes('javascript:'), 'javascript: 协议仍必须清除');
+});
+
+test('回归：mdUrlTransform 放行 file:// 链接避免被 react-markdown 剥成空 href 刷新页面，同时拦截危险协议', () => {
+  const fileHref = 'file:///Users/bollo/Workspaces/01-codespaces/PawAgent/web/src/App.tsx#L620-L640';
+  assert.equal(mdUrlTransform(fileHref), fileHref);
+  assert.equal(mdUrlTransform('https://example.com/a?b=1#c'), 'https://example.com/a?b=1#c');
+  assert.equal(mdUrlTransform('docs/readme.md#intro'), 'docs/readme.md#intro');
+  assert.equal(mdUrlTransform('#section-1'), '#section-1');
+  assert.equal(mdUrlTransform('javascript:alert(1)'), '');
+  assert.equal(mdUrlTransform('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(mdUrlTransform('vbscript:msgbox(1)'), '');
 });
 
 console.log(`\n${pass}/${total} 通过`);

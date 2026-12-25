@@ -29,6 +29,32 @@ export const mdSchema = {
   },
 };
 
+const SAFE_URL_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp|file)$/i;
+
+/**
+ * react-markdown 默认的 urlTransform 只放行 http/https/irc/mailto/xmpp，
+ * 会把 file:// 本地文件链接悄悄剥成空字符串 `href=""`（点击导致浏览器刷新当前页）。
+ * 这里与 defaultUrlTransform 保持同构，额外放行 file: 协议；
+ * javascript:/data:/vbscript: 等危险协议仍返回空字符串，并由 rehype-sanitize 双重拦截。
+ */
+export function mdUrlTransform(url: string): string {
+  const value = (url ?? '').trim();
+  const colon = value.indexOf(':');
+  const questionMark = value.indexOf('?');
+  const numberSign = value.indexOf('#');
+  const slash = value.indexOf('/');
+  if (
+    colon === -1 ||
+    (slash !== -1 && colon > slash) ||
+    (questionMark !== -1 && colon > questionMark) ||
+    (numberSign !== -1 && colon > numberSign) ||
+    SAFE_URL_PROTOCOL_RE.test(value.slice(0, colon))
+  ) {
+    return value;
+  }
+  return '';
+}
+
 /** 工作区内的相对资源路径 → 服务端只读接口（越界校验在服务端） */
 export function resolveWorkspaceSrc(src: string | undefined, root: string, filePath: string): string | undefined {
   if (!src) return undefined;
