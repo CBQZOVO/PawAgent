@@ -1106,4 +1106,99 @@ assert.equal(rtRes.isError, false);
   assert.match(subMcpRes.content, /已通过 MCP 读取附件截图/);
 }
 
+// 回归：子代理单独停止时应返回 aborted 而非 timeout 且不影响父会话 signal
+{
+  const parentCtrl = new AbortController();
+  let registeredId = '';
+  let unregistered = false;
+  let doneStatus = '';
+  const res = await runSubagent(
+    { subagent_name: 'explorer', description: '长任务', prompt: '一直等' },
+    'sub-tc-abort',
+    {
+      parentSignal: parentCtrl.signal,
+      loadDefs: () => [{ name: 'explorer', description: 'explore', tools: ['read_file'], enabled: true, prompt: 'explore', file: 'explorer.md' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* ({ signal }) {
+          await new Promise<void>((_, reject) => {
+            if (signal?.aborted) return reject(new Error('aborted'));
+            signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          });
+          yield { content: 'unreachable' };
+        },
+      }),
+      tools: { getSchemas: () => [], execute: async () => ({ tool_call_id: 'x', content: 'ok' }) },
+      emit: (ev) => {
+        if (ev.type === 'subagent_done') doneStatus = ev.status;
+      },
+      registerRun: (id, controls) => {
+        registeredId = id;
+        setTimeout(() => controls.abort(), 20);
+        return () => { unregistered = true; };
+      },
+    },
+  );
+  assert.ok(registeredId.startsWith('sub-'), '应注册子代理 runId');
+  assert.equal(unregistered, true, '结束后应注销控制句柄');
+  assert.equal(parentCtrl.signal.aborted, false, '单独停止子代理不应取消父会话');
+  assert.equal(doneStatus, 'aborted', '手动停止应标记为 aborted 而非 timeout');
+  assert.equal(res.isError, true);
+  assert.match(res.content, /被停止/);
+}
+
+// 回归：子代理运行中注入中途提醒应被消费并透传 user_steer
+{
+  const steerQueues = new Map<string, Array<{ text: string }>>();
+  let round = 0;
+  let sawSteerEvent = false;
+  let seenSteerText = '';
+  const res = await runSubagent(
+    { subagent_name: 'explorer', description: '可提醒任务', prompt: '先查一下' },
+    'sub-tc-steer',
+    {
+      loadDefs: () => [{ name: 'explorer', description: 'explore', tools: ['read_file'], enabled: true, prompt: 'explore', file: 'explorer.md' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* ({ messages }) {
+          round++;
+          if (round === 1) {
+            yield {
+              toolCalls: [{ index: 0, id: 'r1', name: 'read_file', arguments: '{}' }],
+              finishReason: 'tool_calls',
+            };
+            return;
+          }
+          seenSteerText = messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+          yield { content: '已收到提醒并切换路线', finishReason: 'stop' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_name, _args, id) => {
+          for (const q of steerQueues.values()) q.push({ text: '直接看第3版大纲' });
+          return { tool_call_id: id, content: 'ok' };
+        },
+      },
+      registerRun: (id) => {
+        steerQueues.set(id, []);
+        return () => { steerQueues.delete(id); };
+      },
+      drainSteering: (id) => {
+        const q = steerQueues.get(id);
+        return q && q.length ? q.splice(0) : [];
+      },
+      hasSteering: (id) => Boolean(steerQueues.get(id)?.length),
+      emit: (ev) => {
+        if (ev.type === 'subagent_event' && ev.event.type === 'tool_start' && ev.event.name === 'user_steer') {
+          sawSteerEvent = true;
+        }
+      },
+    },
+  );
+  assert.equal(res.isError, false, res.content);
+  assert.equal(sawSteerEvent, true, '子代理应透传 user_steer 事件');
+  assert.match(seenSteerText, /直接看第3版大纲/, '子代理下一轮应看到中途提醒');
+}
+
 console.log('✓ @paw/kernel standalone tests passed');

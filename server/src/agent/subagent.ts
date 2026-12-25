@@ -18,6 +18,38 @@ export { validateSchema, type SubagentArgs };
 export const validateSchemaForTest = (v: unknown, s: Record<string, unknown>) => validateSchema(v, s);
 export const forkContextForTest = forkContextBlock;
 
+export interface SubagentSteerEntry {
+  id: string;
+  text: string;
+  images?: Array<{ url: string; label?: string }>;
+}
+
+const activeSubagentRuns = new Map<string, { abort: () => void }>();
+const activeSubagentSteerQueues = new Map<string, SubagentSteerEntry[]>();
+
+/** 注册运行中的子代理，支持按 runId 单独停止和中途提醒，不影响父会话 */
+export function registerSubagentRun(id: string, abort: () => void): () => void {
+  const entry = { abort };
+  activeSubagentRuns.set(id, entry);
+  const steerQ: SubagentSteerEntry[] = [];
+  activeSubagentSteerQueues.set(id, steerQ);
+  return () => {
+    if (activeSubagentRuns.get(id) === entry) activeSubagentRuns.delete(id);
+    if (activeSubagentSteerQueues.get(id) === steerQ) activeSubagentSteerQueues.delete(id);
+  };
+}
+
+export function stopSubagentRun(id: string): boolean {
+  const entry = activeSubagentRuns.get(id);
+  if (!entry) return false;
+  entry.abort();
+  return true;
+}
+
+export function getSubagentSteerQueue(id: string): SubagentSteerEntry[] | undefined {
+  return activeSubagentSteerQueues.get(id);
+}
+
 export interface SubagentContext {
   cfg: GatewayConfig;
   workspace?: string | null;
@@ -53,6 +85,25 @@ export async function runSubagentTool(
     parentSessionId: ctx.parentSessionId,
     emit: ctx.emit,
     parentMessages: ctx.parentMessages,
+    registerRun: (id, controls) => {
+      const cleanup = registerSubagentRun(id, controls.abort);
+      return () => {
+        const leftover = getSubagentSteerQueue(id);
+        if (leftover?.length) {
+          const ids = leftover.map((e) => e.id).filter(Boolean);
+          if (ids.length) ctx.emit?.({ type: 'steer_unconsumed', ids });
+        }
+        cleanup();
+      };
+    },
+    drainSteering: (id) => {
+      const q = getSubagentSteerQueue(id);
+      return q && q.length ? q.splice(0).map((e) => ({ text: e.text, images: e.images })) : [];
+    },
+    hasSteering: (id) => {
+      const q = getSubagentSteerQueue(id);
+      return Boolean(q && q.length > 0);
+    },
     onSessionSave: (record) => upsertSession({
       ...record,
       workspace: ctx.workspace || undefined,

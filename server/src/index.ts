@@ -72,6 +72,7 @@ import {
   syncBaseIntoWorktree,
 } from './worktree.js';
 import { getRunningSpawnIds, isSpawnedSessionRunning, listSpawnedSessions, spawnParallelSession, stopAllSpawnedSessions, stopSpawnedSession } from './spawn.js';
+import { getSubagentSteerQueue, stopSubagentRun } from './agent/subagent.js';
 import { apiBase, friendlyGatewayError, parseModelList } from './gateway/client.js';
 import {
   expandCliModelsForPicker,
@@ -985,7 +986,7 @@ app.get('/api/sessions/:id/spawned', (c) => {
 });
 app.post('/api/sessions/:id/stop', (c) => {
   const id = c.req.param('id');
-  const stopped = stopSpawnedSession(id);
+  const stopped = stopSpawnedSession(id) || stopSubagentRun(id);
   cancelPendingApprovals(id, '会话已手动停止');
   return c.json({ ok: true, stopped });
 });
@@ -1839,7 +1840,7 @@ app.post('/api/chat/steer', async (c) => {
     return c.json({ ok: false, error: '请求体不是合法 JSON' }, 400);
   }
   const sid = String(body.sessionId || '').trim();
-  const q = sid ? activeSteerQueues.get(sid) : undefined;
+  const q = sid ? (activeSteerQueues.get(sid) || getSubagentSteerQueue(sid)) : undefined;
   if (!q) return c.json({ ok: true, injected: false });
 
   const parts: string[] = [];

@@ -74,6 +74,11 @@ export interface RunSubagentOptions {
   timeoutMs?: number;
   onSessionSave?: (record: SubagentSessionRecord) => void;
   onTrace?: (trace: SubagentTrace) => void;
+  /** 运行中注册控制句柄（供宿主按 runId 单独停止子代理，不影响父会话） */
+  registerRun?: (id: string, controls: { abort: () => void }) => () => void;
+  /** 可选：按 runId 读取/清空本子代理的中途提醒队列 */
+  drainSteering?: (id: string) => import('./loop.js').SteeringInput[];
+  hasSteering?: (id: string) => boolean;
 }
 
 function unionIntervalsMs(intervals: Array<[number, number]>): number {
@@ -188,8 +193,15 @@ export async function runSubagent(
   emit({ type: 'subagent_start', id: runId, toolCallId, name: shortName, agentName: def.name, task: prompt.slice(0, 300) });
 
   const ctrl = new AbortController();
+  let manualAborted = false;
   const onParentAbort = () => ctrl.abort();
   opts.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  const unregisterRun = opts.registerRun?.(runId, {
+    abort: () => {
+      manualAborted = true;
+      ctrl.abort();
+    },
+  });
   const timeoutMs = opts.timeoutMs ?? (Number(process.env.SUBAGENT_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS);
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 
@@ -280,6 +292,8 @@ export async function runSubagent(
       sampleSessionId: runId,
       unattended: true,
       outputSchema: wantStructured ? args.output_schema : undefined,
+      drainSteering: opts.drainSteering ? () => opts.drainSteering!(runId) : undefined,
+      hasSteering: opts.hasSteering ? () => opts.hasSteering!(runId) : undefined,
     })) {
       // 思考过程必须一并透传：只放行 text/tool_start/tool_done 时，子代理在界面上就只剩
       // 一串工具调用，看起来像不思考只会铺开搜索（对标 CodeBuddy 的「深度思考」步骤）。
@@ -328,12 +342,13 @@ export async function runSubagent(
         }
       }
     }
-    if (ctrl.signal.aborted) status = opts.parentSignal?.aborted ? 'aborted' : 'timeout';
+    if (ctrl.signal.aborted) status = (opts.parentSignal?.aborted || manualAborted) ? 'aborted' : 'timeout';
     else if (status === 'completed' && !output.trim() && structuredData === undefined) status = 'error';
   } catch (e) {
-    status = ctrl.signal.aborted ? (opts.parentSignal?.aborted ? 'aborted' : 'timeout') : 'error';
+    status = ctrl.signal.aborted ? ((opts.parentSignal?.aborted || manualAborted) ? 'aborted' : 'timeout') : 'error';
     assistant.error = (e as Error).message;
   } finally {
+    unregisterRun?.();
     clearTimeout(timer);
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     opts.parentSignal?.removeEventListener('abort', onParentAbort);

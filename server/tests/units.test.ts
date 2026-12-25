@@ -390,6 +390,24 @@ await atest('happy：一次 code-review 派单先验收需求再审质量，分�
   assert.ok(result.content.includes(report));
 });
 
+await atest('回归：运行中子代理注册表支持单独停止与中途提醒队列并在退出后清理', async () => {
+  const { registerSubagentRun, stopSubagentRun, getSubagentSteerQueue } = await import('../src/agent/subagent.js');
+  let aborted = false;
+  const cleanup = registerSubagentRun('sub-test-reg', () => { aborted = true; });
+  try {
+    const q = getSubagentSteerQueue('sub-test-reg');
+    assert.ok(q, '注册后应可拿到中途提醒队列');
+    q.push({ id: 'st-1', text: '提醒一下' });
+    assert.equal(q.length, 1);
+    assert.equal(stopSubagentRun('sub-test-reg'), true);
+    assert.equal(aborted, true, 'stopSubagentRun 应触发子代理 abort');
+  } finally {
+    cleanup();
+  }
+  assert.equal(getSubagentSteerQueue('sub-test-reg'), undefined, '退出后应清理提醒队列');
+  assert.equal(stopSubagentRun('sub-test-reg'), false, '退出后再次停止应返回 false');
+});
+
 await atest('工作区同名 code-review 保留自定义派单说明、权限与正文', async () => {
   const { mkdir } = await import('node:fs/promises');
   const box = await mkdtemp(path.join(tmpdir(), 'paw-review-'));

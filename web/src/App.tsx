@@ -1228,19 +1228,28 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
             if (entry.sid === targetId) inFlightSteersRef.current.delete(sidKey);
           }
         }
+        if (ev.type === 'subagent_event' && ev.event.type === 'tool_start' && ev.event.name === 'user_steer') {
+          for (const [sidKey, entry] of inFlightSteersRef.current) {
+            if (entry.sid === ev.id) inFlightSteersRef.current.delete(sidKey);
+          }
+        }
         if (ev.type === 'steer_unconsumed' && targetId) {
-          const restored: QueuedMessage[] = [];
+          const restoredBySid = new Map<string, QueuedMessage[]>();
           for (const id of ev.ids) {
             const entry = inFlightSteersRef.current.get(id);
-            if (entry && entry.sid === targetId) {
+            if (entry && (entry.sid === targetId || entry.sid.startsWith('sub-'))) {
               inFlightSteersRef.current.delete(id);
-              restored.push(entry.item);
+              const list = restoredBySid.get(entry.sid) || [];
+              list.push(entry.item);
+              restoredBySid.set(entry.sid, list);
             }
           }
-          if (restored.length) {
+          if (restoredBySid.size) {
             setQueues((prev) => {
               const next = new Map(prev);
-              next.set(targetId!, [...restored, ...(next.get(targetId!) || [])]);
+              for (const [sid, restored] of restoredBySid) {
+                next.set(sid, [...restored, ...(next.get(sid) || [])]);
+              }
               return next;
             });
           }
@@ -2086,8 +2095,8 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     const lockKey = isExisting ? activeId : '__creating__';
     if (pendingCompactions.current.has(activeId)) return;
     const isSlashCmd = !attachments.length && (rawText === '/compact' || rawText === '/handoff' || rawText.startsWith('/handoff ') || rawText === '/plan' || rawText.startsWith('/plan '));
-    // 会话正在进行中：普通消息排入队列（斜杠命令不入队，避免当普通文本发给模型）
-    if (isExisting && (runningIds.has(activeId) || dispatchingIdsRef.current.has(activeId))) {
+    // 会话或当前查看的子代理正在进行中：普通消息排入队列（斜杠命令不入队，避免当普通文本发给模型）
+    if (isExisting && (runningIds.has(activeId) || dispatchingIdsRef.current.has(activeId) || (viewingRunningSubagentRef.current && activeId === currentSession.current))) {
       if (isSlashCmd) {
         setError('当前会话运行中，暂不能执行 /compact 或 /handoff；请等本轮结束后再试。');
         return;
@@ -2201,6 +2210,15 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     if (!item) return;
     const ctrl = abortMap.current.get(sid);
     if (!ctrl && !dispatchingIdsRef.current.has(sid)) {
+      if (sid.startsWith('sub-') && viewingRunningSubagentRef.current && sid === currentSession.current) {
+        stopSessionById(sid);
+        setQueues((prev) => {
+          const next = new Map(prev);
+          next.set(sid, [item, ...(next.get(sid) || [])]);
+          return next;
+        });
+        return;
+      }
       void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions, item.mcpServer);
       return;
     }
@@ -2291,6 +2309,16 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
       setBgRunningIds((prev) => { const n = new Set(prev); n.delete(sid); return n; });
       markStreamStopped(sid);
       void stopSessionApi(sid).finally(() => { void syncBackgroundSessions(); });
+      return;
+    }
+    if (sid.startsWith('sub-')) {
+      markStreamStopped(sid);
+      void stopSessionApi(sid).finally(() => {
+        void getSession(sid).then((full) => {
+          if (!full) return;
+          setSessions((list) => list.map((s) => (s.id === sid ? full : s)));
+        }).catch(() => {});
+      });
     }
   }, [bgRunningIds, markStreamStopped, syncBackgroundSessions]);
 
@@ -2368,6 +2396,8 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     subagentParent,
     allRunningIds.has(subagentParentId),
   ));
+  const viewingRunningSubagentRef = useRef(false);
+  viewingRunningSubagentRef.current = viewingRunningSubagent;
 
   // 查看运行中的子代理会话或后台派生并行会话时定时拉取最新快照；刚结束时再补拉一次最终结论
   const viewingBgRunning = Boolean(active && bgRunningIds.has(active.id) && !runningIds.has(active.id));
@@ -2934,7 +2964,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
           btwState={btwState}
           onStopBtw={() => { btwAbortRef.current?.abort(); }}
           onCloseBtw={() => { btwAbortRef.current?.abort(); setBtwState(null); }}
-          input={input} attachments={attachments} readingFiles={readingFiles} busy={allRunningIds.has(activeId)} model={model} modelChannel={modelChannel} models={models}
+          input={input} attachments={attachments} readingFiles={readingFiles} busy={activeStreaming} model={model} modelChannel={modelChannel} models={models}
           modelMenu={modelMenu} modelSearch={modelSearch} modelsRefreshing={modelsRefreshing}
           effortsByModel={effortsByModel} onSelectEffort={selectModelEffort}
           selectedSkills={selectedSkills} focusRef={focusRef}
