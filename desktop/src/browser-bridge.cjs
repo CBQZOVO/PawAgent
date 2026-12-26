@@ -1515,18 +1515,34 @@ function startBrowserBridge(app, options = {}) {
     const fullPage = opts.full_page === true;
     const ref = opts.ref !== undefined && opts.ref !== null ? Number(opts.ref) : null;
     const selector = typeof opts.selector === 'string' && opts.selector.trim() ? opts.selector.trim() : null;
+    const rawClip = opts.clip && typeof opts.clip === 'object' ? opts.clip : null;
+    const explicitClip = rawClip
+      && Number.isFinite(Number(rawClip.width)) && Number(rawClip.width) > 0
+      && Number.isFinite(Number(rawClip.height)) && Number(rawClip.height) > 0
+      ? {
+          x: Math.max(0, Number(rawClip.x) || 0),
+          y: Math.max(0, Number(rawClip.y) || 0),
+          width: Math.max(1, Math.round(Number(rawClip.width))),
+          height: Math.max(1, Math.round(Number(rawClip.height))),
+          scale: 1,
+        }
+      : null;
 
     const dir = path.join(os.tmpdir(), 'paw-browser-shots');
     fs.mkdirSync(dir, { recursive: true });
     const ext = format === 'jpeg' ? 'jpg' : 'png';
     const screenshotPath = path.join(dir, `shot-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`);
 
-    // 元素截图或整页截图优先走 CDP Page.captureScreenshot（支持 clip 与 captureBeyondViewport）
-    if ((ref !== null || selector || fullPage) && ensureDebuggerAttached(view)) {
+    // 元素截图、裁剪区域截图或整页截图优先走 CDP Page.captureScreenshot（支持 clip 与 captureBeyondViewport）
+    if ((ref !== null || selector || explicitClip || fullPage) && ensureDebuggerAttached(view)) {
       let clip;
       let width;
       let height;
-      if (ref !== null || selector) {
+      if (explicitClip) {
+        clip = explicitClip;
+        width = explicitClip.width;
+        height = explicitClip.height;
+      } else if (ref !== null || selector) {
         const rect = await execSafePageScript(view.wc, wrapSafePageScript(`
           ${DOM_TRAVERSAL_HELPER}
           const hit = findTarget(${JSON.stringify(ref)}, ${JSON.stringify(selector)});
@@ -1720,6 +1736,115 @@ function startBrowserBridge(app, options = {}) {
       }
 
       if (urlPath === '/act') {
+        const executeSingleAct = async (actBody) => {
+          const action = String(actBody.action || '');
+          const hasCoords = Number.isFinite(Number(actBody.x)) && Number.isFinite(Number(actBody.y));
+          const cx = hasCoords ? Math.max(0, Number(actBody.x)) : 0;
+          const cy = hasCoords ? Math.max(0, Number(actBody.y)) : 0;
+
+          // 坐标级拖拽（Canvas / 滑块 / 自定义控件），最多 256 个插值点
+          if (action === 'drag') {
+            if (!ensureDebuggerAttached(view)) {
+              return { status: 500, data: { error: '浏览器调试器未挂载，无法执行拖拽操作' } };
+            }
+            const fromX = Number(actBody.from_x);
+            const fromY = Number(actBody.from_y);
+            const toX = Number(actBody.to_x);
+            const toY = Number(actBody.to_y);
+            if (![fromX, fromY, toX, toY].every(Number.isFinite)) {
+              return { status: 400, data: { error: 'drag 需要有效的 from_x / from_y / to_x / to_y 坐标' } };
+            }
+            const steps = Math.min(256, Math.max(1, Math.round(Number(actBody.drag_steps ?? actBody.steps) || 12)));
+            const dbg = view.wc.debugger;
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fromX, y: fromY });
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: fromX, y: fromY, button: 'left', clickCount: 1 });
+            for (let i = 1; i <= steps; i++) {
+              const t = i / steps;
+              await dbg.sendCommand('Input.dispatchMouseEvent', {
+                type: 'mouseMoved',
+                x: fromX + (toX - fromX) * t,
+                y: fromY + (toY - fromY) * t,
+                button: 'left',
+              });
+            }
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button: 'left', clickCount: 1 });
+            return { status: 200, data: { ok: true, action: 'drag', via: 'cdp', from: [fromX, fromY], to: [toX, toY], steps, url: view.wc.getURL() } };
+          }
+
+          // 坐标级点击 / 双击 / 悬停 / 滚轮（无 ref/selector 时走 CDP 真实输入事件，适配 Canvas/SVG）
+          if (hasCoords && actBody.ref === undefined && !actBody.selector
+            && (action === 'click' || action === 'double_click' || action === 'hover' || action === 'scroll')) {
+            if (!ensureDebuggerAttached(view)) {
+              return { status: 500, data: { error: '浏览器调试器未挂载，无法执行坐标操作' } };
+            }
+            const dbg = view.wc.debugger;
+            if (action === 'hover') {
+              await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+              return { status: 200, data: { ok: true, action, via: 'cdp', x: cx, y: cy, url: view.wc.getURL() } };
+            }
+            if (action === 'scroll') {
+              const deltaX = Number(actBody.delta_x) || 0;
+              const deltaY = Number(actBody.delta_y ?? 400) || 0;
+              await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: cx, y: cy, deltaX, deltaY });
+              return { status: 200, data: { ok: true, action, via: 'cdp', x: cx, y: cy, deltaX, deltaY, url: view.wc.getURL() } };
+            }
+            const clickCount = action === 'double_click' ? 2 : 1;
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount });
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount });
+            return { status: 200, data: { ok: true, action, via: 'cdp', x: cx, y: cy, clickCount, url: view.wc.getURL() } };
+          }
+
+          return null;
+        };
+
+        // 批量顺序执行动作（最多 50 步，大幅减少表单/多步流程的模型往返次数）
+        if (String(body.action || '') === 'batch') {
+          const steps = Array.isArray(body.steps) ? body.steps.slice(0, 50) : [];
+          if (!steps.length) return sendJson(res, 400, { error: 'batch 需要非空的 steps 数组' });
+          const stopOnError = body.stop_on_error !== false;
+          const callLocalActFallback = async (step) => {
+            const addr = server.address();
+            const port = addr && typeof addr === 'object' ? addr.port : 0;
+            const r = await fetch(`http://127.0.0.1:${port}/act`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ ...step, ...(body.tab_id !== undefined ? { tab_id: body.tab_id } : {}) }),
+            });
+            const d = await r.json().catch(() => ({}));
+            return r.ok ? d : { ok: false, error: d.error || `HTTP ${r.status}` };
+          };
+          const results = [];
+          for (let i = 0; i < steps.length; i++) {
+            const step = steps[i] && typeof steps[i] === 'object' ? steps[i] : {};
+            const stepAction = String(step.action || '');
+            if (stepAction === 'batch') {
+              results.push({ index: i, ok: false, error: '不支持嵌套 batch' });
+              if (stopOnError) break;
+              continue;
+            }
+            try {
+              const cua = await executeSingleAct(step);
+              if (cua) {
+                results.push({ index: i, action: stepAction, ok: cua.status < 400, ...cua.data });
+                if (cua.status >= 400 && stopOnError) break;
+                continue;
+              }
+              const subRes = await callLocalActFallback(step);
+              results.push({ index: i, action: stepAction, ...subRes });
+              if (subRes.ok === false && stopOnError) break;
+            } catch (err) {
+              results.push({ index: i, action: stepAction, ok: false, error: err && err.message ? err.message : String(err) });
+              if (stopOnError) break;
+            }
+          }
+          const ok = results.every((r) => r.ok !== false);
+          return sendJson(res, 200, { ok, executed: results.length, total: steps.length, results, url: view.wc.getURL() });
+        }
+
+        const directCua = await executeSingleAct(body);
+        if (directCua) return sendJson(res, directCua.status, directCua.data);
+
         const action = String(body.action || '');
         if (action === 'viewport') {
           if (!ensureDebuggerAttached(view)) {
@@ -1975,6 +2100,38 @@ function startBrowserBridge(app, options = {}) {
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
             return { ok: true, tag: 'select', value: matched.value, label: String(matched.text || '').trim() };
+          }
+          if (action === 'set_value') {
+            el.focus?.();
+            const tag = el.tagName.toLowerCase();
+            if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+              const nextChecked = text === 'true' || text === '1' || text === 'on' || text === 'checked';
+              el.checked = nextChecked;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              return { ok: true, tag, type: el.type, checked: nextChecked };
+            }
+            if (tag === 'select') {
+              const opts = Array.from(el.options || []);
+              const matched = opts.find((o) => o.value === text) || opts.find((o) => String(o.text || '').trim() === text) || opts.find((o) => String(o.text || '').includes(text));
+              if (!matched) throw new Error('下拉框中未找到匹配选项：' + text);
+              el.value = matched.value;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              return { ok: true, tag, value: matched.value, label: String(matched.text || '').trim() };
+            }
+            if (el.isContentEditable) {
+              el.innerText = text;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              return { ok: true, tag, length: text.length };
+            }
+            const proto = Object.getPrototypeOf(el);
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            if (setter) setter.call(el, text);
+            else el.value = text;
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true, tag, value: String(el.value ?? '').slice(0, 120), length: text.length };
           }
           if (action === 'type') {
             el.focus?.();

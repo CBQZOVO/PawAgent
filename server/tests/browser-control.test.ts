@@ -1190,5 +1190,120 @@ await test('主路径：http_request 支持 GET/POST JSON、跨源重定向剥�
   }
 });
 
+await test('主路径：browser_screenshot clip、坐标 click/scroll、drag、set_value 与 batch 顺序执行', async () => {
+  const shotSchema = webPlugin.tools.find((t) => t.schema.name === 'browser_screenshot')!.schema;
+  const actSchema = webPlugin.tools.find((t) => t.schema.name === 'browser_act')!.schema;
+  const shotProps = (shotSchema.parameters as { properties: Record<string, unknown> }).properties;
+  const actProps = (actSchema.parameters as { properties: Record<string, { enum?: string[]; type?: string }> }).properties;
+  assert.ok('clip' in shotProps, 'browser_screenshot 必须暴露 clip 参数');
+  assert.ok(actProps.action.enum?.includes('drag'));
+  assert.ok(actProps.action.enum?.includes('set_value'));
+  assert.ok(actProps.action.enum?.includes('batch'));
+  assert.equal(actProps.steps.type, 'array', 'steps 必须保持纯 array 类型以兼容 OpenAI JSON Schema');
+  assert.equal(actProps.drag_steps.type, 'number');
+
+  const mockApp = new EventEmitter();
+  const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const evalCodes: string[] = [];
+
+  const wc = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const dbg = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  let attached = false;
+  dbg.isAttached = () => attached;
+  dbg.attach = () => { attached = true; };
+  dbg.sendCommand = async (method: string, params: Record<string, unknown> = {}) => {
+    cdpCalls.push({ method, params });
+    if (method === 'Page.captureScreenshot') {
+      return { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') };
+    }
+    return {};
+  };
+  wc.id = 88;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://app.test/canvas';
+  wc.getTitle = () => 'Canvas';
+  wc.executeJavaScript = async (code: string) => {
+    evalCodes.push(code);
+    return { ok: true, tag: 'input', value: 'Paw', length: 3 };
+  };
+
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    bridgeFile: path.join(dataDir, 'test-bridge-cua.json'),
+    harDir: path.join(dataDir, 'har-cua'),
+  });
+  const info = await handle.ready;
+  mockApp.emit('web-contents-created', {}, wc);
+
+  try {
+    // 1. 区域裁剪截图
+    const clipShot = JSON.parse(await executeBrowserControl('browser_screenshot', {
+      tab_id: 88,
+      clip: { x: 10, y: 20, width: 300, height: 150 },
+    }, undefined, info));
+    assert.equal(clipShot.width, 300);
+    assert.equal(clipShot.height, 150);
+    const shotCall = cdpCalls.find((c) => c.method === 'Page.captureScreenshot');
+    assert.deepEqual(shotCall?.params.clip, { x: 10, y: 20, width: 300, height: 150, scale: 1 });
+    rmSync(clipShot.screenshotPath, { force: true });
+
+    // 2. 坐标级拖拽
+    const dragOut = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 88,
+      action: 'drag',
+      from_x: 100,
+      from_y: 200,
+      to_x: 300,
+      to_y: 200,
+      drag_steps: 4,
+    }, undefined, info));
+    assert.equal(dragOut.ok, true);
+    assert.equal(dragOut.steps, 4);
+    assert.ok(cdpCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.params.type === 'mousePressed' && c.params.x === 100));
+    assert.ok(cdpCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.params.type === 'mouseReleased' && c.params.x === 300));
+
+    // 3. 坐标级点击（无 ref/selector）
+    const clickOut = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 88,
+      action: 'click',
+      x: 42,
+      y: 84,
+    }, undefined, info));
+    assert.equal(clickOut.ok, true);
+    assert.equal(clickOut.via, 'cdp');
+
+    // 4. set_value 表单赋值
+    const setOut = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 88,
+      action: 'set_value',
+      ref: 1,
+      text: 'Paw',
+    }, undefined, info));
+    assert.equal(setOut.ok, true);
+    assert.ok(evalCodes.some((c) => c.includes("action === 'set_value'")));
+
+    // 5. batch 顺序执行（混合坐标 + DOM，且拒绝嵌套 batch）
+    const batchOut = JSON.parse(await executeBrowserControl('browser_act', {
+      tab_id: 88,
+      action: 'batch',
+      stop_on_error: false,
+      steps: [
+        { action: 'click', x: 10, y: 20 },
+        { action: 'set_value', ref: 1, text: 'Paw' },
+        { action: 'batch', steps: [{ action: 'click', x: 1, y: 1 }] },
+      ],
+    }, undefined, info));
+    assert.equal(batchOut.executed, 3);
+    assert.equal(batchOut.results[0].ok, true);
+    assert.equal(batchOut.results[1].ok, true);
+    assert.equal(batchOut.results[2].ok, false);
+    assert.match(batchOut.results[2].error, /嵌套 batch/);
+    assert.equal(batchOut.ok, false);
+  } finally {
+    handle.stop();
+  }
+});
+
 rmSync(dataDir, { recursive: true, force: true });
 console.log(`\n${pass}/${total} 通过`);
