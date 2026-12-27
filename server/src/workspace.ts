@@ -1,6 +1,7 @@
 // 工作区：选中一个目录后，Paw 自动读它的指令文件（AGENTS.md/CLAUDE.md/README.md/.codebuddy/…）
 // 注入到 user-context；read_file/run_command 的相对路径基于工作区。
 // 配置存 ~/.paw/workspace-config.json（照 web-search 的模式，简单可靠）。
+import { existsSync } from 'node:fs';
 import { open, readFile, unlink, writeFile, readdir, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -19,7 +20,7 @@ const INSTRUCTION_FILES = [
 ];
 const MAX_FILE_BYTES = 12_000; // 每个文件最多注入 12KB，防止 token 爆炸
 
-let cached: { root: string; mtime: number; block: string } | null = null;
+let cached: { root: string; mtime: number; gitSig: string; block: string } | null = null;
 
 interface WorkspaceConfig {
   root: string | null;
@@ -181,6 +182,41 @@ async function scanInstructions(root: string): Promise<{ mtime: number; main: st
   return { mtime, main, extra };
 }
 
+/** 轻量探测工作区 Git 形态（纯 fs stat/readdir，零子进程）：从源头避免在非 Git 目录盲调 git_* 工具 */
+async function inspectWorkspaceGit(root: string): Promise<{ sig: string; note?: string }> {
+  let cur = path.resolve(root);
+  while (true) {
+    if (existsSync(path.join(cur, '.git'))) {
+      return { sig: 'repo' };
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const childRepos: string[] = [];
+  try {
+    const entries = await readdir(root, { withFileTypes: true });
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      if (existsSync(path.join(root, e.name, '.git'))) {
+        childRepos.push(e.name);
+        if (childRepos.length >= 12) break;
+      }
+    }
+  } catch { /* ignore */ }
+  childRepos.sort();
+  if (childRepos.length) {
+    return {
+      sig: `multi:${childRepos.join(',')}`,
+      note: `Git 状态：工作区根目录自身不是 Git 仓库，但以下子目录是独立 Git 仓库：${childRepos.join('、')}（调用 git_* 工具时请用 path 指定具体子仓库）`,
+    };
+  }
+  return {
+    sig: 'none',
+    note: 'Git 状态：当前工作区不在 Git 仓库内（无需调用 git_* 工具，请直接用 read_file / list_dir / search_content 查看文件）',
+  };
+}
+
 /** 生成注入到 user-context 的 <workspace_context> 块。
  *  root 未传=读当前工作区；null=明确不用工作区（返回空）。
  *  缓存按 mtime 指纹失效：指令文件内容变了会重新读取（原来只按 root，内容变更不刷新）。 */
@@ -191,8 +227,11 @@ export async function loadWorkspaceBlock(root?: string | null): Promise<string> 
     if (!(await stat(r)).isDirectory()) return '';
   } catch { return ''; }
 
-  const { mtime, main, extra } = await scanInstructions(r);
-  if (cached && cached.root === r && cached.mtime === mtime) return cached.block;
+  const [{ mtime, main, extra }, gitInfo] = await Promise.all([
+    scanInstructions(r),
+    inspectWorkspaceGit(r),
+  ]);
+  if (cached && cached.root === r && cached.mtime === mtime && cached.gitSig === gitInfo.sig) return cached.block;
 
   const parts: string[] = [];
   for (const rel of main) {
@@ -212,18 +251,26 @@ export async function loadWorkspaceBlock(root?: string | null): Promise<string> 
     } catch { /* skip */ }
   }
 
+  const headerLines = [
+    '<workspace_context>',
+    `当前工作区：${r}`,
+    ...(gitInfo.note ? [gitInfo.note] : []),
+  ];
   const block = parts.length
     ? [
-        '<workspace_context>',
-        `当前工作区：${r}`,
+        ...headerLines,
         '以下是工作区的指令文件，严格遵守其中的规则（尤其 AGENTS.md/CLAUDE.md）：',
         '',
         parts.join('\n\n'),
         '</workspace_context>',
       ].join('\n')
-    : `<workspace_context>\n当前工作区：${r}\n（该工作区没有 AGENTS.md/CLAUDE.md/README.md 等指令文件）\n</workspace_context>`;
+    : [
+        ...headerLines,
+        '（该工作区没有 AGENTS.md/CLAUDE.md/README.md 等指令文件）',
+        '</workspace_context>',
+      ].join('\n');
 
-  cached = { root: r, mtime, block };
+  cached = { root: r, mtime, gitSig: gitInfo.sig, block };
   return block;
 }
 

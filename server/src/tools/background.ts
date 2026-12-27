@@ -13,9 +13,47 @@ const EXTRA_PATH_DIRS = [
   '/opt/homebrew/bin',
   '/opt/homebrew/sbin',
   '/usr/local/bin',
+  '/usr/local/go/bin',
+  '/usr/local/share/dotnet',
+  path.join(homedir(), 'Library', 'pnpm', 'bin'),
+  path.join(homedir(), 'Library', 'pnpm'),
+  path.join(homedir(), '.local', 'share', 'pnpm'),
+  path.join(homedir(), 'go', 'bin'),
+  path.join(homedir(), '.bun', 'bin'),
   path.join(homedir(), '.local', 'bin'),
+  path.join(homedir(), 'bin'),
   path.join(homedir(), '.cargo', 'bin'),
+  path.join(homedir(), '.dotnet', 'tools'),
 ];
+
+/** 收集与环境变量相关的用户工具目录（如 PNPM_HOME / GOPATH），零子进程开销 */
+function getDynamicExtraPathDirs(isWin: boolean): string[] {
+  const dirs: string[] = [];
+  const pnpmHome = process.env.PNPM_HOME?.trim();
+  if (pnpmHome) {
+    dirs.push(path.join(pnpmHome, 'bin'), pnpmHome);
+  }
+  const goPath = process.env.GOPATH?.trim();
+  if (goPath) {
+    for (const entry of goPath.split(path.delimiter).filter(Boolean)) {
+      dirs.push(path.join(entry, 'bin'));
+    }
+  }
+  if (isWin) {
+    if (process.env.LOCALAPPDATA) dirs.push(path.join(process.env.LOCALAPPDATA, 'pnpm'));
+    if (process.env.APPDATA) dirs.push(path.join(process.env.APPDATA, 'npm'));
+    dirs.push(
+      path.join(homedir(), 'go', 'bin'),
+      path.join(homedir(), '.bun', 'bin'),
+      path.join(homedir(), '.local', 'bin'),
+      path.join(homedir(), '.cargo', 'bin'),
+      path.join(homedir(), '.dotnet', 'tools'),
+    );
+  } else {
+    dirs.push(...EXTRA_PATH_DIRS);
+  }
+  return [...new Set(dirs)];
+}
 
 /** Conda 常见安装位置，按优先级探测 */
 const CONDA_BASE_DIRS = [
@@ -108,7 +146,7 @@ export function resolveBin(name: string): string {
   if (!name || path.isAbsolute(name) || name.includes('/') || name.includes('\\')) return name;
   const dirs = [
     ...(process.env.PATH || '').split(path.delimiter).filter(Boolean),
-    ...EXTRA_PATH_DIRS,
+    ...getDynamicExtraPathDirs(process.platform === 'win32'),
   ];
   for (const dir of dirs) {
     const candidate = path.join(dir, name);
@@ -126,9 +164,10 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
   const hasDir = (d: string) => seen.has(isWin ? d.toLowerCase() : d);
 
   const nvmNodeBin = isWin ? null : findNvmNodeBin();
-  const extraDirs = isWin
-    ? [path.join(homedir(), '.local', 'bin'), path.join(homedir(), '.cargo', 'bin')]
-    : [...(nvmNodeBin ? [nvmNodeBin] : []), ...EXTRA_PATH_DIRS];
+  const extraDirs = [
+    ...(nvmNodeBin ? [nvmNodeBin] : []),
+    ...getDynamicExtraPathDirs(isWin),
+  ];
   const missing = extraDirs.filter((d) => !hasDir(d) && existsSync(d));
   if (!missing.length && parts.some((d) => /conda|anaconda|miniconda|miniforge/i.test(d))) {
     return withWindowsUtf8Env(process.env);

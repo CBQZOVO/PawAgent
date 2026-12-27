@@ -314,9 +314,10 @@ export async function executeAnalyzeCodeImpact(
   workspace?: string | null,
   signal?: AbortSignal,
 ): Promise<string> {
-  const wsRoot = workspace ?? await getWorkspaceRoot();
-  const scopeDir = typeof args.scope === 'string' && args.scope.trim()
-    ? await resolveToolPath(args.scope.trim(), wsRoot)
+  const wsRoot = workspace === undefined ? await getWorkspaceRoot() : workspace;
+  const hasExplicitScope = typeof args.scope === 'string' && !!args.scope.trim();
+  const scopeDir = hasExplicitScope
+    ? await resolveToolPath(String(args.scope).trim(), wsRoot)
     : path.resolve(wsRoot || process.cwd());
 
   const rawTargets: string[] = [];
@@ -339,42 +340,79 @@ export async function executeAnalyzeCodeImpact(
   const graph = await buildWorkspaceDepGraph(scopeDir, signal);
   const resolvedSeeds: string[] = [];
   const missingTargets: string[] = [];
+  const nonSourceTargets: string[] = [];
 
-  for (const raw of rawTargets) {
-    const abs = await resolveToolPath(raw, wsRoot);
+  const matchInGraph = (abs: string): boolean => {
     if (graph.files.has(abs)) {
       if (!resolvedSeeds.includes(abs)) resolvedSeeds.push(abs);
-      continue;
+      return true;
     }
     const jsMatched = tryMatchJsFile(abs, graph.files);
     if (jsMatched) {
       if (!resolvedSeeds.includes(jsMatched)) resolvedSeeds.push(jsMatched);
-      continue;
+      return true;
     }
     // 支持传入无后缀多语言路径或包目录（如 Go 包目录 internal/store、Python 包目录）
-    let extMatched = false;
     for (const ext of SOURCE_EXT_FAMILY.keys()) {
       if (graph.files.has(abs + ext)) {
         if (!resolvedSeeds.includes(abs + ext)) resolvedSeeds.push(abs + ext);
-        extMatched = true;
-        break;
+        return true;
       }
     }
-    if (extMatched) continue;
-
     const dirPrefix = abs.endsWith(path.sep) ? abs : abs + path.sep;
     const directInDir = [...graph.files].filter((f) => path.dirname(f) === abs || (f.startsWith(dirPrefix) && !f.slice(dirPrefix.length).includes(path.sep)));
     if (directInDir.length > 0) {
       for (const f of directInDir) {
         if (!resolvedSeeds.includes(f)) resolvedSeeds.push(f);
       }
-      continue;
+      return true;
     }
-    missingTargets.push(abs);
+    return false;
+  };
+
+  for (const raw of rawTargets) {
+    // 显式传 scope 时，相对 target 优先基于 scopeDir 解析（曾有审查任务传 scope=/repo + targets=["src/a.ts"] 却按 wsRoot/$HOME 解析导致全部找不到）；
+    // 匹配不到时再回退 wsRoot，兼顾「scope=子目录、target=相对工作区根路径」的调用习惯。
+    const candidates: string[] = [];
+    if (hasExplicitScope && !path.isAbsolute(raw)) {
+      candidates.push(path.resolve(scopeDir, raw));
+    }
+    const wsResolved = await resolveToolPath(raw, wsRoot);
+    if (!candidates.includes(wsResolved)) candidates.push(wsResolved);
+
+    let matched = false;
+    for (const cand of candidates) {
+      if (matchInGraph(cand)) {
+        matched = true;
+        break;
+      }
+    }
+    if (matched) continue;
+
+    // 区分「文件真实存在但属于非源码配置/文档（如 Dockerfile / .gitlab-ci.yml / *.md）」与「路径本身不存在」
+    let existedNonSource: string | null = null;
+    for (const cand of candidates) {
+      const st = await stat(cand).catch(() => null);
+      if (st?.isFile() && !SOURCE_EXT_FAMILY.has(path.extname(cand).toLowerCase())) {
+        existedNonSource = cand;
+        break;
+      }
+    }
+    if (existedNonSource) nonSourceTargets.push(existedNonSource);
+    else missingTargets.push(candidates[0]);
   }
 
   if (!resolvedSeeds.length) {
-    throw new Error(`目标文件不在已扫描的源码图中（扫描根目录: ${graph.root}）：${missingTargets.join(', ')}`);
+    if (nonSourceTargets.length > 0 && missingTargets.length === 0) {
+      return [
+        `## 代码引用图与影响面分析`,
+        `- 扫描范围：\`${graph.root}\`（源码文件 ${graph.files.size} 个，引用有向边 ${graph.edgeCount} 条，耗时 ${Date.now() - t0}ms）`,
+        `- 说明：目标文件均存在，但不属于当前源码图谱覆盖的语言（JS/TS/Vue/Svelte、Python、Java/Kotlin、Go、Rust、C/C++），无静态代码引用边：${nonSourceTargets.map((m) => `\`${formatRel(graph.root, m)}\``).join('、')}`,
+        `- 建议：对配置文件/CI/Dockerfile/文档请改用 \`search_content\` 检索引用处。`,
+      ].join('\n\n');
+    }
+    const allMissed = [...missingTargets, ...nonSourceTargets];
+    throw new Error(`目标文件不在已扫描的源码图中（扫描根目录: ${graph.root}）：${allMissed.join(', ')}`);
   }
 
   const langSummary = (Object.entries(graph.languageCounts) as Array<[SourceLangFamily, number]>)
@@ -388,8 +426,9 @@ export async function executeAnalyzeCodeImpact(
     `- 起始种子（${resolvedSeeds.length}）：${resolvedSeeds.map((s) => `\`${s}\``).join('、')}`,
     `- 搜索最大跳数：${maxDepth}`,
   ];
-  if (missingTargets.length) {
-    sections.push(`- 未纳入源码图的目标（已跳过）：${missingTargets.map((m) => `\`${m}\``).join('、')}`);
+  const skipped = [...nonSourceTargets, ...missingTargets];
+  if (skipped.length) {
+    sections.push(`- 未纳入源码图的目标（已跳过）：${skipped.map((m) => `\`${m}\``).join('、')}`);
   }
 
   const touchedSubgraph = new Set<string>(resolvedSeeds);

@@ -8,11 +8,14 @@ import {
   detectUnsupportedClaim,
   detectReasoningLeak,
   detectPrematureStop,
+  collectLoadedSkillsInContext,
   inspectContext,
   compactMessages,
   deriveSubagentDisplayName,
   isToolAllowed,
   runSubagent,
+  PluginRegistry,
+  buildToolSearchSchema,
   type AgentEvent,
   type ChatMessage,
   type StreamChatFn,
@@ -1199,6 +1202,151 @@ assert.equal(rtRes.isError, false);
   assert.equal(res.isError, false, res.content);
   assert.equal(sawSteerEvent, true, '子代理应透传 user_steer 事件');
   assert.match(seenSteerText, /直接看第3版大纲/, '子代理下一轮应看到中途提醒');
+}
+
+// 回归：同会话上下文中已存在未清理的 load_skill 全文时去重避免重复灌入，被清理后重新加载
+{
+  const priorHistory: ChatMessage[] = [
+    { role: 'user', content: '修个 bug' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'sk-old', name: 'load_skill', arguments: '{"name":"defect-fix"}' }] },
+    { role: 'tool', tool_call_id: 'sk-old', content: '<skill name="defect-fix" base_dir="/tmp/defect-fix">\n# 规则全文\n</skill>' },
+    { role: 'assistant', content: '第一轮修好了' },
+    { role: 'user', content: '再修一个' },
+  ];
+  assert.ok(collectLoadedSkillsInContext(priorHistory).has('defect-fix'), '应识别未清理上下文中的已加载技能');
+  const clearedHistory: ChatMessage[] = [
+    ...priorHistory.slice(0, 2),
+    { role: 'tool', tool_call_id: 'sk-old', content: '[旧工具结果已清理]' },
+    ...priorHistory.slice(3),
+  ];
+  assert.equal(collectLoadedSkillsInContext(clearedHistory).has('defect-fix'), false, '已被微压缩清理的技能不能误判为仍在上下文');
+
+  let execCalls = 0;
+  let round = 0;
+  let secondRoundToolContent = '';
+  for await (const _ev of runAgent({
+    model: 'demo',
+    input: priorHistory,
+    streamChat: async function* ({ messages }) {
+      round++;
+      if (round === 1) {
+        yield {
+          toolCalls: [{ index: 0, id: 'sk-dup', name: 'load_skill', arguments: JSON.stringify({ name: 'defect-fix' }) }],
+          finishReason: 'tool_calls',
+        };
+        return;
+      }
+      secondRoundToolContent = messages.find((m) => m.role === 'tool' && m.tool_call_id === 'sk-dup')?.content || '';
+      yield { content: '复用已加载规则完成', finishReason: 'stop' };
+    },
+    tools: {
+      getSchemas: () => [{ name: 'load_skill', description: 'load', parameters: { type: 'object', properties: { name: { type: 'string' } } } }],
+      execute: async (_n, _a, id) => {
+        execCalls++;
+        return { tool_call_id: id, content: '<skill name="defect-fix">\n# 规则全文\n</skill>' };
+      },
+    },
+  })) { /* consume */ }
+  assert.equal(execCalls, 0, '上下文已存在未清理的技能全文时应直接短路，不重复执行 load_skill');
+  assert.match(secondRoundToolContent, /已在当前会话上下文中/, '重复 load_skill 应返回短指路回执');
+}
+
+// 回归：PluginRegistry.getDeferredToolNames 应同时收集插件级 deferTools 与工具级 meta.deferred
+{
+  const reg = new PluginRegistry();
+  reg.register({
+    name: 'mixed-plugin',
+    tools: [
+      { schema: { name: 'hot_tool', description: 'hot', parameters: { type: 'object', properties: {} } }, execute: () => 'ok' },
+      { schema: { name: 'cold_tool', description: 'cold', parameters: { type: 'object', properties: {} } }, meta: { deferred: true }, execute: () => 'ok' },
+    ],
+  });
+  const deferred = reg.getDeferredToolNames();
+  assert.ok(deferred.includes('cold_tool'), '工具级 meta.deferred=true 应进入延迟加载清单');
+  assert.ok(!deferred.includes('hot_tool'), '未声明 deferred 的工具应保持常驻');
+}
+
+// 回归：子代理允许 load_skill 时应注入 skillsPrompt，未允许时不注入；且 tool_search 误搜 subagent / skill 给出明确纠偏提示
+{
+  let seenSystemWithSkill = '';
+  let seenSystemNoSkill = '';
+  let seenSubagentSearchHint = '';
+  let seenSkillSearchHint = '';
+  let round = 0;
+  const skillsPrompt = '<available_skills>\n- **defect-fix**: 缺陷修复 [id: defect-fix]\n</available_skills>';
+  await runSubagent(
+    { subagent_name: 'general', description: '带技能子代理', prompt: '干活' },
+    'sub-tc-skills',
+    {
+      loadDefs: () => [
+        { name: 'general', description: 'g', tools: ['read_file', 'load_skill', 'mcp:*'], enabled: true, prompt: 'general', file: 'general.md' },
+      ],
+      skillsPrompt,
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* ({ messages }) {
+          round++;
+          if (round === 1) {
+            seenSystemWithSkill = String(messages.find((m) => m.role === 'system')?.content || '');
+            yield {
+              toolCalls: [
+                { index: 0, id: 'ts-sub', name: 'tool_search', arguments: JSON.stringify({ query: 'subagent code-review' }) },
+                { index: 1, id: 'ts-sk', name: 'tool_search', arguments: JSON.stringify({ query: 'skill' }) },
+              ],
+              finishReason: 'tool_calls',
+            };
+            return;
+          }
+          seenSubagentSearchHint = messages.find((m) => m.role === 'tool' && m.tool_call_id === 'ts-sub')?.content || '';
+          seenSkillSearchHint = messages.find((m) => m.role === 'tool' && m.tool_call_id === 'ts-sk')?.content || '';
+          yield { content: 'done', finishReason: 'stop' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [
+          { name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } },
+          { name: 'load_skill', description: 'skill', parameters: { type: 'object', properties: {} } },
+          { name: 'tfs__get', description: 'tfs', parameters: { type: 'object', properties: {} } },
+        ],
+        getDeferredToolNames: () => ['tfs__get'],
+        execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'ok' }),
+      },
+    },
+  );
+  assert.match(seenSystemWithSkill, /<available_skills>/, '允许 load_skill 的子代理应收到 <available_skills>');
+  assert.match(seenSubagentSearchHint, /禁止递归派生子代理/, '子代理 tool_search("subagent") 应提示禁止递归');
+  assert.match(seenSkillSearchHint, /<available_skills>/, 'tool_search("skill") 应引导直接看 <available_skills> 并调 load_skill');
+
+  await runSubagent(
+    { subagent_name: 'eval', description: '无技能子代理', prompt: '评分' },
+    'sub-tc-noskills',
+    {
+      loadDefs: () => [
+        { name: 'eval', description: 'e', tools: ['read_file'], enabled: true, prompt: 'eval', file: 'eval.md' },
+      ],
+      skillsPrompt,
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* ({ messages }) {
+          seenSystemNoSkill = String(messages.find((m) => m.role === 'system')?.content || '');
+          yield { content: 'done', finishReason: 'stop' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_n, _a, id) => ({ tool_call_id: id, content: 'ok' }),
+      },
+    },
+  );
+  assert.doesNotMatch(seenSystemNoSkill, /<available_skills>/, '不允许 load_skill 的子代理不应白白注入 <available_skills>');
+}
+
+// 回归：buildToolSearchSchema 同时展示非 MCP 扩展工具与 MCP 服务前缀
+{
+  const schema = buildToolSearchSchema(3, ['jar_explore', 'tfs__get_item', 'heimdall__list']);
+  assert.match(schema.description, /jar_explore/);
+  assert.match(schema.description, /tfs__/);
+  assert.match(schema.description, /heimdall__/);
 }
 
 console.log('✓ @paw/kernel standalone tests passed');

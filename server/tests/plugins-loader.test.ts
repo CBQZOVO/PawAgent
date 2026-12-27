@@ -112,6 +112,8 @@ try {
   assert.match(report.failed[0].error, /boom during load/);
 
   assert.equal(reg.isReadOnly('alpha_ping'), true);
+  // 回归：未显式声明 deferTools 的外部扩展插件默认按需延迟加载，避免撑爆每轮常驻工具 Schema
+  assert.ok(reg.getDeferredToolNames().includes('alpha_ping'), '外部插件未显式设置 deferTools: false 时应默认延迟加载');
   const res = await reg.execute('alpha_ping', {}, 'call-1', { depth: 0, emit: () => {} });
   assert.equal(res?.content, 'pong:secret-42');
   assert.equal(res?.isError, false);

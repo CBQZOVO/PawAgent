@@ -102,6 +102,14 @@ try {
     assert.equal(updated.find((s) => s.dir === 'global-only')?.description, '更新后的全局技能描述');
   });
 
+  await test('回归：load_skill 传入唯一前缀简称时自动解析对应技能，不白白报错', async () => {
+    await writeSkill(globalDir, 'karpathy-guidelines', 'karpathy-guidelines', '编码准则', '# Karpathy\nminimal');
+    const resolved = await executeSkillTool('load_skill', { name: 'karpathy' }, wsA);
+    assert.ok(resolved.includes('<skill name="karpathy-guidelines"'), '应解析为规范技能 id');
+    assert.ok(resolved.includes('已将简称 "karpathy" 自动解析为技能 "karpathy-guidelines"'));
+    assert.ok(resolved.includes('# Karpathy'));
+  });
+
   await test('删除工作区 SKILL.md 后缓存立即失效', async () => {
     await rm(path.join(wsA, '.agents/skills/openspec-propose/SKILL.md'));
     const list = await loadSkills(wsA);

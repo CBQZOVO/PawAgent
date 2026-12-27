@@ -468,6 +468,9 @@ export async function loadExternalPluginsFromDir(
         continue;
       }
       if (!plugin.version && resolved.pkgVersion) plugin.version = resolved.pkgVersion;
+      // 外部扩展插件默认按需延迟加载（避免每个普通对话请求都背负专业垂类插件的数千 token schema 开销）；
+      // 仅当插件显式声明 deferTools: false 时才强制常驻。子代理白名单点名的工具会自动保持常驻不受影响。
+      if (plugin.deferTools === undefined) plugin.deferTools = true;
       registry.register(plugin);
       await plugin.hooks?.onInit?.();
       report.instances!.push(plugin);

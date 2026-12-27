@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { executeGitTool } from '../src/tools/git.js';
@@ -83,6 +83,86 @@ await test('happy：readGitDiffSummary 正确统计已修改与未跟踪文件�
     assert.equal(summary.totalRemoved, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test('回归：改动摘要把未跟踪目录里的多个文件只算作一项', async () => {
+  const { readGitDiffSummary } = await import('../src/fs-api.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'paw-git-nested-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'status.showUntrackedFiles', 'normal'], { cwd: dir });
+    const src = path.join(dir, 'src');
+    await mkdir(path.join(src, 'agent', 'ui'), { recursive: true });
+    await writeFile(path.join(dir, '.gitignore'), '*.tmp\n');
+    await writeFile(path.join(src, 'existing.ts'), '');
+    execFileSync('git', ['add', 'src/existing.ts'], { cwd: dir });
+    await writeFile(path.join(src, 'agent', 'a.ts'), 'a\nb\n');
+    await writeFile(path.join(src, 'agent', 'ui', 'b.ts'), 'c');
+    await writeFile(path.join(src, 'agent', 'ignored.tmp'), 'ignored');
+    const summary = await readGitDiffSummary(src);
+    assert.deepEqual(summary.files.map(f => f.relPath).sort(), ['agent/a.ts', 'agent/ui/b.ts', 'existing.ts']);
+    assert.equal(summary.totalAdded, 3);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test('回归：无工作区会话调用 git 工具时不得回退到 process.cwd() 暴露应用目录', async () => {
+  await assert.rejects(
+    () => executeGitTool('git_status', {}, null),
+    /当前会话未绑定工作区/,
+  );
+  await assert.rejects(
+    () => executeGitTool('git_diff', {}, null),
+    /当前会话未绑定工作区/,
+  );
+});
+
+await test('回归：git_diff 传入不存在的基线分支时，错误提示应附带当前仓库实际分支或无提交状态', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'paw-git-badrev-'));
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@paw.local'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'paw-test'], { cwd: dir });
+
+    // 空仓库无 commit 时，提示尚无提交
+    await assert.rejects(
+      () => executeGitTool('git_diff', { commit: 'test..HEAD' }, dir),
+      /尚无任何提交/,
+    );
+
+    // 有 commit 后传错误分支名，附带实际本地分支列表
+    await writeFile(path.join(dir, 'a.txt'), '1\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+    await assert.rejects(
+      () => executeGitTool('git_diff', { commit: 'test..HEAD' }, dir),
+      /当前仓库本地分支：main/,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test('回归：loadWorkspaceBlock 在非 Git 工作区与多子仓库目录下注入 Git 状态提示避免盲调 git 工具', async () => {
+  const { loadWorkspaceBlock } = await import('../src/workspace.js');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'paw-ws-git-hint-'));
+  try {
+    const plain = path.join(root, 'plain-notes');
+    await mkdir(plain, { recursive: true });
+    const plainBlock = await loadWorkspaceBlock(plain);
+    assert.match(plainBlock, /不在 Git 仓库内/);
+
+    const multi = path.join(root, 'multi-parent');
+    await mkdir(path.join(multi, 'repo-a', '.git'), { recursive: true });
+    await mkdir(path.join(multi, 'repo-b', '.git'), { recursive: true });
+    const multiBlock = await loadWorkspaceBlock(multi);
+    assert.match(multiBlock, /子目录是独立 Git 仓库/);
+    assert.match(multiBlock, /repo-a/);
+    assert.match(multiBlock, /repo-b/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

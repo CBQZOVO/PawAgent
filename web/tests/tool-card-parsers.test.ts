@@ -229,6 +229,19 @@ test('回归：browser_screenshot 与带截图的 browser_snapshot 被识别为�
   );
 });
 
+test('回归：中途提醒把粘贴文本占位符和 file 原文显示在标题和正文里', () => {
+  const name = '粘贴文本 (452字)';
+  const content = '原文[附带文件：不是附件]\n</file>\n后面的内容也要保留';
+  const block = `<file name="${name}" mime="text/plain" size="1098">\n${content}\n</file>`;
+  const parsed = parseUserSteer(`@"${name}"这个还没做完呢。\n\n${block}`);
+  assert.equal(parsed.text, '这个还没做完呢。');
+  assert.deepEqual(parsed.items, [{ name, kind: 'text', content }]);
+  const mixed = parseUserSteer(`[附带图片：a.png]\n${block.replace(name, '粘贴文本 #2 (3行)')}`);
+  assert.equal(mixed.text, '');
+  assert.deepEqual(mixed.attachments, ['a.png', '粘贴文本 #2 (3行)']);
+  assert.equal(parseUserSteer(block.replace(name, 'demo.txt')).text.includes('demo.txt'), true);
+});
+
 test('回归：中途提醒剥离 @"image.png" 占位符与全角括号系统送达提示', () => {
   const s1 = parseUserSteer(
     '@"image.png"可以了\n\n[附带图片：image.png（画面已随本提醒一并送达，请直接查看，无需调用 read_image）]',

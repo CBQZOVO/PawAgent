@@ -75,13 +75,37 @@ export async function executeSkillTool(name: string, args: Record<string, unknow
   if (name === 'load_skill') {
     const id = String(args.name ?? '').trim();
     if (!id) throw new Error('load_skill 需要 name 参数');
-    const loaded = await loadSkillWithMeta(id, workspace);
+    let resolvedId = id;
+    let loaded = await loadSkillWithMeta(id, workspace);
+    let aliasNote = '';
     if (!loaded) {
       const available = await loadSkills(workspace);
-      const ids = available.map((s) => s.dir).join('、') || '（无）';
-      throw new Error(`找不到技能 ${id}。可用技能：${ids}`);
+      const low = id.toLowerCase();
+      // 1) 忽略大小写的精确匹配（id 或 name）
+      const ciExact = available.filter((s) => s.dir.toLowerCase() === low || s.name.toLowerCase() === low);
+      // 2) 长度 >= 3 时的唯一前缀匹配（如 karpathy -> karpathy-guidelines、paw-ui -> paw-ui-design）
+      const prefixMatches = ciExact.length
+        ? ciExact
+        : (low.length >= 3
+          ? available.filter((s) => s.dir.toLowerCase().startsWith(low) || s.name.toLowerCase().startsWith(low))
+          : []);
+      if (prefixMatches.length === 1) {
+        resolvedId = prefixMatches[0].dir;
+        loaded = await loadSkillWithMeta(resolvedId, workspace);
+        if (loaded && resolvedId !== id) {
+          aliasNote = `[注：已将简称 "${id}" 自动解析为技能 "${resolvedId}"]\n`;
+        }
+      }
+      if (!loaded) {
+        const similar = available
+          .filter((s) => s.dir.toLowerCase().includes(low) || s.name.toLowerCase().includes(low))
+          .map((s) => s.dir);
+        const ids = available.map((s) => s.dir).join('、') || '（无）';
+        const hint = similar.length ? `最接近的候选：${similar.join('、')}。` : '';
+        throw new Error(`找不到技能 ${id}。${hint}可用技能：${ids}`);
+      }
     }
-    return `<skill name="${id}" base_dir="${loaded.baseDir}">\n[技能目录：${loaded.baseDir}；正文中 references/、scripts/ 等相对路径均以此目录为根]\n\n${loaded.content}\n</skill>`;
+    return `<skill name="${resolvedId}" base_dir="${loaded.baseDir}">\n${aliasNote}[技能目录：${loaded.baseDir}；正文中 references/、scripts/ 等相对路径均以此目录为根]\n\n${loaded.content}\n</skill>`;
   }
   if (name !== 'create_skill') throw new Error(`Unknown skill tool: ${name}`);
 

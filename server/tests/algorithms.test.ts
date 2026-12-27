@@ -367,7 +367,24 @@ try {
       projDir,
     );
     assert.match(cycleReport, /检测到循环引用/, '可达子图中的循环导包应被检出');
-    console.log('✓ 4. 代码引用有向图与多跳 BFS 可达闭包分析通过');
+
+    // 回归：analyze_code_impact 指定 scope 时相对 target 优先基于 scope 解析（哪怕 workspace=null 或指向别处）
+    const relScopeReport = await executeAnalyzeCodeImpact(
+      { scope: projDir, targets: [path.relative(projDir, fMath)], direction: 'dependents', max_depth: 4 },
+      null,
+    );
+    assert.ok(relScopeReport.includes(fEntry), '显式传 scope + 相对 target 时应基于 scope 解析并找到上游调用方');
+
+    // 回归：analyze_code_impact 仅传入磁盘上真实存在的非源码配置文件时返回友好说明而非抛错
+    await writeFile(path.join(projDir, 'Dockerfile'), 'FROM node:22-alpine\n');
+    await writeFile(path.join(projDir, '.gitlab-ci.yml'), 'stages:\n  - test\n');
+    const nonSourceReport = await executeAnalyzeCodeImpact(
+      { scope: projDir, targets: ['Dockerfile', '.gitlab-ci.yml'], direction: 'dependents' },
+      null,
+    );
+    assert.match(nonSourceReport, /不属于当前源码图谱覆盖的语言/);
+    assert.match(nonSourceReport, /Dockerfile/);
+    console.log('✓ 4. 代码引用有向图与多跳 BFS 可达闭包分析（含 scope 相对路径与非源码兜底回归）通过');
   }
 
   // ---------------- 5. 验收：侧栏会话拖拽换工作区（来回拖） ----------------

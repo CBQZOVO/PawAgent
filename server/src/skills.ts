@@ -148,7 +148,7 @@ export async function loadSkillsBlock(workspace?: string | null): Promise<string
   );
   const block = [
     '<available_skills>',
-    'The following skills are available. When a task matches a skill description, call load_skill with its id BEFORE doing any work, then follow the loaded instructions strictly. Do not just read the file path; use the tool.',
+    'The following skills are available. When a task matches a skill description, call load_skill with its id BEFORE doing any work, then follow the loaded instructions strictly. Do not just read the file path; use the tool. If a skill has already been loaded earlier in this conversation and its instructions are still present in context, reuse them directly without calling load_skill again.',
     ...lines,
     '</available_skills>',
   ].join('\n');

@@ -7,6 +7,7 @@ import {
   type SubagentArgs,
 } from '@paw/kernel';
 import { streamChat, type GatewayConfig } from '../gateway/client.js';
+import { loadSkillsBlock } from '../skills.js';
 import { loadWorkspaceBlock } from '../workspace.js';
 import { upsertSession, upsertTurnTrace } from '../db.js';
 import { loadSubagents } from './agents.js';
@@ -65,7 +66,12 @@ export async function runSubagentTool(
   toolCallId: string,
   ctx: SubagentContext,
 ): Promise<ToolResult> {
-  const wsBlock = await loadWorkspaceBlock(ctx.workspace);
+  // 子代理（general / code-explorer / code-review）白名单放行了 load_skill，必须同步注入 <available_skills>，
+  // 否则子代理只能用 tool_search 盲搜 "skill" 或靠报错猜技能名。
+  const [wsBlock, skillsBlock] = await Promise.all([
+    loadWorkspaceBlock(ctx.workspace),
+    loadSkillsBlock(ctx.workspace),
+  ]);
   return runSubagent(args, toolCallId, {
     loadDefs: () => loadSubagents(ctx.workspace),
     createStreamChat: (modelOverride) => {
@@ -78,6 +84,7 @@ export async function runSubagentTool(
     },
     tools: createPawToolRuntime(ctx.cfg, { workspace: ctx.workspace, authorize: ctx.authorize }),
     workspacePrompt: wsBlock || undefined,
+    skillsPrompt: skillsBlock || undefined,
     store: dbCheckpointStore,
     windowTokens: CONTEXT_WINDOW_TOKENS,
     budgetTokens: contextBudgetTokens(),

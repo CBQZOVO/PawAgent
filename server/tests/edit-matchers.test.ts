@@ -123,4 +123,47 @@ await test('edit_file 端到端：误抄行号、缩进差异与 CRLF 文件均�
   }
 });
 
+await test('回归：multi_edit 含单条无变化项时跳过该项并继续应用其余有效编辑', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'paw-multi-edit-noop-'));
+  try {
+    const file = path.join(dir, 'doc.md');
+    await writeFile(file, 'line1: alpha\nline2: beta\nline3: gamma\n', 'utf-8');
+    const out = await executeEditTool(
+      'multi_edit',
+      {
+        path: file,
+        edits: [
+          { old_string: 'line1: alpha', new_string: 'line1: ALPHA' },
+          { old_string: 'line2: beta', new_string: 'line2: beta' },
+          { old_string: 'line3: gamma', new_string: 'line3: GAMMA' },
+        ],
+      },
+      dir,
+    );
+    assert.match(out, /已原子完成 2 处编辑（跳过 1 处无变化项）/);
+    assert.equal(await readFile(file, 'utf-8'), 'line1: ALPHA\nline2: beta\nline3: GAMMA\n');
+
+    // 若全部项都无变化仍报错提醒；若无变化项原文根本不存在也报错（防静默跳过错片段）
+    await assert.rejects(
+      () => executeEditTool('multi_edit', {
+        path: file,
+        edits: [{ old_string: 'line2: beta', new_string: 'line2: beta' }],
+      }, dir),
+      /无需修改/,
+    );
+    await assert.rejects(
+      () => executeEditTool('multi_edit', {
+        path: file,
+        edits: [
+          { old_string: 'line1: ALPHA', new_string: 'line1: done' },
+          { old_string: 'not-exist', new_string: 'not-exist' },
+        ],
+      }, dir),
+      /找不到/,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 console.log(`\nedit-matchers tests: ${passed} passed`);

@@ -250,17 +250,41 @@ async function multiEditTool(p: string, rawEdits: unknown): Promise<string> {
     return { old_string: r.old_string, new_string: r.new_string, replace_all: r.replace_all === true };
   });
 
-  // 全量在内存顺序应用，任一 hunk 失败则整次中止、磁盘文件保持原样
+  // 全量在内存顺序应用，任一实质性 hunk 失败则整次中止、磁盘文件保持原样；
+  // 若单条 hunk 恰好 old_string === new_string（无变化）且原文在文件中存在，记为跳过而不连累同批其余有效编辑。
   let current = await readFile(p, 'utf-8');
   const summaries: string[] = [];
+  let appliedHunks = 0;
+  let skippedNoop = 0;
   for (let i = 0; i < hunks.length; i++) {
     const h = hunks[i];
-    const res = applySingleEdit(current, h.old_string, h.new_string, h.replace_all === true, `第 ${i + 1}/${hunks.length} 处编辑失败：`);
+    const labelPrefix = `第 ${i + 1}/${hunks.length} 处编辑失败：`;
+    const normOld = h.old_string.replace(/\r\n/g, '\n');
+    const normNew = h.new_string.replace(/\r\n/g, '\n');
+    if (normOld === normNew) {
+      const normCurrent = current.includes('\r\n') ? current.replace(/\r\n/g, '\n') : current;
+      const check = findEditMatch({ content: normCurrent, search: normOld, replaceAll: h.replace_all === true });
+      if (check.status === 'not_found') {
+        const hint = findClosestMatchHint(current, h.old_string);
+        throw new Error(`${labelPrefix}old_string 在文件里找不到。请先 read_file 拿到最新内容，逐字符复制（含缩进/空白）再试${hint}`);
+      }
+      skippedNoop++;
+      summaries.push(`#${i + 1} 无变化，已跳过`);
+      continue;
+    }
+    const res = applySingleEdit(current, h.old_string, h.new_string, h.replace_all === true, labelPrefix);
     current = res.next;
+    appliedHunks++;
     summaries.push(`#${i + 1} ${res.summary}`);
   }
+  if (appliedHunks === 0) {
+    throw new Error('所有编辑项的 old_string 和 new_string 均相同，无需修改');
+  }
   await writeFile(p, current, 'utf-8');
-  return `${p}: 已原子完成 ${hunks.length} 处编辑\n${summaries.join('\n')}`;
+  const header = skippedNoop > 0
+    ? `${p}: 已原子完成 ${appliedHunks} 处编辑（跳过 ${skippedNoop} 处无变化项）`
+    : `${p}: 已原子完成 ${hunks.length} 处编辑`;
+  return `${header}\n${summaries.join('\n')}`;
 }
 
 /** 删除 = 移进 ~/.paw-trash（保留原目录结构 + 时间戳防重名），可人工恢复 */

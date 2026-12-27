@@ -216,6 +216,23 @@ function attachLegacyImages(input: ChatMessage[], images?: string[]): ChatMessag
   return next;
 }
 
+/** 从当前未压缩/未清理的消息中提取仍在上下文里的技能名（带完整 </skill> 闭合标签），避免同会话跨轮反复 load_skill 灌入重复规则 */
+export function collectLoadedSkillsInContext(messages: readonly ChatMessage[]): Set<string> {
+  const loaded = new Set<string>();
+  const re = /<skill\s+name="([^"]+)"[^>]*>[\s\S]*?<\/skill>/g;
+  for (const m of messages) {
+    if (m.role !== 'tool' && m.role !== 'user') continue;
+    if (typeof m.content !== 'string' || !m.content.includes('<skill ')) continue;
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(m.content)) !== null) {
+      const id = match[1]?.trim();
+      if (id) loaded.add(id.toLowerCase());
+    }
+  }
+  return loaded;
+}
+
 /** 从当前消息列表重建「图片摘要 → 上下文标签」索引（初始加载与上下文压缩后共用） */
 function indexContextImages(messages: ChatMessage[]): Map<string, string> {
   const seen = new Map<string, string>();
@@ -288,8 +305,10 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     : undefined;
   const deferThreshold = params.deferToolsThreshold
     ?? (envDefer !== undefined && Number.isFinite(envDefer) ? envDefer : DEFAULT_DEFER_TOOLS_THRESHOLD);
-  // 白名单里被点名的工具保持常驻：调用方点名要了就直接可见，不必先搜一轮
-  const namedEagerTools = (allowedTools ?? []).filter((n) => !n.includes('*'));
+  // 聚焦型白名单（如 code-review 仅 13 个工具）里显式点名的工具保持常驻，省去首轮 tool_search；
+  // 宽白名单（如 general / code-explorer 超过 20 个工具）仍遵守 hostDeferredTools 按需加载，避免首轮 schema 膨胀。
+  const explicitAllowed = (allowedTools ?? []).filter((n) => !n.includes('*'));
+  const namedEagerTools = explicitAllowed.length <= 20 ? explicitAllowed : [];
   const hostDeferredTools = tools.getDeferredToolNames?.() ?? [];
   const hostEagerTools = tools.getEagerToolNames?.() ?? [];
   const { eager: initialEagerTools, deferred: initialDeferredTools } = splitDeferredTools(visibleTools, deferThreshold, {
@@ -618,6 +637,24 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
       }
     }
 
+    // 同会话内若该技能的完整规则仍在当前未清理/未压缩的上下文中，直接返回短回执避免跨轮重复灌入数千字 SKILL.md
+    const loadedSkillsInContext = collectLoadedSkillsInContext(messages);
+    for (const p of parsed) {
+      if (p.bad || results.has(p.call.id) || p.call.name !== 'load_skill') continue;
+      const skillName = typeof p.args.name === 'string' ? p.args.name.trim() : '';
+      if (!skillName || !loadedSkillsInContext.has(skillName.toLowerCase())) continue;
+      const output = `技能「${skillName}」的完整规则已在当前会话上下文中，直接遵循上方已加载的规则即可，无需重复加载。`;
+      results.set(p.call.id, { tool_call_id: p.call.id, content: output });
+      yield {
+        type: 'tool_start',
+        id: p.call.id,
+        name: p.call.name,
+        summary: summarize(p.call.name, p.args, typeof p.args.summary === 'string' ? p.args.summary : undefined),
+        args: p.args,
+      };
+      yield { type: 'tool_done', id: p.call.id, name: p.call.name, ok: true, output };
+    }
+
     // 内置 tool_search：从 deferred 清单检索并把命中工具水合进当前会话的 toolSchemas
     if (deferredByName.size > 0) {
       for (const p of parsed) {
@@ -656,9 +693,17 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
             if (fresh.length) extraGuidance = `\n\n${fresh.join('\n\n')}`;
           } catch { /* 按需 SOP 获取失败不影响工具水合 */ }
         }
+        let missMsg = `未找到与「${query}」匹配的延迟工具（共 ${deferredByName.size} 个延迟工具可用）。可尝试更换关键词或传 MCP 服务前缀（如 server__）。`;
+        if (!lines.length) {
+          if (depth >= 1 && /\b(subagent|code[-_]?review|delegate)\b/i.test(query)) {
+            missMsg = '子代理禁止递归派生子代理，白名单中不含 subagent / code-review 工具；请直接完成自查验证并在汇报中说明留给主代理发起审查，无需继续搜索。';
+          } else if (/\b(skills?|available_skills)\b/i.test(query)) {
+            missMsg = 'tool_search 仅用于加载工具，不用于查找技能；请直接查看上下文中的 <available_skills> 清单并调用 load_skill(name=...)。';
+          }
+        }
         const output = lines.length
           ? `已加载 ${loaded.length} 个新工具（共命中 ${lines.length} 个，下一轮可直接调用）：\n${lines.join('\n')}${extraGuidance}`
-          : `未找到与「${query}」匹配的延迟工具（共 ${deferredByName.size} 个延迟工具可用）。可尝试更换关键词或传 MCP 服务前缀（如 server__）。`;
+          : missMsg;
         results.set(p.call.id, { tool_call_id: p.call.id, content: output });
         yield {
           type: 'tool_start',
@@ -845,6 +890,19 @@ export async function* runAgent(params: RunAgentParams): AsyncGenerator<AgentEve
     for (const { call } of parsed) {
       const result = results.get(call.id) ?? { tool_call_id: call.id, content: '工具未返回结果', isError: true };
       let historyContent = result.content;
+      // load_skill 经简称解析后若命中的规范技能已在当前未压缩上下文中，同样折叠为短回执，不重复灌入数千字规则
+      if (call.name === 'load_skill' && !result.isError && historyContent.includes('<skill ')) {
+        const m = /<skill\s+name="([^"]+)"[^>]*>[\s\S]*?<\/skill>/.exec(historyContent);
+        const canonical = m?.[1]?.trim();
+        if (canonical) {
+          const key = canonical.toLowerCase();
+          if (loadedSkillsInContext.has(key)) {
+            historyContent = `技能「${canonical}」的完整规则已在当前会话上下文中，直接遵循上方已加载的规则即可，无需重复加载。`;
+          } else {
+            loadedSkillsInContext.add(key);
+          }
+        }
+      }
       // read_image 这类工具直接回图片：不回填改写旧 user 消息，而是去重后在本轮 tool 结果紧下方追加专用桥接 user 消息
       if (result.images?.length) {
         const newLabels: string[] = [];

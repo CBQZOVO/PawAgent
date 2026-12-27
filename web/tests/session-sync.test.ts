@@ -1,5 +1,7 @@
 // 启动合并测试：服务端为真相源，本地新建保留，已删会话不复活。
 // 运行：pnpm --filter @paw/web test
+import ts from 'typescript';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -766,6 +768,111 @@ test('回归：删除消息接口漏导入运行态守卫会让整条路由 500'
     '删除路由引用的 isSpawnedSessionRunning 必须从 spawn.js 导入，否则运行期 ReferenceError → 500');
   assert.match(indexSrc, /if \(isSpawnedSessionRunning\(id\) \|\| activeSteerQueues\.has\(id\) \|\| hasPendingApproval\(id\)\)/,
     '运行中或有未决审批时必须 409 拦住，否则会把正在等待裁决的工具块删掉');
+});
+
+test('回归：中断待发期间追加提醒或触发旧点击会丢失另一条排队消息', () => {
+  const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const steer = src.slice(src.indexOf('const steerQueued ='), src.indexOf('const interruptSendQueued ='));
+  const prop = src.match(/onSteerQueued=\{([^}]+)\}/)![1];
+  const pending = new Map<string, object>();
+  const popped: string[] = [];
+  const render = runInNewContext(ts.transpile(`
+    (function render(activeId) {
+      ${steer}
+      return (${prop});
+    })
+  `, { target: ts.ScriptTarget.ES2022 }), {
+    pendingInterruptSendRef: { current: pending },
+    popQueuedItem: (sid: string, id: string) => { popped.push(`${sid}:${id}`); },
+  });
+  const staleClick = render('s');
+  pending.set('s', { id: 'b' });
+  staleClick('a');
+  assert.deepEqual(popped, [], '旧点击不能出队');
+  assert.equal(render('s'), undefined, '等待解锁时隐藏提醒入口');
+  render('other')('c');
+  pending.delete('s');
+  render('s')('a');
+  assert.deepEqual(popped, ['other:c', 's:a']);
+});
+
+test('回归：同一会话连续中断发送会弹出第二条并覆盖待发消息', () => {
+  const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const send = src.slice(src.indexOf('const interruptSendQueued ='), src.indexOf('const editQueued ='));
+  assert.match(send, /if \(pendingInterruptSendRef\.current\.has\(sid\)\) return;\s*const item = popQueuedItem\(sid, id\);/, '同会话已有待发消息时必须在出队前返回');
+});
+
+test('回归：中断后停止会话时控制器已移除，未消费消息仍应只恢复一次到队首', () => {
+  const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const stop = src.slice(src.indexOf('const stopSessionById ='), src.indexOf('const stop = () =>'));
+  const beforeCtrl = stop.split('if (ctrl)')[0];
+  assert.match(beforeCtrl, /const pending = pendingInterruptSendRef\.current\.get\(sid\);\s*if \(pending\) \{\s*pendingInterruptSendRef\.current\.delete\(sid\);/, '先取走 pending，重复停止不能再次恢复');
+  assert.match(beforeCtrl, /setQueues\(\(prev\) => \{\s*const next = new Map\(prev\);\s*next\.set\(sid, \[pending, \.\.\.\(next\.get\(sid\) \|\| \[\]\)\]\);/, '按最新队列恢复整条消息');
+});
+
+test('回归：中断等待旧流解锁时两处仍可停止，重复停止只恢复一次且解锁后不误发', () => {
+  const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const section = (start: string, end: string) => {
+    const i = src.indexOf(start);
+    const j = src.indexOf(end, i);
+    assert.ok(i >= 0 && j > i, start);
+    return src.slice(i, j);
+  };
+  // 执行 App 的真实事件和消费逻辑，只替换 React 调度，手动控制旧流解锁时机。
+  const callbacks = [
+    section('const interruptSendQueued =', '/** 从队列点编辑'),
+    section('const stopSessionById =', 'const stop = () =>'),
+    section('useEffect(() => {\n    if (pendingInterruptSendRef', '// eslint-disable-next-line react-hooks/exhaustive-deps'),
+    '});',
+  ].join('\n');
+  const sidebar = section('<Sidebar', 'waitingPermIds={').match(/runningIds=\{([^}]+)\}/)![1];
+  const composer = section('<Composer\n', 'model={model}').match(/busy=\{([^}]+)\}/)![1];
+  const display = src.match(/const stoppableIds = [^;]+;/)?.[0] ?? '';
+  const code = ts.transpile(`
+    let drain;
+    function useEffect(fn) { drain = fn; }
+    function setRunningIds(fn) { runningIds = fn(runningIds); }
+    ${callbacks}
+    interruptSendQueued('b');
+    drain();
+    function visible() {
+      const allRunningIds = runningIds;
+      const activeStreaming = allRunningIds.has(activeId);
+      ${display}
+      return [${composer}, (${sidebar}).has(activeId)];
+    }
+    check(...visible(), true);
+    if (cancel) {
+      stopSessionById(activeId);
+      stopSessionById(activeId);
+      check(...visible(), false);
+    }
+    dispatchingIdsRef.current.clear();
+    drain(); drain();
+    check(...visible(), false);
+  `, { target: ts.ScriptTarget.ES2022 });
+  for (const cancel of [true, false]) {
+    const a = { text: 'a' }, b = { text: 'b' };
+    let queue = new Map([['s', [a, b]]]);
+    const sent: string[] = [];
+    const noop = () => {};
+    const ref = <T,>(current: T) => ({ current });
+    runInNewContext(code, {
+      cancel, activeId: 's', runningIds: new Set(['s']), bgRunningIds: new Set(),
+      dispatchingIdsRef: ref(new Set(['s'])), abortMap: ref(new Map([['s', new AbortController()]])),
+      pendingInterruptSendRef: ref(new Map()), autoDrainIdsRef: ref(new Set()), manualStopRef: ref(new Set()),
+      useCallback: (fn: Function) => fn,
+      markStreamStopped: noop, syncBackgroundSessions: noop, setInterruptSendTick: noop, modelChoice: noop,
+      popQueuedItem: () => queue.get('s')!.pop(), setQueues: (fn: Function) => { queue = fn(queue); },
+      dispatch: (text: string) => sent.push(text),
+      check: (composer: boolean, sidebar: boolean, expected: boolean) => {
+        assert.equal(composer, expected, 'Composer 停止入口');
+        assert.equal(sidebar, expected, 'Sidebar 停止入口');
+      },
+    });
+    assert.deepEqual(Array.from(queue.get('s')!), cancel ? [b, a] : [a]);
+    assert.deepEqual(sent, cancel ? [] : ['b']);
+  }
 });
 
 console.log(`\n${pass} 通过`);

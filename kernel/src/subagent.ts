@@ -9,7 +9,7 @@ import type {
   ToolRuntime,
   ViewMessage,
 } from './types.js';
-import type { SubagentDef } from './agents.js';
+import { isToolAllowed, type SubagentDef } from './agents.js';
 import { appendReasoning, appendText, appendTool, setToolResult } from './blocks.js';
 import { runAgent } from './loop.js';
 
@@ -64,6 +64,8 @@ export interface RunSubagentOptions {
   createStreamChat: (model?: string) => { streamChat: StreamChatFn; model: string };
   tools: ToolRuntime;
   workspacePrompt?: string;
+  /** 可选：宿主的 <available_skills> 清单，仅在子代理白名单允许 load_skill 时注入 */
+  skillsPrompt?: string;
   store?: CheckpointStore;
   windowTokens?: number;
   budgetTokens?: number;
@@ -213,16 +215,24 @@ export async function runSubagent(
     : prompt;
   const wantStructured = !!args.output_schema && typeof args.output_schema === 'object';
   const structuredTools = wantStructured ? [...def.tools, 'structured_output'] : def.tools;
+  const canLoadSkill = isToolAllowed('load_skill', structuredTools);
   const system = def.prompt + '\n\n' + [
     '你是被派生出来的子代理：',
     useFork
       ? '- 你继承了主对话的上下文（<parent_conversation>），在此基础上完成任务；不要重复已完成的工作。'
       : '- 你看不到主对话，一切以任务描述为准；缺信息就基于现有证据给出部分结论并说明缺口。',
-    '- 你的工具权限在启动时就固定了，无法提升；不在白名单里的工具会被直接拒绝，不要尝试。',
+    '- 你的工具权限在启动时就固定了，无法提升；不在白名单里的工具会被直接拒绝，不要尝试。子代理禁止再派生子代理（无 subagent / code-review 工具）：若技能或流程提到调 code-review 或其他子代理，只需完成自查验证并在汇报中注明留给主代理发起，切勿用 tool_search 搜索 subagent 或 code-review。',
+    canLoadSkill
+      ? '- tool_search 仅用于按需加载白名单允许的延迟工具（如 MCP/扩展工具），不能用来搜技能；需要技能时直接看下方 <available_skills> 并调用 load_skill(name=...)。'
+      : '- tool_search 仅用于按需加载白名单允许的延迟工具，无法加载白名单之外的内置工具。',
     wantStructured
       ? `- 完成后必须调用 structured_output 工具提交结构化结果，参数 data 必须符合这个 JSON Schema：\n${JSON.stringify(args.output_schema)}\n提交前自查必填字段和类型；提交后无需再输出正文。`
       : '- 完成后按指定格式汇报；未指定格式时用一段话汇报结论（先结论后证据）。不要寒暄、不要提问。',
   ].join('\n');
+  const contextBlocks = [
+    opts.workspacePrompt,
+    canLoadSkill ? opts.skillsPrompt : undefined,
+  ].filter(Boolean);
 
   let status: SubagentStatus = 'completed';
   let output = '';
@@ -287,7 +297,7 @@ export async function runSubagent(
       maxRounds,
       windowTokens: opts.windowTokens,
       budgetTokens: opts.budgetTokens,
-      systemOverride: system + (opts.workspacePrompt ? '\n\n' + opts.workspacePrompt : ''),
+      systemOverride: contextBlocks.length ? `${system}\n\n${contextBlocks.join('\n\n')}` : system,
       sessionId: opts.parentSessionId,
       sampleSessionId: runId,
       unattended: true,

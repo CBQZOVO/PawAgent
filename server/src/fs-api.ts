@@ -443,13 +443,16 @@ export function parseGitStatusPorcelain(out: string, toAbs: (rel: string) => str
 }
 
 /** 工作区根目录的 Git 状态；不是仓库、git 不存在或超时都按「无标注」处理，不报错 */
-export async function readGitStatus(root: string): Promise<GitStatusResult> {
+export async function readGitStatus(root: string, expandUntracked = false): Promise<GitStatusResult> {
   const none: GitStatusResult = { repo: false, branch: '', ahead: 0, behind: 0, files: [] };
   if (!root) return none;
   const opts = { cwd: root, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: 4e6 };
   try {
+    const args = ['status', '--porcelain=v1', '--branch', '-z'];
+    // 摘要按文件计数，不能把整个新目录当成一项；文件树沿用 Git 默认行为。
+    if (expandUntracked) args.push('--untracked-files=all');
     const [status, toplevel, realRoot] = await Promise.all([
-      execFileAsync('git', ['status', '--porcelain=v1', '--branch', '-z'], opts),
+      execFileAsync('git', args, opts),
       execFileAsync('git', ['rev-parse', '--show-toplevel'], opts),
       realpath(root),
     ]);
@@ -513,7 +516,7 @@ export async function readGitDiffSummary(root: string): Promise<GitDiffSummaryRe
   const opts = { cwd: root, env: { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' }, timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: 4e6 };
   try {
     const [status, numstatRes, toplevelRes, realRoot] = await Promise.all([
-      readGitStatus(root),
+      readGitStatus(root, true),
       execFileAsync('git', ['-c', 'core.quotepath=false', 'diff', '--numstat', 'HEAD'], opts).catch(() => ({ stdout: '' })),
       execFileAsync('git', ['rev-parse', '--show-toplevel'], opts),
       realpath(root),
@@ -531,7 +534,7 @@ export async function readGitDiffSummary(root: string): Promise<GitDiffSummaryRe
       let statCounts = numstat.get(relToTop) ?? numstat.get(relPath);
       if (!statCounts && (code === '?' || code === 'A' || code === '??')) {
         try {
-          const st = await stat(f.path);
+          const st = await lstat(f.path);
           if (st.isFile() && st.size <= 200_000) {
             const text = await readFile(f.path, 'utf8');
             if (!text.includes('\0')) {

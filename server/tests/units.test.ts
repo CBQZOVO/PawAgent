@@ -453,10 +453,14 @@ await atest('happy：内置 general 可加载，具备读+写+命令+验证全�
   assert.ok(g!.tools.includes('git_diff'), 'general 应能看差异');
   assert.ok(g!.tools.includes('todo_write'), 'general 应能维护任务清单');
   assert.ok(g!.tools.includes('load_skill'), 'general 应能按需加载技能');
-  // 硬边界：不能递归派生、不给破坏性 git 入口
+  // 回归：general 拥有 sql_query/db_schema 时必须同步放行 list_credentials 与常用诊断/查询工具
+  for (const t of ['list_credentials', 'call_api', 'memory_search', 'analyze_har', 'docker_container_query', 'k8s_get']) {
+    assert.ok(g!.tools.includes(t), `general 应放行常用诊断与凭据工具：缺 ${t}`);
+  }
+  // 硬边界：不能递归派生、不给破坏性 git 与容器变更入口
   assert.ok(!g!.tools.includes('subagent'), '不能递归派生');
-  for (const t of ['git_push', 'git_commit', 'git_revert']) {
-    assert.ok(!g!.tools.includes(t), `提交类操作留给主代理与用户：不应有 ${t}`);
+  for (const t of ['git_push', 'git_commit', 'git_revert', 'docker_system_prune', 'k8s_apply', 'k8s_delete']) {
+    assert.ok(!g!.tools.includes(t), `高风险/提交类操作留给主代理与用户：不应有 ${t}`);
   }
   // 提示词必须交代「改完要验证」，否则等于只读探查
   assert.match(g!.prompt, /验证/, '提示词应要求改完验证');
@@ -561,6 +565,33 @@ test('buildShellEnv：非登录 PATH 下按 nvm alias/default 补入 Node 目录
     if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
     if (oldNvmDir === undefined) delete process.env.NVM_DIR; else process.env.NVM_DIR = oldNvmDir;
     rmSync(fakeNvm, { recursive: true, force: true });
+  }
+});
+
+test('回归：buildShellEnv 补齐 PNPM_HOME 与 GOPATH 工具目录避免 GUI 启动报 command not found', () => {
+  const fakeRoot = mkdtempSync(path.join(tmpdir(), 'paw-env-path-'));
+  const oldPath = process.env.PATH;
+  const oldPnpmHome = process.env.PNPM_HOME;
+  const oldGoPath = process.env.GOPATH;
+  try {
+    const fakePnpm = path.join(fakeRoot, 'pnpm');
+    const fakePnpmBin = path.join(fakePnpm, 'bin');
+    const fakeGo = path.join(fakeRoot, 'gopath');
+    const fakeGoBin = path.join(fakeGo, 'bin');
+    mkdirSync(fakePnpmBin, { recursive: true });
+    mkdirSync(fakeGoBin, { recursive: true });
+    process.env.PATH = '/usr/bin:/bin';
+    process.env.PNPM_HOME = fakePnpm;
+    process.env.GOPATH = fakeGo;
+
+    const paths = String(buildShellEnv().PATH).split(path.delimiter);
+    assert.ok(paths.includes(fakePnpmBin), '应补入 PNPM_HOME/bin');
+    assert.ok(paths.includes(fakeGoBin), '应补入 GOPATH/bin');
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    if (oldPnpmHome === undefined) delete process.env.PNPM_HOME; else process.env.PNPM_HOME = oldPnpmHome;
+    if (oldGoPath === undefined) delete process.env.GOPATH; else process.env.GOPATH = oldGoPath;
+    rmSync(fakeRoot, { recursive: true, force: true });
   }
 });
 

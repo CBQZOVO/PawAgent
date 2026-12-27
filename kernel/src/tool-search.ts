@@ -212,13 +212,28 @@ export function splitDeferredTools(
  * 名字列表按预算截断（剩余的用搜索找），避免描述本身变成新的常驻开销。
  */
 export function buildToolSearchSchema(deferredCount: number, deferredNames: readonly string[] = []): ToolSchema {
-  const MAX_NAMES = 24;
-  const shown = deferredNames.slice(0, MAX_NAMES);
-  const more = deferredNames.length > shown.length ? ` 等 ${deferredNames.length} 个` : '';
-  const catalog = shown.length ? ` 可按需加载的工具：${shown.join('、')}${more}。` : '';
+  const MAX_NAMES = 40;
+  const nonMcp: string[] = [];
+  const mcpServers = new Set<string>();
+  for (const name of deferredNames) {
+    const mcp = splitMcpName(name);
+    if (mcp) mcpServers.add(`${mcp.server}__`);
+    else nonMcp.push(name);
+  }
+  const shown = nonMcp.slice(0, MAX_NAMES);
+  const moreNonMcp = nonMcp.length > shown.length ? ` 等 ${nonMcp.length} 个` : '';
+  const catalogParts: string[] = [];
+  if (shown.length) catalogParts.push(`可按需加载的扩展工具：${shown.join('、')}${moreNonMcp}`);
+  if (mcpServers.size) {
+    const servers = [...mcpServers];
+    const shownServers = servers.slice(0, 16);
+    const moreServers = servers.length > shownServers.length ? ` 等 ${servers.length} 个服务` : '';
+    catalogParts.push(`可用 MCP 服务前缀：${shownServers.join('、')}${moreServers}`);
+  }
+  const catalog = catalogParts.length ? ` ${catalogParts.join('；')}。` : '';
   return {
     name: TOOL_SEARCH_NAME,
-    description: `Search and load deferred tools (${deferredCount} available, e.g. MCP integrations) into this session. Supports keyword search ("+required keyword"), MCP prefix ("server__"), or exact loading ("select:tool_a,tool_b"). Loaded tools become immediately callable on the next step.${catalog}`,
+    description: `Search and load deferred tools (${deferredCount} available, e.g. MCP integrations and specialized extensions) into this session. Supports keyword search ("+required keyword"), MCP prefix ("server__"), or exact loading ("select:tool_a,tool_b"). Loaded tools become immediately callable on the next step.${catalog}`,
     parameters: {
       type: 'object',
       properties: {

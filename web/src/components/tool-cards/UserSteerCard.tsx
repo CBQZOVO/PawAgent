@@ -65,7 +65,14 @@ export default function UserSteerCard({ tool, busy, stopped }: CardProps) {
           {parsed.text && <div className="steer-text">{parsed.text}</div>}
           {parsed.items.length > 0 && (
             <div className="steer-attachments">
-              {parsed.items.map((item, i) => (
+              {parsed.items.map((item, i) => item.content !== undefined ? (
+                <details key={i} style={{ minWidth: 0, maxWidth: '100%' }}>
+                  <summary className="steer-att-chip" style={{ cursor: 'pointer' }}>
+                    {renderKindIcon(item.kind)} {item.name} <ChevronDown size={11} />
+                  </summary>
+                  <div className="steer-text" style={{ overflowWrap: 'anywhere' }}>{item.content}</div>
+                </details>
+              ) : (
                 <span className="steer-att-chip" key={i}>
                   {renderKindIcon(item.kind)} {item.name}
                 </span>

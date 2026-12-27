@@ -98,19 +98,19 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
     },
     {
       schema: JAVA_DECOMPILE_SCHEMA,
-      meta: { readOnly: true, prunable: true },
+      meta: { readOnly: true, prunable: true, deferred: true },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeJavaDecompile(args, ctx.workspace, ctx.signal),
     },
     {
       schema: READ_LOG_SCHEMA,
-      meta: { readOnly: true, prunable: true },
+      meta: { readOnly: true, prunable: true, deferred: true },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeReadLog(args, ctx.workspace),
     },
     ...ARCHIVE_TOOL_SCHEMAS.map((schema) => ({
       schema,
-      meta: { readOnly: schema.name !== 'archive_extract', mutating: schema.name === 'archive_extract', prunable: true },
+      meta: { readOnly: schema.name !== 'archive_extract', mutating: schema.name === 'archive_extract', prunable: true, deferred: true },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeArchiveTool(schema.name, args, ctx.workspace),
     })),

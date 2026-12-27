@@ -226,11 +226,33 @@ async function runGit(cmd: string, cwd: string, signal?: AbortSignal, timeout = 
   }
 }
 
+async function describeGitRefsHint(cwd: string, signal?: AbortSignal): Promise<string> {
+  const env = { ...buildShellEnv(), GIT_TERMINAL_PROMPT: '0' };
+  const hasHead = await execAsync('git rev-parse --verify HEAD', { cwd, env, timeout: 5000, signal })
+    .then(() => true)
+    .catch(() => false);
+  if (!hasHead) {
+    return '（当前仓库尚无任何提交，请直接调用 git_diff 或 git_diff(staged=true) 查看改动，不要传 commit 范围）';
+  }
+  const branches = await execAsync('git branch --format="%(refname:short)"', { cwd, env, timeout: 5000, signal })
+    .then((r) => r.stdout.trim().split(/\r?\n/).map((b) => b.trim()).filter(Boolean))
+    .catch(() => [] as string[]);
+  if (branches.length) {
+    return `（当前仓库本地分支：${branches.slice(0, 12).join('、')}；请改用实际存在的分支/提交，或直接查看工作区/暂存区 diff）`;
+  }
+  return '';
+}
+
 export async function executeGitTool(name: string, args: Record<string, unknown>, workspace?: string | null, signal?: AbortSignal): Promise<string> {
   const hasExplicitPath = typeof args.path === 'string' && !!args.path.trim();
+  const resolvedWs = workspace === undefined ? await getWorkspaceRoot() : workspace;
+  // 无工作区会话（含子代理）未传 path 时，绝不能静默回退到 process.cwd()（打包版会落在 Paw.app/Contents/Resources/app/server）
+  if (!hasExplicitPath && !resolvedWs) {
+    throw new Error('当前会话未绑定工作区，无法定位 Git 仓库；请通过 path 参数传入目标仓库路径，或改用 read_file / list_dir / search_content。');
+  }
   const baseCwd = hasExplicitPath
-    ? await resolveToolPath(String(args.path).trim(), workspace)
-    : (workspace === undefined ? await getWorkspaceRoot() : workspace) || process.cwd();
+    ? await resolveToolPath(String(args.path).trim(), resolvedWs)
+    : resolvedWs!;
   const resolved = resolveGitTarget(baseCwd, hasExplicitPath, args);
   const cwd = resolved.cwd;
   const file = resolved.file ? ` -- ${shellQuote(resolved.file)}` : '';
@@ -241,7 +263,16 @@ export async function executeGitTool(name: string, args: Record<string, unknown>
     const staged = args.staged === true ? ' --cached' : '';
     const commit = typeof args.commit === 'string' && args.commit ? ` ${shellQuote(args.commit)}` : '';
     if (/^[;&|`$]/.test(String(args.commit || ''))) throw new Error('commit 参数含非法字符');
-    return runGit(`git diff${staged}${commit}${file}`, cwd, signal);
+    try {
+      return await runGit(`git diff${staged}${commit}${file}`, cwd, signal);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (commit && /bad revision|unknown revision|ambiguous argument/i.test(msg)) {
+        const hint = await describeGitRefsHint(cwd, signal);
+        if (hint) throw new Error(`${msg}\n${hint}`);
+      }
+      throw err;
+    }
   }
   if (name === 'git_log') {
     const count = Math.min(50, Math.max(1, Number(args.count) || 10));

@@ -2176,6 +2176,8 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   const steerQueued = async (id: string) => {
     if (!activeId) return;
     const sid = activeId;
+    // 旧点击可能早于按钮隐藏；此时旧流仍持锁，注入失败后的直接发送会被拦截。
+    if (pendingInterruptSendRef.current.has(sid)) return;
     const item = popQueuedItem(sid, id);
     if (!item) return;
     inFlightSteersRef.current.set(item.id, { sid, item });
@@ -2206,6 +2208,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   const interruptSendQueued = (id: string) => {
     if (!activeId) return;
     const sid = activeId;
+    if (pendingInterruptSendRef.current.has(sid)) return;
     const item = popQueuedItem(sid, id);
     if (!item) return;
     const ctrl = abortMap.current.get(sid);
@@ -2263,6 +2266,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
       for (const [sid, item] of [...pendingInterruptSendRef.current]) {
         if (runningIds.has(sid) || dispatchingIdsRef.current.has(sid)) continue;
         pendingInterruptSendRef.current.delete(sid);
+        setInterruptSendTick((t) => t + 1);
         void dispatch(item.text, modelChoice(item), item.attachments, item.skillIds, sid, undefined, undefined, undefined, item.connectionCode, item.handoff, undefined, item.referencedSessions, item.mcpServer);
       }
     }
@@ -2294,11 +2298,20 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
 
   const stopSessionById = useCallback((sid: string) => {
     if (!sid) return;
+    // 中断时可能已移除控制器，但待发消息尚未被消费。
+    const pending = pendingInterruptSendRef.current.get(sid);
+    if (pending) {
+      pendingInterruptSendRef.current.delete(sid);
+      setQueues((prev) => {
+        const next = new Map(prev);
+        next.set(sid, [pending, ...(next.get(sid) || [])]);
+        return next;
+      });
+    }
     const ctrl = abortMap.current.get(sid);
     if (ctrl) {
       manualStopRef.current.add(sid);
       autoDrainIdsRef.current.delete(sid);
-      pendingInterruptSendRef.current.delete(sid);
       abortMap.current.delete(sid);
       setRunningIds((prev) => { const n = new Set(prev); n.delete(sid); return n; });
       markStreamStopped(sid); // 立即解除“生成中”，不依赖流是否及时抛 AbortError
@@ -2404,6 +2417,10 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   const viewingLiveRemote = viewingRunningSubagent || viewingBgRunning;
   // 当前正在查看的会话是否处于活跃生成中（含本会话前台/后台运行 + 运行中的子代理会话）
   const activeStreaming = allRunningIds.has(activeId) || viewingRunningSubagent;
+  // 旧流释放锁前仍允许取消待发消息，但不能把待发会话加入阻止出队的 runningIds。
+  const stoppableIds = pendingInterruptSendRef.current.size
+    ? new Set([...allRunningIds, ...pendingInterruptSendRef.current.keys()])
+    : allRunningIds;
   const prevViewingSubRef = useRef<{ id: string; live: boolean } | null>(null);
   useEffect(() => {
     const curId = active?.id || '';
@@ -2470,7 +2487,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   return (
     <div className="app">
       <Sidebar
-        sessions={sessions} activeId={activeId} runningIds={allRunningIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
+        sessions={sessions} activeId={activeId} runningIds={stoppableIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
         onNew={onNew}
         onSelect={selectSession}
         onNewInWorkspace={onNewInWorkspace}
@@ -2964,7 +2981,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
           btwState={btwState}
           onStopBtw={() => { btwAbortRef.current?.abort(); }}
           onCloseBtw={() => { btwAbortRef.current?.abort(); setBtwState(null); }}
-          input={input} attachments={attachments} readingFiles={readingFiles} busy={activeStreaming} model={model} modelChannel={modelChannel} models={models}
+          input={input} attachments={attachments} readingFiles={readingFiles} busy={activeStreaming || stoppableIds.has(activeId)} model={model} modelChannel={modelChannel} models={models}
           modelMenu={modelMenu} modelSearch={modelSearch} modelsRefreshing={modelsRefreshing}
           effortsByModel={effortsByModel} onSelectEffort={selectModelEffort}
           selectedSkills={selectedSkills} focusRef={focusRef}
@@ -3001,7 +3018,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
             setModelMenu(false); setModelSearch('');
           }}
           queuedMessages={activeId ? (queues.get(activeId) || []) : []}
-          onSteerQueued={(id) => void steerQueued(id)}
+          onSteerQueued={pendingInterruptSendRef.current.has(activeId) ? undefined : (id) => void steerQueued(id)}
           onInterruptSendQueued={interruptSendQueued}
           onEditQueued={editQueued}
           onDeleteQueued={deleteQueued}

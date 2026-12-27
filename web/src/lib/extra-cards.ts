@@ -41,6 +41,7 @@ export type UserSteerAttachmentKind = 'image' | 'text' | 'file';
 export interface UserSteerAttachment {
   name: string;
   kind: UserSteerAttachmentKind;
+  content?: string;
 }
 
 export interface UserSteerParsed {
@@ -59,7 +60,8 @@ const ARCHIVE_HEAD_RE = /^归档[:：]\s*(.+)$/;
 const ARCHIVE_SUMMARY_RE = /^条目\s+(.+)$/;
 const ARCHIVE_ENTRY_RE = /^([-d])\s+(\S+)\s+(.+)$/;
 const ARCHIVE_READ_HEAD_RE = /^\[archive_read\]\s+(.+?)\s*!\s*(.+?)(?:\s*[（(]([^）)]+)[）)])?\s*$/;
-const STEER_ATT_RE = /\[附带(图片|文件)[:：]\s*([^\]]+)\]/g;
+// 同一次匹配保留附件顺序，避免把粘贴原文里的 [附带文件：...] 当成另一个附件。
+const STEER_ATT_RE = /\[附带(图片|文件)[:：]\s*([^\]]+)\]|^<file name="(粘贴文本(?: #\d+)? \(\d+[行字]\))" mime="text\/plain" size="\d+">\r?\n([\s\S]*?)\r?\n<\/file>(?=\s*(?:<file name=|\[附带(?:图片|文件)[:：]|<skill id=|(?![\s\S])))/gm;
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -171,7 +173,12 @@ export function parseUserSteer(raw: string): UserSteerParsed {
   const attachments: string[] = [];
   const items: UserSteerAttachment[] = [];
   let text = raw
-    .replace(STEER_ATT_RE, (_all, tag: string, inner: string) => {
+    .replace(STEER_ATT_RE, (_all, tag: string, inner: string, name?: string, content?: string) => {
+      if (name) {
+        attachments.push(name);
+        items.push({ name, kind: 'text', content });
+        return '';
+      }
       // 剥离系统追加的半角/全角括号说明（如 `（画面已随本提醒一并送达...）` 或 `(/path/..., 需要查看画面)`），
       // 保留「粘贴文本 (16行)」本身自带的度量括号。
       const clean = inner.replace(/\s*[(\（](?![^)\）]*(?:行|字)[)\）])[^)\）]*[)\）]\s*$/, '').trim();

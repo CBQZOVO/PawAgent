@@ -28,6 +28,8 @@ export interface PluginToolMeta {
   prunable?: boolean;
   /** 裁剪省略处给模型的定制续读提示 */
   pruneHint?: string;
+  /** 单个工具按需延迟加载（不随首轮常驻工具清单发送，需经 tool_search 水合；插件 deferTools=true 时整组延迟） */
+  deferred?: boolean;
 }
 
 export interface PluginTool<TExecCtx extends ToolExecutionContext = ToolExecutionContext> {
@@ -119,16 +121,20 @@ export class PluginRegistry<TExecCtx extends ToolExecutionContext = ToolExecutio
   }
 
   /**
-   * 声明了 deferTools 的插件族下的全部工具名：它们不常驻在工具清单里，
+   * 声明了 deferTools 的插件族或工具级 meta.deferred 的全部工具名：它们不常驻在工具清单里，
    * 只在模型用 tool_search 检索到之后才注入本轮上下文。
    */
   getDeferredToolNames(): string[] {
-    const out: string[] = [];
+    const out = new Set<string>();
     for (const plugin of this.plugins.values()) {
-      if (plugin.deferTools !== true) continue;
-      for (const tool of plugin.tools || []) out.push(tool.schema.name);
+      const pluginDeferred = plugin.deferTools === true;
+      for (const tool of plugin.tools || []) {
+        if (pluginDeferred || tool.meta?.deferred === true) {
+          out.add(tool.schema.name);
+        }
+      }
     }
-    return out;
+    return [...out];
   }
 
   getTool(name: string): PluginTool<TExecCtx> | undefined {

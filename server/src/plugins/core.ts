@@ -31,6 +31,7 @@ export const corePlugin: PawPlugin<ServerToolExecCtx> = {
       meta: {
         readOnly: schema.name === 'load_skill',
         mutating: schema.name === 'create_skill',
+        deferred: schema.name === 'create_skill',
       },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeSkillTool(schema.name, args, ctx.workspace),
