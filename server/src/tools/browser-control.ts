@@ -11,8 +11,6 @@ import { modelCanSeeImages } from '../vision.js';
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const BRIDGE_TIMEOUT_MS = 30_000;
 
-const BRIDGE_FILE = path.join(os.homedir(), '.paw', 'browser-bridge.json');
-
 export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   {
     name: 'browser_snapshot',
@@ -141,15 +139,28 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
   },
 ];
 
-interface BridgeInfo {
+export interface BridgeInfo {
   url: string;
   token: string;
   pid?: number;
 }
 
+const BRIDGE_FILE = () => process.env.PAW_BROWSER_BRIDGE_FILE || path.join(os.homedir(), '.paw', 'browser-bridge.json');
+
+/** 记录在当前 server 进程里打开过静默 CDP 窗口的 ownerId（子代理结束时仅对用过的做回收，避免无谓 HTTP 调用） */
+const activeSilentOwners = new Set<string>();
+
+export function hasSilentBrowserOwner(ownerId?: string): boolean {
+  return Boolean(ownerId && activeSilentOwners.has(ownerId));
+}
+
+export function clearSilentBrowserOwner(ownerId?: string): void {
+  if (ownerId) activeSilentOwners.delete(ownerId);
+}
+
 async function readBridgeInfo(): Promise<BridgeInfo> {
   try {
-    const raw = await readFile(BRIDGE_FILE, 'utf-8');
+    const raw = await readFile(BRIDGE_FILE(), 'utf-8');
     const parsed = JSON.parse(raw) as Partial<BridgeInfo>;
     if (parsed.url && parsed.token) return { url: parsed.url, token: parsed.token, pid: parsed.pid };
   } catch { /* fall through */ }
@@ -188,30 +199,95 @@ export async function callBrowserBridge(
   return data;
 }
 
+export interface SilentOpenResult {
+  tabId: number;
+  url: string;
+  title: string;
+  hidden: boolean;
+  reused?: boolean;
+}
+
+export async function openSilentBrowser(
+  opts: {
+    url: string;
+    partition?: string;
+    ownerId?: string;
+    width?: number;
+    height?: number;
+    waitMs?: number;
+    tabId?: number;
+  },
+  signal?: AbortSignal,
+  bridgeOverride?: BridgeInfo,
+): Promise<SilentOpenResult> {
+  const payload: Record<string, unknown> = {
+    url: opts.url,
+    ...(opts.partition ? { partition: opts.partition } : {}),
+    ...(opts.ownerId ? { owner_id: opts.ownerId } : {}),
+    ...(opts.width ? { width: opts.width } : {}),
+    ...(opts.height ? { height: opts.height } : {}),
+    ...(opts.waitMs ? { wait_ms: opts.waitMs } : {}),
+    ...(opts.tabId !== undefined ? { tab_id: opts.tabId } : {}),
+  };
+  const data = await callBrowserBridge('/open', payload, signal, bridgeOverride);
+  if (opts.ownerId) activeSilentOwners.add(opts.ownerId);
+  return {
+    tabId: Number(data.tabId),
+    url: String(data.url || opts.url),
+    title: String(data.title || ''),
+    hidden: data.hidden !== false,
+    reused: data.reused === true,
+  };
+}
+
+export async function closeSilentBrowser(
+  opts: { tabId?: number; ownerId?: string; all?: boolean },
+  bridgeOverride?: BridgeInfo,
+): Promise<void> {
+  if (opts.ownerId) activeSilentOwners.delete(opts.ownerId);
+  const payload: Record<string, unknown> = {
+    ...(opts.tabId !== undefined ? { tab_id: opts.tabId } : {}),
+    ...(opts.ownerId ? { owner_id: opts.ownerId } : {}),
+    ...(opts.all ? { all: true } : {}),
+  };
+  try {
+    await callBrowserBridge('/close', payload, undefined, bridgeOverride);
+  } catch { /* 清理期桥已关闭或窗口已销毁时忽略 */ }
+}
+
+export async function closeSilentBrowserIfUsed(ownerId?: string, bridgeOverride?: BridgeInfo): Promise<void> {
+  if (!ownerId || !activeSilentOwners.has(ownerId)) return;
+  await closeSilentBrowser({ ownerId }, bridgeOverride);
+}
+
 export async function executeBrowserControl(
   name: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
   bridgeOverride?: BridgeInfo,
+  ownerId?: string,
 ): Promise<string> {
+  const payload = ownerId && args.tab_id === undefined
+    ? { ...args, owner_id: ownerId }
+    : args;
   if (name === 'browser_snapshot') {
-    const data = await callBrowserBridge('/snapshot', args, signal, bridgeOverride);
+    const data = await callBrowserBridge('/snapshot', payload, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
   if (name === 'browser_screenshot') {
-    const data = await callBrowserBridge('/screenshot', args, signal, bridgeOverride);
+    const data = await callBrowserBridge('/screenshot', payload, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
   if (name === 'browser_act') {
-    const data = await callBrowserBridge('/act', args, signal, bridgeOverride);
+    const data = await callBrowserBridge('/act', payload, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
   if (name === 'browser_network') {
-    const data = await callBrowserBridge('/network', args, signal, bridgeOverride);
+    const data = await callBrowserBridge('/network', payload, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
   if (name === 'browser_console') {
-    const data = await callBrowserBridge('/console', args, signal, bridgeOverride);
+    const data = await callBrowserBridge('/console', payload, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
   throw new Error(`Unknown browser control tool: ${name}`);

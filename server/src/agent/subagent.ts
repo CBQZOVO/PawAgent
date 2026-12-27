@@ -9,6 +9,7 @@ import {
 import { streamChat, type GatewayConfig } from '../gateway/client.js';
 import { loadSkillsBlock } from '../skills.js';
 import { loadWorkspaceBlock } from '../workspace.js';
+import { closeSilentBrowserIfUsed } from '../tools/browser-control.js';
 import { upsertSession, upsertTurnTrace } from '../db.js';
 import { loadSubagents } from './agents.js';
 import { contextBudgetTokens } from './context.js';
@@ -117,5 +118,7 @@ export async function runSubagentTool(
     }),
     // 统一在子代理收口落库轨迹：覆盖 /api/chat、scheduler、spawn 等全部入口
     onTrace: (trace) => upsertTurnTrace(trace.turnId, trace),
+    // 子代理结束/中断/超时后自动回收其名下的静默 CDP 浏览器窗口，不泄漏内存
+    onCleanup: (runId) => closeSilentBrowserIfUsed(runId),
   });
 }

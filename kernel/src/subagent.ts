@@ -81,6 +81,8 @@ export interface RunSubagentOptions {
   /** 可选：按 runId 读取/清空本子代理的中途提醒队列 */
   drainSteering?: (id: string) => import('./loop.js').SteeringInput[];
   hasSteering?: (id: string) => boolean;
+  /** 可选：子代理结束/中断/超时后的资源清理回调（如回收静默 CDP 浏览器窗口） */
+  onCleanup?: (runId: string) => void | Promise<void>;
 }
 
 function unionIntervalsMs(intervals: Array<[number, number]>): number {
@@ -300,6 +302,7 @@ export async function runSubagent(
       systemOverride: contextBlocks.length ? `${system}\n\n${contextBlocks.join('\n\n')}` : system,
       sessionId: opts.parentSessionId,
       sampleSessionId: runId,
+      turnId: runId,
       unattended: true,
       outputSchema: wantStructured ? args.output_schema : undefined,
       drainSteering: opts.drainSteering ? () => opts.drainSteering!(runId) : undefined,
@@ -362,6 +365,7 @@ export async function runSubagent(
     clearTimeout(timer);
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     opts.parentSignal?.removeEventListener('abort', onParentAbort);
+    try { await opts.onCleanup?.(runId); } catch { /* 清理失败不影响子代理结论回传 */ }
   }
 
   const totalMs = Math.max(0, Date.now() - t0);

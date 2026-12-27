@@ -1305,5 +1305,199 @@ await test('主路径：browser_screenshot clip、坐标 click/scroll、drag、s
   }
 });
 
+await test('主路径：子代理 open_browser 默认走静默 CDP 窗口、按 owner_id 自动隔离、不抢占用户可见标签页且可回收', async () => {
+  const { closeSilentBrowserIfUsed } = await import('../src/tools/browser-control.js');
+  const mockApp = new EventEmitter();
+  let nextHiddenId = 200;
+  const createdWindows: Array<{ id: number; partition?: string; destroyed: boolean; url: string; title: string }> = [];
+
+  const makeMockWc = (id: number, initialUrl: string, initialTitle: string, isWebview: boolean) => {
+    const wc: any = new EventEmitter();
+    let curUrl = initialUrl;
+    let curTitle = initialTitle;
+    let destroyed = false;
+    const dbg: any = new EventEmitter();
+    dbg.isAttached = () => true;
+    dbg.attach = () => {};
+    dbg.sendCommand = async () => ({});
+    wc.id = id;
+    wc.debugger = dbg;
+    wc.getType = () => (isWebview ? 'webview' : 'window');
+    wc.isDestroyed = () => destroyed;
+    wc.getURL = () => curUrl;
+    wc.getTitle = () => curTitle;
+    wc.loadURL = async (u: string) => {
+      curUrl = u;
+      curTitle = `Title:${u}`;
+    };
+    wc.executeJavaScript = async () => ({
+      url: curUrl,
+      title: curTitle,
+      readyState: 'complete',
+      viewport: { width: 1280, height: 900, scrollX: 0, scrollY: 0, scrollWidth: 1280, scrollHeight: 900 },
+      text: `body of ${curUrl}`,
+      elements: [],
+    });
+    wc._markDestroyed = () => {
+      if (destroyed) return;
+      destroyed = true;
+      wc.emit('destroyed');
+    };
+    return wc;
+  };
+
+  const visibleWc = makeMockWc(10, 'https://user.visible/app', 'User Visible Tab', true);
+  const bridgeFile = path.join(dataDir, 'test-bridge-silent.json');
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    bridgeFile,
+    harDir: path.join(dataDir, 'har-silent'),
+    hiddenIdleMs: 5_000,
+    createHiddenWindow: ({ partition }: { partition?: string }) => {
+      const id = nextHiddenId++;
+      const wc = makeMockWc(id, 'about:blank', '', false);
+      const rec = { id, partition, destroyed: false, url: 'about:blank', title: '' };
+      createdWindows.push(rec);
+      const origLoad = wc.loadURL;
+      wc.loadURL = async (u: string) => {
+        await origLoad(u);
+        rec.url = u;
+        rec.title = wc.getTitle();
+      };
+      return {
+        webContents: wc,
+        isDestroyed: () => rec.destroyed,
+        destroy: () => {
+          rec.destroyed = true;
+          wc._markDestroyed();
+        },
+      };
+    },
+  });
+  await handle.ready;
+  mockApp.emit('web-contents-created', {}, visibleWc);
+
+  const prevBridgeEnv = process.env.PAW_BROWSER_BRIDGE_FILE;
+  process.env.PAW_BROWSER_BRIDGE_FILE = bridgeFile;
+
+  const openTool = webPlugin.tools!.find((t) => t.schema.name === 'open_browser')!;
+  const snapTool = webPlugin.tools!.find((t) => t.schema.name === 'browser_snapshot')!;
+
+  try {
+    const emitted: unknown[] = [];
+    // 1. 子代理 A 调用 open_browser：应走静默 CDP，不发右侧面板 open_browser 事件
+    const openA = await openTool.execute(
+      { url: 'http://127.0.0.1:5319/' },
+      'oa1',
+      { depth: 1, turnId: 'sub-a', sessionId: 'parent-1', emit: (ev) => emitted.push(ev) } as any,
+    );
+    assert.equal(emitted.length, 0, '子代理静默打开不得向右侧面板派发 open_browser 事件');
+    assert.match(String(openA), /tab_id=200/);
+    assert.match(String(openA), /后台静默 CDP 窗口/);
+
+    // 2. 子代理 B 并发打开另一个端口：各自独立隐藏窗口
+    const openB = await openTool.execute(
+      { url: 'http://127.0.0.1:5384/' },
+      'ob1',
+      { depth: 1, turnId: 'sub-b', sessionId: 'parent-1', emit: (ev) => emitted.push(ev) } as any,
+    );
+    assert.match(String(openB), /tab_id=201/);
+
+    // 3. 两个子代理与主代理都不传 tab_id 调 browser_snapshot，应各自精准落到自己的页面
+    const snapA = JSON.parse(String(await snapTool.execute({}, 'sa1', { depth: 1, turnId: 'sub-a', sessionId: 'parent-1', emit: () => {} } as any)));
+    const snapB = JSON.parse(String(await snapTool.execute({}, 'sb1', { depth: 1, turnId: 'sub-b', sessionId: 'parent-1', emit: () => {} } as any)));
+    const snapMain = JSON.parse(String(await snapTool.execute({}, 'sm1', { depth: 0, turnId: 'turn-main', sessionId: 'parent-1', emit: () => {} } as any)));
+
+    assert.equal(snapA.tabId, 200);
+    assert.equal(snapA.url, 'http://127.0.0.1:5319/');
+    assert.equal(snapA.hidden, true);
+    assert.equal(snapB.tabId, 201);
+    assert.equal(snapB.url, 'http://127.0.0.1:5384/');
+    assert.equal(snapMain.tabId, 10, '主代理默认仍绑定用户可见标签页，不被后台子代理劫持');
+    assert.equal(snapMain.url, 'https://user.visible/app');
+
+    // 4. 子代理 A 同窗口二次 open_browser 复用原窗口（不无限新建）
+    const openA2 = await openTool.execute(
+      { url: 'http://127.0.0.1:5319/settings' },
+      'oa2',
+      { depth: 1, turnId: 'sub-a', sessionId: 'parent-1', emit: () => {} } as any,
+    );
+    assert.match(String(openA2), /tab_id=200/, '同 owner 同 partition 应复用原静默窗口');
+    assert.equal(createdWindows.length, 2);
+
+    // 5. 回收子代理 A：仅销毁 200，不影响 201 和用户可见标签页 10
+    await closeSilentBrowserIfUsed('sub-a');
+    assert.equal(createdWindows[0].destroyed, true, 'sub-a 隐藏窗口应已销毁');
+    assert.equal(createdWindows[1].destroyed, false, 'sub-b 隐藏窗口不应受影响');
+    assert.equal(visibleWc.isDestroyed(), false, '用户可见标签页绝不能被回收');
+  } finally {
+    if (prevBridgeEnv === undefined) delete process.env.PAW_BROWSER_BRIDGE_FILE;
+    else process.env.PAW_BROWSER_BRIDGE_FILE = prevBridgeEnv;
+    handle.stop();
+  }
+});
+
+await test('回归：子代理调用 open_browser 时若桌面端控制桥未就绪，必须报错而不是返回假成功', async () => {
+  const prevBridgeEnv = process.env.PAW_BROWSER_BRIDGE_FILE;
+  process.env.PAW_BROWSER_BRIDGE_FILE = path.join(dataDir, 'nonexistent-bridge.json');
+  const openTool = webPlugin.tools!.find((t) => t.schema.name === 'open_browser')!;
+  try {
+    await assert.rejects(
+      () => openTool.execute(
+        { url: 'http://127.0.0.1:5319/' },
+        'o-err',
+        { depth: 1, turnId: 'sub-err', sessionId: 'p1', emit: () => {} } as any,
+      ),
+      /内置浏览器控制桥未就绪/,
+    );
+  } finally {
+    if (prevBridgeEnv === undefined) delete process.env.PAW_BROWSER_BRIDGE_FILE;
+    else process.env.PAW_BROWSER_BRIDGE_FILE = prevBridgeEnv;
+  }
+});
+
+await test('回归：静默 CDP 窗口空闲超时自动销毁，不泄漏后台窗口', async () => {
+  const mockApp = new EventEmitter();
+  let destroyed = false;
+  const bridgeFile = path.join(dataDir, 'test-bridge-idle.json');
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    bridgeFile,
+    harDir: path.join(dataDir, 'har-idle'),
+    hiddenIdleMs: 60,
+    createHiddenWindow: () => {
+      const wc: any = new EventEmitter();
+      const dbg: any = new EventEmitter();
+      dbg.isAttached = () => true;
+      dbg.attach = () => {};
+      dbg.sendCommand = async () => ({});
+      wc.id = 301;
+      wc.debugger = dbg;
+      wc.getType = () => 'window';
+      wc.isDestroyed = () => destroyed;
+      wc.getURL = () => 'http://127.0.0.1:5999/';
+      wc.getTitle = () => 'IdleTest';
+      wc.loadURL = async () => {};
+      return {
+        webContents: wc,
+        isDestroyed: () => destroyed,
+        destroy: () => {
+          destroyed = true;
+          wc.emit('destroyed');
+        },
+      };
+    },
+  });
+  const info = await handle.ready;
+  try {
+    const { openSilentBrowser } = await import('../src/tools/browser-control.js');
+    const opened = await openSilentBrowser({ url: 'http://127.0.0.1:5999/', ownerId: 'sub-idle' }, undefined, info);
+    assert.equal(opened.tabId, 301);
+    assert.equal(destroyed, false);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(destroyed, true, '超过 hiddenIdleMs 后静默窗口应自动销毁');
+  } finally {
+    handle.stop();
+  }
+});
+
 rmSync(dataDir, { recursive: true, force: true });
 console.log(`\n${pass}/${total} 通过`);

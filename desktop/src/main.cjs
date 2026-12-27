@@ -594,6 +594,21 @@ app.whenReady().then(async () => {
   browserBridge = startBrowserBridge(app, {
     notify: showSystemNotification,
     onRenderOffice: renderOfficePreviewInHiddenWindow,
+    // 供子代理与 background=true 静默 CDP 验证创建不可见窗口：不抢焦点、不弹右侧面板、支持复用 SSO partition
+    createHiddenWindow: ({ width, height, partition }) => new BrowserWindow({
+      show: false,
+      width: width || 1280,
+      height: height || 900,
+      backgroundColor: '#ffffff',
+      skipTaskbar: true,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        backgroundThrottling: false,
+        ...(partition ? { partition } : {}),
+      },
+    }),
     onInterceptUpdate: (state) => {
       if (win && !win.isDestroyed()) win.webContents.send('paw:intercept-update', state);
     },
@@ -644,7 +659,8 @@ app.on('activate', () => {
     win.focus();
     return;
   }
-  if (BrowserWindow.getAllWindows().length === 0 && !creatingWindow) {
+  // 即使后台存在静默 CDP 隐藏窗口，主窗口关闭后点 Dock 图标仍应重新拉起主窗口
+  if (!creatingWindow) {
     void createWindow().catch((e) => dialog.showErrorBox('Paw 启动失败', e.message || String(e)));
   }
 });

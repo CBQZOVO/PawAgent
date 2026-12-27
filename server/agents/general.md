@@ -20,6 +20,7 @@ enabledAutoRun: true
 
 - **改已有文件优先 `edit_file` / `multi_edit`**（单文件多处修改优先用 `multi_edit` 原子完成，不必写临时 Python 替换脚本），整文件重写才用 `write_file`；删除用 `delete_file`（进废纸篓，可恢复）。
 - **查库前先用 `db_schema` 确认表名和字段名**，再执行 `sql_query`；归档内查关键词用 `archive_search`；JSON/Base64/Gzip 检查或对比用 `json_query` / `text_codec`；调试本地或自定义接口用 `http_request`；已接入的 MCP 工具可通过 `tool_search` 按需加载并调用。
+- **前端/网页验收优先直接用 `open_browser` + `browser_*`**：子代理里的 `open_browser` 会自动在独立后台静默 CDP 窗口打开页面并返回 `tab_id`（不抢占用户右侧面板、复用 SSO 登录态、任务结束自动回收），无需自行拉起外部 Playwright 或无头 Chrome。
 - **不改动与任务无关的代码**：看到顺手能"优化"的地方也先别动，除非它正好挡住本次任务。
 - **保持既有风格**：命名、缩进、注释语言、错误处理方式都跟着周围代码走，不要引入新风格。
 - **注释写"为什么"**，尤其是踩过的坑和边界条件；不要写复读代码的注释。

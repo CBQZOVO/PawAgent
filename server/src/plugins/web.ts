@@ -10,8 +10,11 @@ import { getWorkspaceRoot } from '../workspace.js';
 import { matchConnectionByUrl, resolveBusinessPageUrl } from '../connections.js';
 import {
   BROWSER_CONTROL_SCHEMAS,
+  clearSilentBrowserOwner,
   executeBrowserControl,
+  hasSilentBrowserOwner,
   maybeAttachBrowserScreenshot,
+  openSilentBrowser,
 } from '../tools/browser-control.js';
 import type { ServerToolExecCtx } from './types.js';
 
@@ -32,13 +35,14 @@ export const WEB_SEARCH_SCHEMA: ToolSchema = {
 
 export const OPEN_BROWSER_SCHEMA: ToolSchema = {
   name: 'open_browser',
-  description: 'Open a web page in Paw\'s right-hand built-in browser panel so the user or browser_* tools can view/interact with it. If the target URL matches a configured system connection with SSO (or if connection code is passed), automatically performs SSO login and opens in that connection\'s persistent cookie partition. Also accepts a local .html/.htm file path or file:// URL.',
+  description: 'Open a web page in Paw\'s built-in browser so the user or browser_* tools can view/interact with it. In subagents (or when background=true), opens in an isolated silent background CDP window and returns the real tab_id without touching the right-hand panel. If the target URL matches a configured system connection with SSO (or if connection code is passed), automatically performs SSO login and opens in that connection\'s persistent cookie partition. Also accepts a local .html/.htm file path or file:// URL.',
   parameters: {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'Target webpage URL (http(s), or relative path when connection is specified), or a local .html/.htm file path / file:// URL' },
       connection: { type: 'string', description: 'Optional system connection code to force SSO login & cookie partition for that system' },
       title: { type: 'string', description: 'Optional tab title' },
+      background: { type: 'boolean', description: 'Optional: open in an isolated silent background CDP window without opening/stealing the right-hand browser panel (subagents enable this automatically)' },
       summary: { type: 'string', description: '用简体中文简述打开什么页面，20字以内' },
     },
     required: ['url'],
@@ -130,6 +134,40 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
       execute: async (args, _id, ctx) => {
         const raw = String(args.url ?? '');
         const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+        const isSubagent = (ctx.depth ?? 0) >= 1;
+        const useSilent = isSubagent || args.background === true;
+        const ownerId = isSubagent
+          ? (ctx.turnId || ctx.sessionId || undefined)
+          : (ctx.sessionId ? `main:${ctx.sessionId}` : undefined);
+
+        const openResolved = async (opts: {
+          url: string;
+          key?: string;
+          partition?: string;
+          title?: string;
+          visibleMsg: string;
+          silentPrefix: string;
+        }): Promise<string> => {
+          if (useSilent) {
+            const opened = await openSilentBrowser({
+              url: opts.url,
+              partition: opts.partition,
+              ownerId,
+            }, ctx.signal);
+            const titlePart = opened.title ? `，标题：${opened.title}` : '';
+            return `${opts.silentPrefix}：${opened.url}（后台静默 CDP 窗口，tab_id=${opened.tabId}${titlePart}；后续 browser_* 调用将自动绑定此标签页，也可显式传 tab_id=${opened.tabId}）`;
+          }
+          clearSilentBrowserOwner(ownerId);
+          ctx.emit({
+            type: 'open_browser',
+            url: opts.url,
+            ...(opts.key ? { key: opts.key } : {}),
+            ...(opts.partition ? { partition: opts.partition } : {}),
+            ...(opts.title ? { title: opts.title } : {}),
+          });
+          return opts.visibleMsg;
+        };
+
         // 本地 HTML 先判：绝对路径 `/var/…/a.html` 会被 normalizeHttpUrl 补成 `https:///var/…`，
         // new URL 把首段当 host（host="var"）而误判成合法 https，所以不能先走 http 分支。
         const wsRoot = ctx.workspace === undefined ? await getWorkspaceRoot() : ctx.workspace;
@@ -140,8 +178,13 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
           }
           const preview = getStaticHtmlServer()?.buildUrl(localHtml.filePath, localHtml.suffix);
           if (!preview) throw new Error('本地 HTML 预览服务未启动，请改用 http:// 地址');
-          ctx.emit({ type: 'open_browser', url: preview, key: `preview:${localHtml.filePath}`, ...(title ? { title } : {}) });
-          return `已在右侧内置浏览器打开本地文件：${localHtml.filePath}\n（通过隔离预览地址 ${preview} 提供，无需自己起 http 服务）`;
+          return openResolved({
+            url: preview,
+            key: `preview:${localHtml.filePath}`,
+            title,
+            visibleMsg: `已在右侧内置浏览器打开本地文件：${localHtml.filePath}\n（通过隔离预览地址 ${preview} 提供，无需自己起 http 服务）`,
+            silentPrefix: `已在后台打开本地 HTML 文件（${localHtml.filePath}）`,
+          });
         }
         const connCode = typeof args.connection === 'string' && args.connection.trim() ? args.connection.trim() : '';
         if (connCode) {
@@ -161,14 +204,14 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
             }
           }
           const resolved = await resolveBusinessPageUrl(connCode, { path: targetPath, query, title });
-          ctx.emit({
-            type: 'open_browser',
+          return openResolved({
             url: resolved.url,
             key: `sso:${connCode}:${targetPath}`,
             partition: resolved.partition,
-            ...(resolved.title ? { title: resolved.title } : {}),
+            title: resolved.title,
+            visibleMsg: `已通过连接 ${connCode}（自动 SSO 鉴权）在右侧内置浏览器打开：${targetPath}`,
+            silentPrefix: `已通过连接 ${connCode}（自动 SSO 鉴权）在后台打开`,
           });
-          return `已通过连接 ${connCode}（自动 SSO 鉴权）在右侧内置浏览器打开：${targetPath}`;
         }
 
         const url = normalizeHttpUrl(raw);
@@ -183,22 +226,22 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
               query: matched.query,
               title,
             });
-            ctx.emit({
-              type: 'open_browser',
+            return openResolved({
               url: resolved.url,
               key: `sso:${matched.conn.code}:${targetPath}`,
               partition: resolved.partition,
-              ...(resolved.title ? { title: resolved.title } : {}),
+              title: resolved.title,
+              visibleMsg: `已自动匹配系统连接 ${matched.conn.code} 并走 SSO 免密登录打开：${url}`,
+              silentPrefix: `已自动匹配系统连接 ${matched.conn.code} 并走 SSO 免密登录在后台打开`,
             });
-            return `已自动匹配系统连接 ${matched.conn.code} 并走 SSO 免密登录打开：${url}`;
           }
-          ctx.emit({
-            type: 'open_browser',
+          return openResolved({
             url,
-            ...(matched ? { partition: `persist:conn-${matched.conn.code}` } : {}),
-            ...(title ? { title } : {}),
+            partition: matched ? `persist:conn-${matched.conn.code}` : undefined,
+            title,
+            visibleMsg: `已在右侧内置浏览器打开：${url}`,
+            silentPrefix: '已在后台打开',
           });
-          return `已在右侧内置浏览器打开：${url}`;
         }
         throw new Error('无效的网址：仅支持 http:// 或 https:// 页面地址，或本地 .html/.htm 文件路径');
       },
@@ -211,7 +254,14 @@ export const webPlugin: PawPlugin<ServerToolExecCtx> = {
         prunable: true,
       },
       execute: async (args: Record<string, unknown>, id: string, ctx: ServerToolExecCtx) => {
-        const output = await executeBrowserControl(schema.name, args, ctx.signal);
+        const isSubagent = (ctx.depth ?? 0) >= 1;
+        const candidateOwner = isSubagent
+          ? (ctx.turnId || ctx.sessionId || undefined)
+          : (ctx.sessionId ? `main:${ctx.sessionId}` : undefined);
+        const ownerId = isSubagent
+          ? candidateOwner
+          : (hasSilentBrowserOwner(candidateOwner) ? candidateOwner : undefined);
+        const output = await executeBrowserControl(schema.name, args, ctx.signal, undefined, ownerId);
         return maybeAttachBrowserScreenshot(id, schema.name, output, ctx.gateway);
       },
     })),

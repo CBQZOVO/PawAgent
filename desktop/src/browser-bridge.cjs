@@ -742,6 +742,9 @@ function isLocalOfficePreviewUrl(rawUrl) {
 function startBrowserBridge(app, options = {}) {
   const onNotify = typeof options?.notify === 'function' ? options.notify : null;
   const onRenderOffice = typeof options?.onRenderOffice === 'function' ? options.onRenderOffice : null;
+  const createHiddenWindow = typeof options?.createHiddenWindow === 'function' ? options.createHiddenWindow : null;
+  const hiddenIdleMs = Math.max(50, Number(options?.hiddenIdleMs) || 5 * 60_000);
+  const maxHiddenWindows = Math.max(1, Math.min(16, Math.floor(Number(options?.maxHiddenWindows) || 8)));
   const onInterceptUpdate = typeof options?.onInterceptUpdate === 'function' ? options.onInterceptUpdate : null;
   const onOpenUrl = typeof options?.onOpenUrl === 'function' ? options.onOpenUrl : null;
   const onWillDownload = typeof options?.onWillDownload === 'function' ? options.onWillDownload : null;
@@ -749,8 +752,12 @@ function startBrowserBridge(app, options = {}) {
   const bridgeFile = typeof options?.bridgeFile === 'string' ? options.bridgeFile : BRIDGE_FILE;
   const harDir = typeof options?.harDir === 'string' ? options.harDir : HAR_DIR;
   const token = crypto.randomBytes(24).toString('hex');
-  /** @type {Map<number, { wc: Electron.WebContents, network: any[], netMap: Map<string, any>, console: any[], attached: boolean, listenersBound: boolean }>} */
+  /** @type {Map<number, { wc: Electron.WebContents, hidden?: boolean, ownerId?: string, network: any[], netMap: Map<string, any>, console: any[], attached: boolean, listenersBound: boolean }>} */
   const views = new Map();
+  /** @type {Map<number, { win: any, wc: any, ownerId?: string, partition?: string, lastUsedAt: number, idleTimer: ReturnType<typeof setTimeout> | null }>} */
+  const hiddenWindows = new Map();
+  /** @type {Map<string, number>} ownerId → 静默 CDP 窗口 tabId */
+  const ownerHiddenTabs = new Map();
   let lastActiveId = null;
   // 按 session 去重绑定 will-download：既覆盖默认 session，也覆盖每个 SSO 的 persist:conn-* 分区，
   // 避免 <webview> 或隐藏代理窗口发起下载时保存对话框弹不出来（macOS 上挂在隐藏窗口上的 sheet 不可见）。
@@ -977,10 +984,13 @@ function startBrowserBridge(app, options = {}) {
     }
   }
 
-  function attachWebview(wc) {
+  function attachWebview(wc, attachOpts = {}) {
     const id = wc.id;
+    const isHidden = attachOpts.hidden === true;
     const state = {
       wc,
+      hidden: isHidden,
+      ownerId: typeof attachOpts.ownerId === 'string' ? attachOpts.ownerId : undefined,
       network: [],
       netMap: new Map(),
       console: [],
@@ -1000,7 +1010,9 @@ function startBrowserBridge(app, options = {}) {
       customZoom: false,
     };
     views.set(id, state);
-    lastActiveId = id;
+    if (!isHidden) {
+      lastActiveId = id;
+    }
 
     const applyZoomFactor = (next) => {
       const raw = Number(next);
@@ -1010,18 +1022,20 @@ function startBrowserBridge(app, options = {}) {
       try {
         if (typeof wc.setZoomFactor === 'function') wc.setZoomFactor(clamped);
       } catch { /* ignore */ }
-      if (onZoomChange) {
+      if (!isHidden && onZoomChange) {
         try { onZoomChange({ tabId: id, factor: clamped }); } catch { /* ignore */ }
       }
       return clamped;
     };
     state.applyZoomFactor = applyZoomFactor;
 
-    const markActive = () => { lastActiveId = id; };
-    wc.on('did-navigate', markActive);
-    wc.on('did-navigate-in-page', markActive);
-    wc.on('focus', markActive);
-    hookSessionDownloads(wc.session);
+    if (!isHidden) {
+      const markActive = () => { lastActiveId = id; };
+      wc.on('did-navigate', markActive);
+      wc.on('did-navigate-in-page', markActive);
+      wc.on('focus', markActive);
+      hookSessionDownloads(wc.session);
+    }
 
     // <webview> 是独立的 guest webContents，宿主窗体的 Cmd/Ctrl +/-/0 只缩放外层壳和对话区。
     // 在 guest 上补齐同样的缩放快捷键，并启用触控板双指缩放；导航/重载后重新应用用户设定的缩放比例。
@@ -1075,6 +1089,8 @@ function startBrowserBridge(app, options = {}) {
     const proxyWindows = new Set();
     if (typeof wc.setWindowOpenHandler === 'function') {
       wc.setWindowOpenHandler((details) => {
+        // 静默 CDP 窗口不向右侧面板派发新标签页，也不弹原生窗口，防止后台子代理打扰用户界面
+        if (isHidden) return { action: 'deny' };
         const target = String(details?.url || '').trim();
         const isPassthrough = Boolean(details?.postBody)
           || details?.disposition === 'save-to-disk'
@@ -1436,11 +1452,76 @@ function startBrowserBridge(app, options = {}) {
       proxyWindows.clear();
       state.intercept.paused.clear();
       views.delete(id);
+      const hiddenEntry = hiddenWindows.get(id);
+      if (hiddenEntry) {
+        if (hiddenEntry.idleTimer) clearTimeout(hiddenEntry.idleTimer);
+        hiddenWindows.delete(id);
+        if (hiddenEntry.ownerId && ownerHiddenTabs.get(hiddenEntry.ownerId) === id) {
+          ownerHiddenTabs.delete(hiddenEntry.ownerId);
+        }
+      }
       if (lastActiveId === id) {
-        const rest = Array.from(views.keys());
-        lastActiveId = rest.length ? rest[rest.length - 1] : null;
+        const visibleIds = Array.from(views.entries()).filter(([, v]) => !v.hidden).map(([k]) => k);
+        lastActiveId = visibleIds.length ? visibleIds[visibleIds.length - 1] : null;
       }
     });
+  }
+
+  function destroyHiddenWindow(tabId) {
+    const entry = hiddenWindows.get(tabId);
+    if (!entry) return false;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    hiddenWindows.delete(tabId);
+    if (entry.ownerId && ownerHiddenTabs.get(entry.ownerId) === tabId) {
+      ownerHiddenTabs.delete(entry.ownerId);
+    }
+    views.delete(tabId);
+    try {
+      if (entry.win && (typeof entry.win.isDestroyed !== 'function' || !entry.win.isDestroyed())) {
+        if (typeof entry.win.destroy === 'function') entry.win.destroy();
+        else if (typeof entry.win.close === 'function') entry.win.close();
+      }
+    } catch { /* ignore */ }
+    return true;
+  }
+
+  function touchHiddenWindow(tabId) {
+    const entry = hiddenWindows.get(tabId);
+    if (!entry) return;
+    entry.lastUsedAt = Date.now();
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      destroyHiddenWindow(tabId);
+    }, hiddenIdleMs);
+    if (typeof entry.idleTimer.unref === 'function') entry.idleTimer.unref();
+  }
+
+  function closeAllHiddenWindows() {
+    const ids = Array.from(hiddenWindows.keys());
+    const closed = [];
+    for (const id of ids) {
+      if (destroyHiddenWindow(id)) closed.push(id);
+    }
+    return closed;
+  }
+
+  async function loadUrlWithTimeout(wc, url, waitMs) {
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve(wc.loadURL(url)).catch((err) => {
+          // 客户端重定向（meta refresh / location.replace）时 Electron 会抛 ERR_ABORTED (-3)，属于正常导航
+          const code = err && (err.code || err.errno);
+          if (code === 'ERR_ABORTED' || code === -3) return;
+          throw err;
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`静默浏览器加载超时（>${Math.round(waitMs / 1000)}s）：${url}`)), waitMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   app.on('web-contents-created', (_e, wc) => {
@@ -1449,30 +1530,47 @@ function startBrowserBridge(app, options = {}) {
     }
   });
 
-  function resolveView(tabId) {
+  function resolveView(tabId, ownerId) {
     if (tabId !== undefined && tabId !== null) {
       const hit = views.get(Number(tabId));
-      if (hit && !hit.wc.isDestroyed()) return hit;
+      if (hit && !hit.wc.isDestroyed()) {
+        if (hit.hidden) touchHiddenWindow(hit.wc.id);
+        return hit;
+      }
+    }
+    // 子代理或静默上下文未显式传 tab_id 时，优先绑定到自己名下的静默 CDP 窗口，杜绝串到用户可见标签页或其它并发子代理
+    if (typeof ownerId === 'string' && ownerId.trim()) {
+      const ownedTabId = ownerHiddenTabs.get(ownerId.trim());
+      if (ownedTabId !== undefined) {
+        const hit = views.get(ownedTabId);
+        if (hit && !hit.wc.isDestroyed()) {
+          touchHiddenWindow(ownedTabId);
+          return hit;
+        }
+        ownerHiddenTabs.delete(ownerId.trim());
+      }
     }
     if (lastActiveId !== null) {
       const hit = views.get(lastActiveId);
-      if (hit && !hit.wc.isDestroyed()) return hit;
+      if (hit && !hit.wc.isDestroyed() && !hit.hidden) return hit;
     }
     for (const v of views.values()) {
-      if (!v.wc.isDestroyed()) return v;
+      if (!v.wc.isDestroyed() && !v.hidden) return v;
     }
     return null;
   }
 
-  function listTabsSummary() {
+  function listTabsSummary(ownerId, includeTabId) {
     const tabs = [];
     for (const [id, v] of views.entries()) {
       if (v.wc.isDestroyed()) continue;
+      if (v.hidden && id !== includeTabId && (!ownerId || v.ownerId !== ownerId)) continue;
       tabs.push({
         id,
         url: v.wc.getURL(),
         title: v.wc.getTitle(),
         active: id === lastActiveId,
+        ...(v.hidden ? { hidden: true } : {}),
         networkCount: v.network.length,
         consoleCount: v.console.length,
       });
@@ -1672,7 +1770,121 @@ function startBrowserBridge(app, options = {}) {
         return sendJson(res, 200, result);
       }
 
-      const view = resolveView(body.tab_id);
+      // 静默 CDP 浏览器窗口：供子代理（及 background=true 调用）在不打开/不抢占右侧面板的前提下
+      // 同步加载目标 URL 并返回真实 tabId，后续所有 browser_* 命令直接按 tab_id 或 owner_id 隔离执行。
+      if (req.method === 'POST' && urlPath === '/open') {
+        if (!createHiddenWindow) {
+          return sendJson(res, 501, { error: '桌面端未配置静默浏览器窗口能力' });
+        }
+        const targetUrl = typeof body.url === 'string' ? body.url.trim() : '';
+        if (!/^https?:\/\//i.test(targetUrl)) {
+          return sendJson(res, 400, { error: '静默浏览器仅支持 http(s) 地址' });
+        }
+        const partition = typeof body.partition === 'string' && body.partition.trim() ? body.partition.trim() : undefined;
+        const ownerId = typeof body.owner_id === 'string' && body.owner_id.trim() ? body.owner_id.trim() : undefined;
+        const width = Math.min(2400, Math.max(320, Math.round(Number(body.width) || 1280)));
+        const height = Math.min(2400, Math.max(320, Math.round(Number(body.height) || 900)));
+        const waitMs = Math.min(25_000, Math.max(1000, Number(body.wait_ms) || 15_000));
+
+        let reusedId = null;
+        if (body.tab_id !== undefined && body.tab_id !== null && hiddenWindows.has(Number(body.tab_id))) {
+          const existing = hiddenWindows.get(Number(body.tab_id));
+          if (existing && !existing.wc.isDestroyed() && existing.partition === partition) {
+            reusedId = Number(body.tab_id);
+          }
+        } else if (ownerId && ownerHiddenTabs.has(ownerId)) {
+          const existingId = ownerHiddenTabs.get(ownerId);
+          const existing = hiddenWindows.get(existingId);
+          if (existing && !existing.wc.isDestroyed()) {
+            if (existing.partition === partition) {
+              reusedId = existingId;
+            } else {
+              // 切换了不同的 SSO/cookie partition：必须重建隐藏窗口才能生效
+              destroyHiddenWindow(existingId);
+            }
+          } else {
+            ownerHiddenTabs.delete(ownerId);
+          }
+        }
+
+        let targetWc;
+        if (reusedId !== null) {
+          const entry = hiddenWindows.get(reusedId);
+          targetWc = entry.wc;
+          touchHiddenWindow(reusedId);
+        } else {
+          while (hiddenWindows.size >= maxHiddenWindows) {
+            let oldestId = null;
+            let oldestAt = Infinity;
+            for (const [hid, hent] of hiddenWindows.entries()) {
+              if (hent.lastUsedAt < oldestAt) {
+                oldestAt = hent.lastUsedAt;
+                oldestId = hid;
+              }
+            }
+            if (oldestId === null) break;
+            destroyHiddenWindow(oldestId);
+          }
+          const hWin = createHiddenWindow({ width, height, partition });
+          if (!hWin || !hWin.webContents) {
+            return sendJson(res, 500, { error: '创建静默浏览器窗口失败' });
+          }
+          targetWc = hWin.webContents;
+          attachWebview(targetWc, { hidden: true, ownerId });
+          hiddenWindows.set(targetWc.id, {
+            win: hWin,
+            wc: targetWc,
+            ownerId,
+            partition,
+            lastUsedAt: Date.now(),
+            idleTimer: null,
+          });
+          if (ownerId) ownerHiddenTabs.set(ownerId, targetWc.id);
+          touchHiddenWindow(targetWc.id);
+        }
+
+        try {
+          await loadUrlWithTimeout(targetWc, targetUrl, waitMs);
+        } catch (err) {
+          // 首次新建即加载失败时立即释放窗口，避免残留空窗
+          if (reusedId === null) destroyHiddenWindow(targetWc.id);
+          throw err;
+        }
+        touchHiddenWindow(targetWc.id);
+        return sendJson(res, 200, {
+          ok: true,
+          tabId: targetWc.id,
+          url: (typeof targetWc.getURL === 'function' && targetWc.getURL()) || targetUrl,
+          title: (typeof targetWc.getTitle === 'function' && targetWc.getTitle()) || '',
+          hidden: true,
+          reused: reusedId !== null,
+        });
+      }
+
+      // 回收静默 CDP 窗口（只允许关闭隐藏窗口，绝不误关用户可见的内置浏览器标签页）
+      if (req.method === 'POST' && urlPath === '/close') {
+        const closed = [];
+        if (body.all === true) {
+          closed.push(...closeAllHiddenWindows());
+        } else {
+          if (body.tab_id !== undefined && body.tab_id !== null) {
+            const tid = Number(body.tab_id);
+            if (destroyHiddenWindow(tid)) closed.push(tid);
+          }
+          if (typeof body.owner_id === 'string' && body.owner_id.trim()) {
+            const oid = body.owner_id.trim();
+            const tid = ownerHiddenTabs.get(oid);
+            if (tid !== undefined && destroyHiddenWindow(tid)) closed.push(tid);
+            for (const [hid, hent] of Array.from(hiddenWindows.entries())) {
+              if (hent.ownerId === oid && destroyHiddenWindow(hid)) closed.push(hid);
+            }
+          }
+        }
+        return sendJson(res, 200, { ok: true, closed });
+      }
+
+      const ownerId = typeof body.owner_id === 'string' && body.owner_id.trim() ? body.owner_id.trim() : undefined;
+      const view = resolveView(body.tab_id, ownerId);
       if (!view) {
         return sendJson(res, 404, { error: '当前没有打开的内置浏览器标签页：请先调用 open_browser 打开页面' });
       }
@@ -1689,10 +1901,11 @@ function startBrowserBridge(app, options = {}) {
         if (body.screenshot === true) {
           shot = await captureViewScreenshot(view, body);
         }
-        const tabs = listTabsSummary();
+        const tabs = listTabsSummary(ownerId, view.wc.id);
         return sendJson(res, 200, {
           tabId: view.wc.id,
-          ...(tabs.length > 1 ? { tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, active: t.active })) } : {}),
+          ...(view.hidden ? { hidden: true } : {}),
+          ...(tabs.length > 1 ? { tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, active: t.active, ...(t.hidden ? { hidden: true } : {}) })) } : {}),
           ...snap,
           ...(shot || {}),
         });
@@ -1809,7 +2022,7 @@ function startBrowserBridge(app, options = {}) {
             const r = await fetch(`http://127.0.0.1:${port}/act`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-              body: JSON.stringify({ ...step, ...(body.tab_id !== undefined ? { tab_id: body.tab_id } : {}) }),
+              body: JSON.stringify({ ...step, tab_id: view.wc.id, ...(ownerId ? { owner_id: ownerId } : {}) }),
             });
             const d = await r.json().catch(() => ({}));
             return r.ok ? d : { ok: false, error: d.error || `HTTP ${r.status}` };
@@ -2530,6 +2743,7 @@ function startBrowserBridge(app, options = {}) {
   }
 
   function stop() {
+    closeAllHiddenWindows();
     try { server.close(); } catch { /* ignore */ }
     try {
       if (fs.existsSync(bridgeFile)) {
@@ -2602,6 +2816,7 @@ function startBrowserBridge(app, options = {}) {
 
   return {
     stop,
+    closeAllHiddenWindows,
     ready: readyPromise,
     startHar,
     getHarStatus,

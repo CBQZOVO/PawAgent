@@ -1349,4 +1349,43 @@ assert.equal(rtRes.isError, false);
   assert.match(schema.description, /heimdall__/);
 }
 
+// 回归：子代理运行期间应将自身 runId 透传为工具 ctx.turnId，并在结束时调用 onCleanup(runId) 回收静默浏览器等资源
+{
+  let toolSeenTurnId = '';
+  let cleanedRunId = '';
+  let round = 0;
+  const res = await runSubagent(
+    { subagent_name: 'general', description: '清理验证', prompt: '做完就清理' },
+    'sub-tc-cleanup',
+    {
+      loadDefs: () => [{ name: 'general', description: 'g', tools: ['read_file'], enabled: true, prompt: 'g', file: 'g.md' }],
+      createStreamChat: () => ({
+        model: 'demo',
+        streamChat: async function* () {
+          round++;
+          if (round === 1) {
+            yield {
+              toolCalls: [{ index: 0, id: 'r-clean', name: 'read_file', arguments: '{}' }],
+              finishReason: 'tool_calls',
+            };
+            return;
+          }
+          yield { content: '完成', finishReason: 'stop' };
+        },
+      }),
+      tools: {
+        getSchemas: () => [{ name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } }],
+        execute: async (_n, _a, id, ctx) => {
+          toolSeenTurnId = ctx.turnId || '';
+          return { tool_call_id: id, content: 'ok' };
+        },
+      },
+      onCleanup: (runId) => { cleanedRunId = runId; },
+    },
+  );
+  assert.equal(res.isError, false, res.content);
+  assert.ok(toolSeenTurnId.startsWith('sub-'), '子代理工具应收到唯一的 sub-xxx turnId');
+  assert.equal(cleanedRunId, toolSeenTurnId, 'onCleanup 应使用与工具 turnId 一致的 runId 回收资源');
+}
+
 console.log('✓ @paw/kernel standalone tests passed');
