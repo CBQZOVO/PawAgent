@@ -2465,6 +2465,109 @@ function startBrowserBridge(app, options = {}) {
         return sendJson(res, 200, { tabId: view.wc.id, total: list.length, counts, items: list.slice(-limit) });
       }
 
+      if (urlPath === '/intercept') {
+        const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'state';
+        const toHeadersText = (rawText, rawObj) => {
+          if (typeof rawText === 'string') return rawText;
+          if (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) {
+            return Object.entries(rawObj)
+              .filter(([k]) => String(k).trim())
+              .map(([k, v]) => `${String(k).trim()}: ${String(v ?? '')}`)
+              .join('\n');
+          }
+          return undefined;
+        };
+        const toBodyText = (rawBody) => {
+          if (typeof rawBody === 'string') return rawBody;
+          if (rawBody !== undefined && rawBody !== null && typeof rawBody === 'object') {
+            return JSON.stringify(rawBody);
+          }
+          return undefined;
+        };
+        const tabId = view.wc.id;
+
+        if (action === 'state') {
+          return sendJson(res, 200, getInterceptState(tabId));
+        }
+        if (action === 'config') {
+          const out = await setInterceptConfig(tabId, {
+            ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+            ...(typeof body.stage === 'string' ? { stage: body.stage } : {}),
+            ...(typeof (body.url_filter ?? body.urlFilter) === 'string' ? { urlFilter: body.url_filter ?? body.urlFilter } : {}),
+          });
+          return sendJson(res, out?.error ? 400 : 200, out);
+        }
+        if (action === 'set_rules') {
+          const rawRules = Array.isArray(body.rules) ? body.rules : [];
+          const normalizedRules = rawRules.map((r, idx) => ({
+            id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `rule-${Date.now()}-${idx}`,
+            name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : `规则 ${idx + 1}`,
+            enabled: r.enabled !== false,
+            method: typeof r.method === 'string' && r.method.trim() ? r.method.trim().toUpperCase() : 'ALL',
+            urlPattern: String(r.urlPattern ?? r.url_pattern ?? '').trim(),
+            action: r.action === 'modify_request' || r.action === 'modify_response' ? r.action : 'mock',
+            ...(r.statusCode !== undefined || r.status_code !== undefined
+              ? { statusCode: Number(r.statusCode ?? r.status_code) || 200 }
+              : {}),
+            bodyMode: r.bodyMode === 'replace' || r.body_mode === 'replace' ? 'replace' : 'json_patch',
+            body: toBodyText(r.body) ?? '',
+            ...(toHeadersText(r.headersText ?? r.headers_text, r.headers) !== undefined
+              ? { headersText: toHeadersText(r.headersText ?? r.headers_text, r.headers) }
+              : {}),
+          }));
+          const out = await setInterceptRules(tabId, normalizedRules);
+          return sendJson(res, out?.error ? 400 : 200, out);
+        }
+        if (action === 'resolve') {
+          const requestId = String(body.request_id ?? body.requestId ?? '').trim();
+          if (!requestId) return sendJson(res, 400, { error: 'resolve 缺少 request_id' });
+          const headersText = toHeadersText(body.headers_text ?? body.headersText, body.headers);
+          const payloadBody = toBodyText(body.body);
+          const out = await resolvePausedRequest(tabId, {
+            requestId,
+            action: body.resolve_action === 'drop' ? 'drop' : 'continue',
+            ...(typeof body.url === 'string' ? { url: body.url } : {}),
+            ...(typeof body.method === 'string' ? { method: body.method } : {}),
+            ...(headersText !== undefined ? { headersText } : {}),
+            ...(payloadBody !== undefined ? { body: payloadBody } : {}),
+            ...(body.status_code !== undefined || body.statusCode !== undefined
+              ? { statusCode: Number(body.status_code ?? body.statusCode) }
+              : {}),
+          });
+          return sendJson(res, out?.error ? 400 : 200, out);
+        }
+        if (action === 'release_all') {
+          return sendJson(res, 200, await releaseAllPaused(tabId));
+        }
+        if (action === 'list_requests') {
+          return sendJson(res, 200, listRecentRequests(tabId, {
+            filter: body.url_filter ?? body.filter ?? '',
+            limit: body.limit,
+            clear: body.clear === true,
+          }));
+        }
+        if (action === 'request_detail') {
+          const requestId = String(body.request_id ?? body.requestId ?? '').trim();
+          if (!requestId) return sendJson(res, 400, { error: 'request_detail 缺少 request_id' });
+          const out = await getRequestDetail(tabId, requestId);
+          return sendJson(res, out?.error ? 404 : 200, out);
+        }
+        if (action === 'replay') {
+          const targetUrl = String(body.url ?? '').trim();
+          if (!targetUrl) return sendJson(res, 400, { error: 'replay 缺少 url' });
+          const headersText = toHeadersText(body.headers_text ?? body.headersText, body.headers) ?? '';
+          const payloadBody = toBodyText(body.body);
+          const out = await replayRequest(tabId, {
+            method: typeof body.method === 'string' && body.method.trim() ? body.method.trim().toUpperCase() : 'GET',
+            url: targetUrl,
+            headersText,
+            ...(payloadBody !== undefined ? { body: payloadBody } : {}),
+          });
+          return sendJson(res, 200, out);
+        }
+        return sendJson(res, 400, { error: `不支持的 intercept action：${action}` });
+      }
+
       return sendJson(res, 404, { error: `Unknown endpoint: ${urlPath}` });
     } catch (e) {
       return sendJson(res, 500, { error: (e && e.message) ? e.message : String(e) });

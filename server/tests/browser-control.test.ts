@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +38,7 @@ const test = async (label: string, fn: () => Promise<void> | void) => {
 
 await test('webPlugin 注册 browser_* 工具且权限系统保护 browser_act', () => {
   const names = webPlugin.tools.map((t) => t.schema.name);
-  for (const n of ['open_browser', 'browser_snapshot', 'browser_screenshot', 'browser_act', 'browser_network', 'browser_console']) {
+  for (const n of ['open_browser', 'browser_snapshot', 'browser_screenshot', 'browser_act', 'browser_network', 'browser_console', 'browser_intercept']) {
     assert.ok(names.includes(n), `missing tool ${n}`);
   }
   const snap = webPlugin.tools.find((t) => t.schema.name === 'browser_snapshot')!;
@@ -1494,6 +1494,142 @@ await test('回归：静默 CDP 窗口空闲超时自动销毁，不泄漏后台
     assert.equal(destroyed, false);
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(destroyed, true, '超过 hiddenIdleMs 后静默窗口应自动销毁');
+  } finally {
+    handle.stop();
+  }
+});
+
+await test('主路径：browser_intercept 支持规则配置、断点开关、列表查询与接口重放（API 测试）', async () => {
+  const mockApp = new EventEmitter();
+  const dbg = new EventEmitter() as any;
+  const cdpCalls: Array<{ method: string; params?: any }> = [];
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async (method: string, params?: any) => {
+    cdpCalls.push({ method, params });
+    if (method === 'Network.getResponseBody') {
+      return { base64Encoded: false, body: JSON.stringify({ ok: true, id: 1 }) };
+    }
+    return {};
+  };
+  let lastExecScript = '';
+  const wc: any = new EventEmitter();
+  wc.id = 401;
+  wc.debugger = dbg;
+  wc.getType = () => 'webview';
+  wc.isDestroyed = () => false;
+  wc.getURL = () => 'https://api.example.com/app';
+  wc.getTitle = () => 'API Test';
+  wc.executeJavaScript = async (script: string) => {
+    lastExecScript = script;
+    return { ok: true, status: 200, statusText: 'OK', durationMs: 12, size: 15, mimeType: 'application/json', headersText: 'content-type: application/json', body: '{"replayed":true}', truncated: false };
+  };
+  const bridgeFile = path.join(dataDir, 'intercept-tool-bridge.json');
+  const handle = bridgeMod.startBrowserBridge(mockApp, {
+    port: 0,
+    bridgeFile,
+  });
+  const info = await handle.ready;
+  mockApp.emit('web-contents-created', {}, wc);
+  try {
+    // 1. 模拟一条已捕获的 XHR 请求
+    dbg.emit('message', {}, 'Network.requestWillBeSent', {
+      requestId: 'req-api-1',
+      type: 'Fetch',
+      request: {
+        method: 'POST',
+        url: 'https://api.example.com/v1/orders',
+        headers: { 'Content-Type': 'application/json', 'X-Trace': 't-1' },
+        postData: '{"amount":10}',
+      },
+    });
+    dbg.emit('message', {}, 'Network.responseReceived', {
+      requestId: 'req-api-1',
+      type: 'Fetch',
+      response: {
+        status: 200,
+        mimeType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+      },
+    });
+    dbg.emit('message', {}, 'Network.loadingFinished', {
+      requestId: 'req-api-1',
+      encodedDataLength: 32,
+    });
+
+    // 2. 配置自动 Mock 规则
+    const rulesOut = JSON.parse(await executeBrowserControl('browser_intercept', {
+      tab_id: 401,
+      action: 'set_rules',
+      rules: [{
+        name: 'mock orders',
+        method: 'POST',
+        urlPattern: '/v1/orders',
+        action: 'mock',
+        statusCode: 201,
+        bodyMode: 'replace',
+        body: { ok: true, mocked: true },
+        headers: { 'content-type': 'application/json' },
+      }],
+    }, undefined, info));
+    assert.equal(rulesOut.rules.length, 1);
+    assert.equal(rulesOut.rules[0].body, '{"ok":true,"mocked":true}');
+    assert.equal(rulesOut.rules[0].statusCode, 201);
+    assert.ok(cdpCalls.some((c) => c.method === 'Fetch.enable'));
+
+    // 3. 开启/关闭手动断点
+    const cfgOn = JSON.parse(await executeBrowserControl('browser_intercept', {
+      tab_id: 401,
+      action: 'config',
+      enabled: true,
+      stage: 'both',
+      url_filter: '/v1/*',
+    }, undefined, info));
+    assert.equal(cfgOn.enabled, true);
+    assert.equal(cfgOn.stage, 'both');
+    assert.equal(cfgOn.urlFilter, '/v1/*');
+
+    // 4. 列表与详情
+    const listOut = JSON.parse(await executeBrowserControl('browser_intercept', {
+      tab_id: 401,
+      action: 'list_requests',
+      url_filter: 'orders',
+    }, undefined, info));
+    assert.equal(listOut.items.length, 1);
+    assert.equal(listOut.items[0].requestId, 'req-api-1');
+
+    const detailOut = JSON.parse(await executeBrowserControl('browser_intercept', {
+      tab_id: 401,
+      action: 'request_detail',
+      request_id: 'req-api-1',
+    }, undefined, info));
+    assert.equal(detailOut.method, 'POST');
+    assert.equal(detailOut.body, '{"amount":10}');
+    assert.equal(detailOut.responseBody, '{"ok":true,"id":1}');
+
+    // 5. 页面上下文重放（支持 headers 对象与 JSON body）
+    const replayOut = JSON.parse(await executeBrowserControl('browser_intercept', {
+      tab_id: 401,
+      action: 'replay',
+      method: 'POST',
+      url: 'https://api.example.com/v1/orders',
+      headers: { 'Content-Type': 'application/json', 'X-Test': '1' },
+      body: { amount: 99 },
+    }, undefined, info));
+    assert.equal(replayOut.ok, true);
+    assert.equal(replayOut.status, 200);
+    assert.match(lastExecScript, /"X-Test":\s*"1"/);
+    assert.match(lastExecScript, /amount/);
+
+    // 6. 关闭断点并核验 general.md 已暴露工具
+    const stateOff = JSON.parse(await executeBrowserControl('browser_intercept', {
+      tab_id: 401,
+      action: 'config',
+      enabled: false,
+    }, undefined, info));
+    assert.equal(stateOff.enabled, false);
+    const generalMd = readFileSync(path.resolve(__dirname, '../agents/general.md'), 'utf-8');
+    assert.match(generalMd, /\bbrowser_intercept\b/);
   } finally {
     handle.stop();
   }

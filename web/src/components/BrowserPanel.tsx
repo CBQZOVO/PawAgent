@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Plus, RotateCw, ShieldCheck, SlidersHorizontal, Square, Star, Terminal, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Check, Circle, ExternalLink, Globe, KeyRound, Link2, Loader2, Maximize2, Minimize2, Monitor, Plus, RotateCcw, RotateCw, ShieldCheck, SlidersHorizontal, Smartphone, Square, Star, Tablet, Terminal, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Attachment } from '@paw/shared';
 import { CONNECTIONS_CHANGED, CREDENTIALS_CHANGED, PLUGINS_CHANGED, getConnectionsCatalog, resolveBusinessPage } from '../api/client';
 import { selectBrowserConnectionShortcuts, upsertShortcutTab, type BrowserConnectionShortcut } from '../lib/browser-shortcuts';
@@ -15,6 +15,14 @@ import {
   upsertBrowserBookmark,
   type BrowserBookmark,
 } from '../lib/browser-bookmarks';
+import {
+  RESPONSIVE_DEVICE_ID,
+  computeViewportScale,
+  findDevicePreset,
+  getDeviceDimensions,
+  groupDevicePresets,
+  type DeviceOrientation,
+} from '../lib/browser-devices';
 import BrowserInterceptDrawer, { type InterceptDesktopApi, type InterceptState } from './BrowserInterceptDrawer';
 import BrowserConsoleDrawer, { type ConsoleDesktopApi, type ConsoleListResult } from './BrowserConsoleDrawer';
 
@@ -166,6 +174,12 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const [openingCode, setOpeningCode] = useState<string | null>(null);
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
   const [bmEditor, setBmEditor] = useState<{ id: string; title: string; url: string; justAdded: boolean } | null>(null);
+  const [deviceId, setDeviceId] = useState<string>(RESPONSIVE_DEVICE_ID);
+  const [deviceOrientation, setDeviceOrientation] = useState<DeviceOrientation>('portrait');
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const deviceMenuRef = useRef<HTMLDivElement | null>(null);
+  const bpBodyRef = useRef<HTMLDivElement | null>(null);
   const bmPopoverRef = useRef<HTMLDivElement | null>(null);
   const bmTitleInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
@@ -180,8 +194,58 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
   const listeners = useRef(new Map<string, [string, EventListener][]>());
   const active = tabs.find((t) => t.id === activeId);
   const activeBookmark = findBookmarkByUrl(bookmarks, active?.url);
+  const activePreset = findDevicePreset(deviceId);
+  const deviceGroups = groupDevicePresets();
+  const targetViewport = activePreset ? getDeviceDimensions(activePreset, deviceOrientation) : null;
+  const availableViewport = {
+    width: Math.max(0, stageSize.width - 32),
+    height: Math.max(0, stageSize.height - 32),
+  };
+  const viewportScale = targetViewport
+    ? computeViewportScale(targetViewport, availableViewport)
+    : 1;
+  const viewportScalePct = Math.round(viewportScale * 100);
 
   useEffect(() => { setAddress(active?.url ?? ''); }, [activeId, active?.url]);
+
+  // 设备切换下拉：点外部或按 Esc 自动收起
+  useEffect(() => {
+    if (!deviceMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (deviceMenuRef.current && !deviceMenuRef.current.contains(e.target as Node)) {
+        setDeviceMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDeviceMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [deviceMenuOpen]);
+
+  // 仅在启用设备预设时监听画布尺寸，计算缩放比例使大尺寸（如 1920x1080）完整适应右侧面板
+  useEffect(() => {
+    if (!activePreset) return;
+    const el = bpBodyRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      setStageSize((prev) => (
+        Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+          ? prev
+          : { width: Math.round(rect.width), height: Math.round(rect.height) }
+      ));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activePreset]);
 
   // 切换标签页或清空页面时收起书签编辑弹层
   useEffect(() => { setBmEditor(null); }, [activeId]);
@@ -895,8 +959,102 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
             <button type="button" className="bp-zoom-btn" disabled={!active?.url || activeZoomPct >= 300}
               title="放大网页内容（在网页内按 ⌘+ / Ctrl+）" aria-label="放大网页内容"
               onClick={() => adjustZoom('in')}><ZoomIn size={12} /></button>
+            {activeZoomPct !== 100 && (
+              <button
+                type="button"
+                className="bp-zoom-reset"
+                disabled={!active?.url}
+                title="一键还原网页缩放为 100%"
+                aria-label="一键还原网页缩放为 100%"
+                onClick={() => adjustZoom('reset')}
+              >
+                <RotateCcw size={11} />
+                <span>100%</span>
+              </button>
+            )}
           </div>
         )}
+        <div className="bp-device-wrap" ref={deviceMenuRef}>
+          <button
+            type="button"
+            className={'bp-nav bp-device-trigger' + (activePreset ? ' active' : '')}
+            title={activePreset && targetViewport
+              ? `设备模拟：${activePreset.name}（${targetViewport.width}×${targetViewport.height}）`
+              : '切换设备视口（手机 / 平板 / PC）'}
+            aria-label="切换设备视口"
+            aria-haspopup="menu"
+            aria-expanded={deviceMenuOpen}
+            onClick={() => setDeviceMenuOpen((v) => !v)}
+          >
+            {activePreset?.category === 'tablet'
+              ? <Tablet size={14} />
+              : activePreset?.category === 'desktop'
+                ? <Monitor size={14} />
+                : <Smartphone size={14} />}
+          </button>
+          {deviceMenuOpen && (
+            <div className="bp-device-menu" role="menu" aria-label="设备视口预设">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={!activePreset}
+                className={'bp-device-item bp-device-reset' + (!activePreset ? ' selected' : '')}
+                onClick={() => {
+                  setDeviceId(RESPONSIVE_DEVICE_ID);
+                  setDeviceOrientation('portrait');
+                  setDeviceMenuOpen(false);
+                }}
+              >
+                <span className="bp-device-item-main">
+                  <Monitor size={13} className="bp-device-item-ico" />
+                  <span className="bp-device-item-name">自适应窗口（默认）</span>
+                </span>
+                <span className="bp-device-item-meta">
+                  {!activePreset && <Check size={13} className="bp-device-check" />}
+                </span>
+              </button>
+              <div className="bp-device-list">
+                {deviceGroups.map((group) => (
+                  <div key={group.category} className="bp-device-group" role="group" aria-label={group.label}>
+                    <div className="bp-device-group-title">{group.label}</div>
+                    {group.items.map((preset) => {
+                      const selected = activePreset?.id === preset.id;
+                      const dims = selected ? getDeviceDimensions(preset, deviceOrientation) : { width: preset.width, height: preset.height };
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={'bp-device-item' + (selected ? ' selected' : '')}
+                          onClick={() => {
+                            setDeviceId(preset.id);
+                            setDeviceOrientation('portrait');
+                            setDeviceMenuOpen(false);
+                          }}
+                        >
+                          <span className="bp-device-item-main">
+                            {preset.category === 'tablet'
+                              ? <Tablet size={12} className="bp-device-item-ico" />
+                              : preset.category === 'desktop'
+                                ? <Monitor size={12} className="bp-device-item-ico" />
+                                : <Smartphone size={12} className="bp-device-item-ico" />}
+                            <span className="bp-device-item-name">{preset.name}</span>
+                            {preset.note && <span className="bp-device-item-note">{preset.note}</span>}
+                          </span>
+                          <span className="bp-device-item-meta">
+                            <span className="bp-device-item-dim">{dims.width}×{dims.height}</span>
+                            {selected && <Check size={12} className="bp-device-check" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
         <button type="button" className="bp-nav" title="在系统浏览器打开" aria-label="在系统浏览器打开"
           disabled={!active?.url} onClick={openExternal}><ExternalLink size={13} /></button>
       </form>
@@ -959,7 +1117,48 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
       {harNotice && (
         <div className={'bp-har-notice ' + harNotice.kind} role="status">{harNotice.text}</div>
       )}
-      <div className="bp-body">
+      {activePreset && targetViewport && (
+        <div className="bp-device-bar" role="status" aria-label="当前设备视口">
+          <span className="bp-device-bar-name">
+            {activePreset.category === 'tablet'
+              ? <Tablet size={12} />
+              : activePreset.category === 'desktop'
+                ? <Monitor size={12} />
+                : <Smartphone size={12} />}
+            <span>{activePreset.name}</span>
+          </span>
+          <span className="bp-device-bar-dim">{targetViewport.width} × {targetViewport.height}</span>
+          {viewportScalePct < 100 && (
+            <span className="bp-device-bar-scale" title="视口大于当前面板，已自动等比缩放显示">
+              缩放 {viewportScalePct}%
+            </span>
+          )}
+          {activePreset.rotatable && (
+            <button
+              type="button"
+              className="bp-device-bar-btn"
+              title={deviceOrientation === 'portrait' ? '切换为横屏' : '切换为竖屏'}
+              onClick={() => setDeviceOrientation((o) => (o === 'portrait' ? 'landscape' : 'portrait'))}
+            >
+              <RotateCw size={11} />
+              <span>{deviceOrientation === 'portrait' ? '横屏' : '竖屏'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="bp-device-bar-btn reset"
+            title="恢复自适应窗口"
+            onClick={() => {
+              setDeviceId(RESPONSIVE_DEVICE_ID);
+              setDeviceOrientation('portrait');
+            }}
+          >
+            <X size={11} />
+            <span>恢复自适应</span>
+          </button>
+        </div>
+      )}
+      <div className={'bp-body' + (activePreset ? ' device-mode' : '')} ref={bpBodyRef}>
         {tabs.length === 0 && (
           <div className="bp-home">
             <Globe size={34} strokeWidth={1.2} />
@@ -969,21 +1168,43 @@ export default function BrowserPanel({ request, width, full = false, onToggleFul
           </div>
         )}
         {/* 所有 Tab 常驻 DOM：只隐藏非当前页，切换不卸载，页面状态/登录态/滚动位置都保留 */}
-        {tabs.map((t) => (
-          <div key={t.id} className="bp-view-pane" style={{ display: t.id === activeId ? 'flex' : 'none' }}>
-            {!t.url ? (
-              <div className="bp-home">
-                <Globe size={30} strokeWidth={1.2} />
-                <p>新标签页</p>
-                {renderHomeShortcuts()}
-              </div>
-            ) : isDesktop ? (
-              <WebviewPane id={t.id} bind={bindWebview} partition={t.partition} />
-            ) : (
-              <iframe key={`${t.id}:${reloadSeq[t.id] || 0}`} className="bp-view" src={t.url} title={t.title} />
-            )}
-          </div>
-        ))}
+        {tabs.map((t) => {
+          const useFrame = !!activePreset && !!targetViewport && !!t.url;
+          const frameStyle = useFrame && targetViewport ? {
+            width: Math.round(targetViewport.width * viewportScale),
+            height: Math.round(targetViewport.height * viewportScale),
+          } : undefined;
+          const innerStyle = useFrame && targetViewport ? {
+            width: targetViewport.width,
+            height: targetViewport.height,
+            ...(viewportScale < 1 ? { transform: `scale(${viewportScale})`, transformOrigin: 'top left' } : {}),
+          } : undefined;
+          return (
+            <div
+              key={t.id}
+              className={'bp-view-pane' + (useFrame ? ' device-mode' : '')}
+              style={{ display: t.id === activeId ? 'flex' : 'none' }}
+            >
+              {!t.url ? (
+                <div className="bp-home">
+                  <Globe size={30} strokeWidth={1.2} />
+                  <p>新标签页</p>
+                  {renderHomeShortcuts()}
+                </div>
+              ) : (
+                <div className={useFrame ? 'bp-device-frame' : 'bp-device-passthrough'} style={frameStyle}>
+                  <div className={useFrame ? 'bp-device-inner' : 'bp-device-passthrough'} style={innerStyle}>
+                    {isDesktop ? (
+                      <WebviewPane id={t.id} bind={bindWebview} partition={t.partition} />
+                    ) : (
+                      <iframe key={`${t.id}:${reloadSeq[t.id] || 0}`} className="bp-view" src={t.url} title={t.title} />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
       {canIntercept && interceptOpen && active?.url && desktop() && (
         <BrowserInterceptDrawer

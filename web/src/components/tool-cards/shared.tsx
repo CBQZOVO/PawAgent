@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Brain, Camera, Check, Code2, Copy, Database, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, ScrollText, Table2, Terminal, Trash2 } from 'lucide-react';
+import { Brain, Camera, Check, Code2, Copy, Database, FileCode2, FileDiff, FilePlus2, FileSearch, FileText, GitBranch, GitCommit, Globe2, History, ScrollText, SlidersHorizontal, Table2, Terminal, Trash2 } from 'lucide-react';
 import type { ToolView } from '@paw/shared';
 import { parseUnifiedDiff, type DiffLine } from '../../lib/diff';
 import { containsMermaidBlock } from '../../lib/markdown-mermaid';
@@ -204,6 +204,7 @@ export const TOOL_ICONS: Record<string, typeof FileText> = {
   browser_act: Globe2,
   browser_network: Globe2,
   browser_console: Globe2,
+  browser_intercept: SlidersHorizontal,
   memory_save: Brain,
   memory_search: Brain,
   memory_delete: Brain,

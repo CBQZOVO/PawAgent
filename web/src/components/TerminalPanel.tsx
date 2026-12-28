@@ -191,20 +191,31 @@ const themeObserver = new MutationObserver(() => {
 });
 themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-editor-theme'] });
 
-/** 已处理过的「在此打开终端」请求 token（模块级持久化，面板收起再展开不会漏建或重放） */
+/** 已处理过的「新建终端」请求 token（模块级持久化，面板收起再展开不会漏建或重放） */
 let handledCreateToken = 0;
 
 /**
- * IDE 内置终端面板：真实交互式 shell（PTY），命令全放开、不做任何限制。
+ * IDE / ADE 内置终端面板：真实交互式 shell（PTY），命令全放开、不做任何限制。
  * 多标签、可重连、随 GitHub 主题换色；收起面板不杀会话，展开原样接回。
  */
-export default function TerminalPanel({ cwd, onClose, height, onResize, createToken = 0 }: {
+export default function TerminalPanel({
+  cwd,
+  onClose,
+  height = 260,
+  onResize,
+  createToken = 0,
+  side = false,
+  width,
+}: {
   cwd: string | null;
   onClose: () => void;
-  height: number;
-  onResize: (h: number) => void;
-  /** 递增即新开一个终端会话，用当前 cwd（文件树「在此打开终端」） */
+  height?: number;
+  onResize?: (h: number) => void;
+  /** 递增即新开一个终端会话，用当前 cwd（文件树「在此打开终端」或 Ctrl+Shift+` 新建 Tab） */
   createToken?: number;
+  /** true 时作为右侧分栏面板渲染（宽度由宿主控制，不显示顶部高度拖拽条） */
+  side?: boolean;
+  width?: number;
 }) {
   const [, forceRender] = useState(0);
   const bump = useCallback(() => forceRender((n) => n + 1), []);
@@ -226,6 +237,11 @@ export default function TerminalPanel({ cwd, onClose, height, onResize, createTo
     const s = createSession(cwdRef.current);
     setActiveId(s.id);
     bump();
+    requestAnimationFrame(() => {
+      try { s.fit.fit(); } catch { /* 布局未就绪 */ }
+      sendResize(s);
+      s.term.focus();
+    });
   }, [createToken, bump]);
 
   // 订阅会话状态变化（连接中/已连接/断开/错误消息）
@@ -272,7 +288,7 @@ export default function TerminalPanel({ cwd, onClose, height, onResize, createTo
     document.body.classList.add('paw-resizing-v');
     const move = (ev: MouseEvent) => {
       last = Math.round(Math.min(window.innerHeight - 220, Math.max(140, startH + (startY - ev.clientY))));
-      onResize(last);
+      onResize?.(last);
     };
     const up = () => {
       dragCleanupRef.current?.();
@@ -289,8 +305,11 @@ export default function TerminalPanel({ cwd, onClose, height, onResize, createTo
   };
 
   return (
-    <div className="term-panel" style={{ height, flexBasis: height }}>
-      <div className="term-grip" title="拖动调整终端高度" onMouseDown={onGripDown} />
+    <div
+      className={'term-panel' + (side ? ' term-panel-side' : '')}
+      style={side ? { width, flexBasis: width } : { height, flexBasis: height }}
+    >
+      {!side && <div className="term-grip" title="拖动调整终端高度" onMouseDown={onGripDown} />}
       <div className="term-bar">
         <div className="term-tabs">
           {list.map((s) => (

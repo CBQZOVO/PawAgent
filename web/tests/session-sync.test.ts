@@ -600,7 +600,10 @@ test('回归：BrowserPanel 工具栏支持独立网页缩放并同步缩放百�
   assert.match(src, /const canZoom = isDesktop && typeof desktop\(\)\?\.browserZoom === 'function'/);
   assert.match(src, /bridge\.onBrowserZoom/);
   assert.match(src, /className="bp-zoom-group"/);
+  assert.match(src, /className="bp-zoom-reset"/);
+  assert.match(src, /一键还原网页缩放为 100%/);
   assert.match(css, /\.bp-zoom-group\s*\{/);
+  assert.match(css, /\.bp-zoom-reset\s*\{/);
 });
 
 // 回归：子代理运行中点击折叠按钮必须能收起卡片

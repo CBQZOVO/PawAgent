@@ -44,6 +44,8 @@ import ModeMenu from './components/ModeMenu';
 import BackgroundTasks from './components/BackgroundTasks';
 import Tips from './components/Tips';
 import BrowserPanel, { normalizeBrowserUrl } from './components/BrowserPanel';
+import TerminalPanel from './components/TerminalPanel';
+import { isNewTerminalShortcut, nextTerminalCreateToken } from './lib/terminal-shortcut';
 import WidgetPanel from './components/WidgetPanel';
 import type { WidgetHostApi } from './components/WidgetFrame';
 import { useColumnResize, storedWidth } from './hooks/useColumnResize';
@@ -275,6 +277,25 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   const [taskPanel, setTaskPanel] = useState(false);
   /** Agent 模式右侧文件预览面板开关 */
   const [filePanelOpen, setFilePanelOpen] = useState(false);
+  /** ADE 模式右侧终端面板开关与新建 Tab token（与 BrowserPanel / 文件预览共用右侧区域） */
+  const [adeTermOpen, setAdeTermOpen] = useState(false);
+  const [adeTermCreateToken, setAdeTermCreateToken] = useState(0);
+  const adeTermW = () => storedWidth('paw-ade-term-width', 560, 360, 2400);
+  const [adeTermWidth, setAdeTermWidth] = useState(adeTermW);
+  const adeTermResize = useColumnResize(adeTermWidth, setAdeTermWidth, {
+    min: 360,
+    max: () => Math.max(360, window.innerWidth - 340),
+    storeKey: 'paw-ade-term-width',
+    defaultWidth: 560,
+    invert: true,
+  });
+  const openAdeTerminalNewTab = useCallback(() => {
+    setBrowserOpen(false);
+    setFilePanelOpen(false);
+    setWidgetPanel(null);
+    setAdeTermOpen(true);
+    setAdeTermCreateToken(nextTerminalCreateToken());
+  }, []);
   /** 点消息里的附件卡片：请求预览某个附件（id 变化触发） */
   const [previewRequest, setPreviewRequest] = useState<{ id: number; attachment?: Attachment; path?: string } | null>(null);
   /** 内置浏览器：点回答链接自动打开；与文件预览共用右侧区域，不同时开。
@@ -709,6 +730,19 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     window.addEventListener('keydown', onFindKey);
     return () => window.removeEventListener('keydown', onFindKey);
   }, [page, openChatFind]);
+
+  // ADE 模式右侧终端快捷键：Ctrl+Shift+` / Cmd+Shift+`，每次按键多弹出一个 Terminal Tab（焦点在终端内也生效）
+  useEffect(() => {
+    const onNewTermKey = (e: KeyboardEvent) => {
+      if (mode === 'ide' || page !== 'chat') return;
+      if (!isNewTerminalShortcut(e)) return;
+      if (document.querySelector('.modal-backdrop, .trace-backdrop')) return;
+      e.preventDefault();
+      openAdeTerminalNewTab();
+    };
+    window.addEventListener('keydown', onNewTermKey);
+    return () => window.removeEventListener('keydown', onNewTermKey);
+  }, [mode, page, openAdeTerminalNewTab]);
 
   // 空会话的显式工作区：顶部新会话=null；工作区 + =该工作区；null=未指定（沿用当前工作区）
   const nextWorkspaceRef = useRef<{ value: string | null } | null>(null);
@@ -2761,8 +2795,26 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
                   if (!filePanelOpen) setPreviewRequest(null);
                   setFilePanelOpen((v) => !v);
                   setBrowserOpen(false);
+                  setAdeTermOpen(false);
                 }}>
                 <Eye size={15} />
+              </button>
+            </Tips>
+          )}
+          {mode !== 'ide' && (
+            <Tips label={adeTermOpen ? '收起终端（会话保留，Ctrl+Shift+` 新建 Tab）' : '打开终端（Ctrl+Shift+` 新建 Tab）'}>
+              <button className={'topbar-icon' + (adeTermOpen ? ' active' : '')} aria-label="右侧终端"
+                onClick={() => {
+                  setAdeTermOpen((v) => {
+                    if (!v) {
+                      setBrowserOpen(false);
+                      setFilePanelOpen(false);
+                      setWidgetPanel(null);
+                    }
+                    return !v;
+                  });
+                }}>
+                <SquareTerminal size={15} />
               </button>
             </Tips>
           )}
@@ -3091,6 +3143,18 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
               onAddRef={(a) => { addRefs([a]); focusRef.current?.focus(); }}
               previewRequest={previewRequest} width={panelW} onPreviewHtml={previewHtmlFile}
               onClosePanel={() => { setFilePanelOpen(false); setPreviewRequest(null); }} />
+          </>
+        )}
+        {mode !== 'ide' && adeTermOpen && !browserOpen && !widgetPanel && !filePanelOpen && (
+          <>
+            <div className="col-resizer browser-resizer" title="拖动调整终端宽度（双击还原）" {...adeTermResize} />
+            <TerminalPanel
+              side
+              cwd={active?.workspace || ideRoot || null}
+              width={adeTermWidth}
+              createToken={adeTermCreateToken}
+              onClose={() => setAdeTermOpen(false)}
+            />
           </>
         )}
         </div>

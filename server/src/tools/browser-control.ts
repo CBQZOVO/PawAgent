@@ -1,4 +1,4 @@
-// 内置浏览器 CDP 控制工具：browser_snapshot / browser_screenshot / browser_act / browser_network / browser_console。
+// 内置浏览器 CDP 控制工具：browser_snapshot / browser_screenshot / browser_act / browser_network / browser_console / browser_intercept。
 // 通过桌面端 Electron 主进程写入的 ~/.paw/browser-bridge.json 与本机回环桥通信，
 // 直接操控右侧内置浏览器（自动复用 SSO 登录态），支持 DOM 快照、页面截图、交互操作、抓包与控制台排错。
 import { readFile, stat } from 'node:fs/promises';
@@ -135,6 +135,41 @@ export const BROWSER_CONTROL_SCHEMAS: ToolSchema[] = [
         tab_id: { type: 'number', description: 'Optional tab ID (defaults to active tab)' },
         summary: { type: 'string', description: '用简体中文简述查看控制台日志的目的，20字以内' },
       },
+    },
+  },
+  {
+    name: 'browser_intercept',
+    description: 'API testing & packet interception tool for Paw\'s built-in desktop browser (reuses the page\'s authenticated/SSO session and cookies via CDP Fetch & in-page fetch). Actions: state (get current rules, hit counts, paused packets), config (toggle manual breakpoint interception, stage, url_filter), set_rules (replace automatic rules for mock/modify_response/modify_request with json_patch or replace bodyMode), resolve (continue/drop a paused request with optional edits), release_all (continue all paused requests), list_requests (list recent XHR/Fetch requests), request_detail (inspect editable headers/body/response of a captured request), replay (send a modified API request inside the page context with credentials: include for live API testing).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['state', 'config', 'set_rules', 'resolve', 'release_all', 'list_requests', 'request_detail', 'replay'],
+          description: 'Intercept / API testing action to execute',
+        },
+        enabled: { type: 'boolean', description: 'Enable or disable manual breakpoint interception (for action=config)' },
+        stage: { type: 'string', enum: ['request', 'response', 'both'], description: 'Interception stage (for action=config)' },
+        url_filter: { type: 'string', description: 'Substring or * wildcard URL filter (for action=config or action=list_requests)' },
+        rules: {
+          type: 'array',
+          description: 'Automatic intercept/mock rules (for action=set_rules). Each rule: { id?, name?, enabled?, method?, urlPattern, action: "mock"|"modify_response"|"modify_request", statusCode?, bodyMode?: "json_patch"|"replace", body?, headers? | headersText? }',
+          items: { type: 'object' },
+        },
+        request_id: { type: 'string', description: 'Target requestId (for action=resolve or action=request_detail)' },
+        resolve_action: { type: 'string', enum: ['continue', 'drop'], description: 'Whether to continue or drop the paused request (for action=resolve, default continue)' },
+        method: { type: 'string', description: 'HTTP method (for action=replay or action=resolve)' },
+        url: { type: 'string', description: 'Target request URL (for action=replay or action=resolve)' },
+        headers: { type: 'object', description: 'Optional request/response headers as a key-value map (alternative to headers_text)' },
+        headers_text: { type: 'string', description: 'Optional headers in "Key: Value" lines (for action=replay or action=resolve)' },
+        body: { description: 'Optional request/response body as string or JSON object (for action=replay or action=resolve)' },
+        status_code: { type: 'number', description: 'Optional HTTP status code override (for action=resolve on response stage)' },
+        clear: { type: 'boolean', description: 'Clear captured request history (for action=list_requests)' },
+        limit: { type: 'number', description: 'Max recent requests to list (for action=list_requests, default 50, max 100)' },
+        tab_id: { type: 'number', description: 'Optional tab ID (defaults to active tab)' },
+        summary: { type: 'string', description: '用简体中文简述改包或接口测试目的，20字以内' },
+      },
+      required: ['action'],
     },
   },
 ];
@@ -288,6 +323,10 @@ export async function executeBrowserControl(
   }
   if (name === 'browser_console') {
     const data = await callBrowserBridge('/console', payload, signal, bridgeOverride);
+    return JSON.stringify(data, null, 2);
+  }
+  if (name === 'browser_intercept') {
+    const data = await callBrowserBridge('/intercept', payload, signal, bridgeOverride);
     return JSON.stringify(data, null, 2);
   }
   throw new Error(`Unknown browser control tool: ${name}`);

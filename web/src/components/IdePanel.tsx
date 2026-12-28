@@ -14,6 +14,7 @@ import MarkdownPreview from './MarkdownPreview';
 import ContextMenu, { type CtxItem } from './ContextMenu';
 import CodeEditor from './CodeEditor';
 import TerminalPanel from './TerminalPanel';
+import { isNewTerminalShortcut, nextTerminalCreateToken } from '../lib/terminal-shortcut';
 import Tips from './Tips';
 
 type EditorTheme = 'light' | 'dark';
@@ -1002,6 +1003,14 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
   keyHandlerRef.current = (e: KeyboardEvent) => {
     // 弹窗打开时不让 IDE 快捷键在背后关标签 / 切终端
     if (document.querySelector('.modal-backdrop, .trace-backdrop')) return;
+    // Ctrl+Shift+` / Cmd+Shift+`：与 VS Code / Agy 一致，焦点在终端内也直接弹出新终端 Tab
+    if (isNewTerminalShortcut(e)) {
+      e.preventDefault();
+      setTermOpen(true);
+      localStorage.setItem(TERM_OPEN_KEY, '1');
+      setTermCreateToken(nextTerminalCreateToken());
+      return;
+    }
     if (searchOpen && e.key === 'Escape') { e.preventDefault(); setSearchOpen(false); return; }
     const target = e.target as HTMLElement | null;
     if (target?.closest('.xterm')) return;

@@ -156,9 +156,13 @@ export function resolveBin(name: string): string {
 }
 
 export function buildShellEnv(): NodeJS.ProcessEnv {
+  // 剔除 Paw 自身服务注入的内部 PORT（如桌面端 main.cjs 设置的 PORT=8787），
+  // 避免用户在内置终端或 run_command 启动 dev 脚本（如 PORT="${PORT:-5298}"）时被串端口。
+  const base: NodeJS.ProcessEnv = { ...process.env };
+  delete base.PORT;
   const isWin = process.platform === 'win32';
-  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
-  const raw = process.env[pathKey] || (isWin ? '' : '/usr/bin:/bin:/usr/sbin:/sbin');
+  const pathKey = Object.keys(base).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  const raw = base[pathKey] || (isWin ? '' : '/usr/bin:/bin:/usr/sbin:/sbin');
   const parts = raw.split(path.delimiter).filter(Boolean);
   const seen = new Set(isWin ? parts.map((p) => p.toLowerCase()) : parts);
   const hasDir = (d: string) => seen.has(isWin ? d.toLowerCase() : d);
@@ -170,7 +174,7 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
   ];
   const missing = extraDirs.filter((d) => !hasDir(d) && existsSync(d));
   if (!missing.length && parts.some((d) => /conda|anaconda|miniconda|miniforge/i.test(d))) {
-    return withWindowsUtf8Env(process.env);
+    return withWindowsUtf8Env(base);
   }
 
   let insertAt = 0;
@@ -185,9 +189,9 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
       if (existsSync(b) && !hasDir(b)) toInsert.unshift(b);
     }
   }
-  if (!toInsert.length) return withWindowsUtf8Env(process.env);
+  if (!toInsert.length) return withWindowsUtf8Env(base);
   const merged = [...parts.slice(0, insertAt), ...toInsert, ...parts.slice(insertAt)];
-  return withWindowsUtf8Env({ ...process.env, [pathKey]: merged.join(path.delimiter) });
+  return withWindowsUtf8Env({ ...base, [pathKey]: merged.join(path.delimiter) });
 }
 
 interface Job {

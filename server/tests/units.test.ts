@@ -595,6 +595,18 @@ test('回归：buildShellEnv 补齐 PNPM_HOME 与 GOPATH 工具目录避免 GUI 
   }
 });
 
+test('回归：buildShellEnv 不将 Paw 自身 PORT 泄漏给内置终端或子进程，避免串端口', () => {
+  const oldPort = process.env.PORT;
+  try {
+    process.env.PORT = '8787';
+    const childEnv = buildShellEnv();
+    assert.equal(childEnv.PORT, undefined, '子进程环境不应继承 Paw 服务端口 PORT');
+    assert.equal(process.env.PORT, '8787', '不应修改当前 Paw server 进程自身的 process.env.PORT');
+  } finally {
+    if (oldPort === undefined) delete process.env.PORT; else process.env.PORT = oldPort;
+  }
+});
+
 const tmp = await mkdtemp(path.join(tmpdir(), 'paw-tools-'));
 
 await atest('write_file：创建文件（自动建父目录）', async () => {
