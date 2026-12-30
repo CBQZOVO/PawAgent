@@ -51,6 +51,24 @@ export function getEnvPath(env: NodeJS.ProcessEnv): string {
   return key ? (env[key] || '') : '';
 }
 
+/** 收集 Windows 上 PowerShell 7（pwsh.exe）常见安装路径（Path / MSI / Scoop / dotnet tool / Store） */
+export function getWindowsPwshCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+  const pathDirs = getEnvPath(env).split(';').filter(Boolean);
+  const candidates = [
+    ...pathDirs.map((d) => path.win32.join(d, 'pwsh.exe')),
+    ...(env.ProgramFiles ? [path.win32.join(env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe')] : []),
+    ...(env['ProgramFiles(x86)'] ? [path.win32.join(env['ProgramFiles(x86)'], 'PowerShell', '7', 'pwsh.exe')] : []),
+    ...(env.LOCALAPPDATA ? [path.win32.join(env.LOCALAPPDATA, 'Microsoft', 'PowerShell', '7', 'pwsh.exe')] : []),
+    ...(env.USERPROFILE ? [
+      path.win32.join(env.USERPROFILE, '.dotnet', 'tools', 'pwsh.exe'),
+      path.win32.join(env.USERPROFILE, 'scoop', 'apps', 'pwsh', 'current', 'pwsh.exe'),
+    ] : []),
+    // pwsh.exe 仅在 Microsoft Store 实际安装 PowerShell 7 后才会出现在 WindowsApps
+    ...(env.LOCALAPPDATA ? [path.win32.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'pwsh.exe')] : []),
+  ];
+  return [...new Set(candidates)];
+}
+
 /** 探测 Windows 上可用的 PowerShell（优先 PowerShell 7 pwsh.exe，其次系统自带 powershell.exe） */
 export function resolveWindowsPowerShell(opts: {
   env?: NodeJS.ProcessEnv;
@@ -60,12 +78,7 @@ export function resolveWindowsPowerShell(opts: {
   const check = opts.exists ?? existsSync;
   const pathDirs = getEnvPath(env).split(';').filter(Boolean);
 
-  const pwshCandidates = [
-    ...pathDirs.map((d) => path.win32.join(d, 'pwsh.exe')),
-    ...(env.ProgramFiles ? [path.win32.join(env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe')] : []),
-    ...(env['ProgramFiles(x86)'] ? [path.win32.join(env['ProgramFiles(x86)'], 'PowerShell', '7', 'pwsh.exe')] : []),
-  ];
-  for (const p of pwshCandidates) {
+  for (const p of getWindowsPwshCandidates(env)) {
     try { if (check(p)) return { exe: p, isPwsh: true }; } catch { /* 忽略不可访问目录 */ }
   }
 

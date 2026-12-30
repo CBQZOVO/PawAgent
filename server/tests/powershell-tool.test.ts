@@ -87,6 +87,39 @@ await test('findPowerShellBin 支持 Windows 11 默认 5.1 与 PowerShell 7 切�
     }),
     /PowerShell 7/,
   );
+
+  // PowerShell 7 扩展安装路径：Scoop / dotnet global tool / Microsoft Store
+  const scoopPwsh = 'C:\\Users\\demo\\scoop\\apps\\pwsh\\current\\pwsh.exe';
+  assert.deepEqual(
+    await findPowerShellBin({
+      platform: 'win32',
+      version: '7',
+      env: { Path: 'C:\\Windows\\System32', USERPROFILE: 'C:\\Users\\demo' },
+      isFile: async (p) => p === scoopPwsh,
+    }),
+    { exe: scoopPwsh, isPwsh: true },
+  );
+
+  const storePwsh = 'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe';
+  assert.deepEqual(
+    await findPowerShellBin({
+      platform: 'win32',
+      version: '7',
+      env: { Path: 'C:\\Windows\\System32', LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local' },
+      isFile: async (p) => p === storePwsh,
+    }),
+    { exe: storePwsh, isPwsh: true },
+  );
+
+  // macOS/Linux 下 GUI PATH 不含 Homebrew 目录时仍能探测到 /opt/homebrew/bin/pwsh
+  assert.deepEqual(
+    await findPowerShellBin({
+      platform: 'darwin',
+      env: { PATH: '/usr/bin:/bin' },
+      isFile: async (p) => p === '/opt/homebrew/bin/pwsh',
+    }),
+    { exe: '/opt/homebrew/bin/pwsh', isPwsh: true },
+  );
 });
 
 await test('主路径：executeRunPowerShell 生成临时 UTF-8 BOM 脚本并透传参数，报错时清洗脚本路径', async () => {

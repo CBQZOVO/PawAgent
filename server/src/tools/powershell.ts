@@ -9,7 +9,7 @@ import type { ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
 import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { buildShellEnv } from './background.js';
-import { PS_UTF8_PRELUDE, getEnvPath } from './win-shell.js';
+import { PS_UTF8_PRELUDE, getEnvPath, getWindowsPwshCandidates } from './win-shell.js';
 import { getWorkspaceRoot, resolveToolPath } from '../workspace.js';
 
 export type PowerShellRunner = (
@@ -83,11 +83,7 @@ export async function findPowerShellBin(opts: {
 
   if (isWin) {
     const pathDirs = getEnvPath(env).split(';').filter(Boolean);
-    const pwshCandidates = [
-      ...pathDirs.map((d) => path.win32.join(d, 'pwsh.exe')),
-      ...(env.ProgramFiles ? [path.win32.join(env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe')] : []),
-      ...(env['ProgramFiles(x86)'] ? [path.win32.join(env['ProgramFiles(x86)'], 'PowerShell', '7', 'pwsh.exe')] : []),
-    ];
+    const pwshCandidates = getWindowsPwshCandidates(env);
     const sysRoot = env.SystemRoot || env.WINDIR || 'C:\\Windows';
     const winPsCandidates = [
       path.win32.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -113,8 +109,14 @@ export async function findPowerShellBin(opts: {
     throw new Error('Windows PowerShell 5.1 仅在 Windows 上可用；当前系统请使用 version="auto" 或 "7"（pwsh）');
   }
   const pathDirs = getEnvPath(env).split(':').filter(Boolean);
-  for (const dir of pathDirs) {
-    const candidate = path.posix.join(dir, 'pwsh');
+  const posixCandidates = [
+    ...pathDirs.map((dir) => path.posix.join(dir, 'pwsh')),
+    '/opt/homebrew/bin/pwsh',
+    '/usr/local/bin/pwsh',
+    '/usr/bin/pwsh',
+    '/snap/bin/pwsh',
+  ];
+  for (const candidate of [...new Set(posixCandidates)]) {
     if (await checkFile(candidate)) return { exe: candidate, isPwsh: true };
   }
   throw new Error('找不到 PowerShell 解释器（pwsh）：当前非 Windows 系统请先安装 PowerShell 7');
@@ -201,8 +203,8 @@ export async function executeRunPowerShell(
       '-NoLogo',
       '-NoProfile',
       '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
+      // -ExecutionPolicy 仅在 Windows 有效；非 Windows 上 pwsh 不需要该参数
+      ...(process.platform === 'win32' ? ['-ExecutionPolicy', 'Bypass'] : []),
       '-File',
       tmpFile,
       ...scriptArgs,
