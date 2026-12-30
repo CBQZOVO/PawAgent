@@ -8,6 +8,7 @@ import type { ToolSchema } from '@paw/kernel';
 import type { ToolProgress } from '@paw/shared';
 import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { buildShellEnv } from './background.js';
+import { getEnvPath } from './win-shell.js';
 import { getWorkspaceRoot, resolveToolPath } from '../workspace.js';
 
 export const RUN_PYTHON_SCHEMA: ToolSchema = {
@@ -54,32 +55,69 @@ async function isFile(p: string): Promise<boolean> {
   try { return (await stat(p)).isFile(); } catch { return false; }
 }
 
-/** 按优先级定位 Python 解释器：工作区 .venv / venv → PATH 中的 python3 / python */
-export async function findPythonBin(cwd: string): Promise<string> {
-  const isWin = process.platform === 'win32';
+const WIN_APPS_RE = /[\\/]microsoft[\\/]windowsapps(?:[\\/]|$)/i;
+
+/**
+ * 按优先级定位 Python 解释器：
+ * - POSIX：工作区 .venv / venv → PATH 中的 python3 / python
+ * - Windows：工作区 .venv / venv → Path 中的 python.exe / py.exe（跳过 Microsoft\WindowsApps 占位 stub，最后才兜底）
+ *   注意：buildShellEnv() 返回普通对象，Windows 下键名通常是 Path/path，不能直接读 env.PATH。
+ */
+export async function findPythonBin(
+  cwd: string,
+  opts: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    isFile?: (p: string) => Promise<boolean>;
+  } = {},
+): Promise<string> {
+  const platform = opts.platform ?? process.platform;
+  const isWin = platform === 'win32';
+  const pathLib = isWin ? path.win32 : path.posix;
+  const delim = isWin ? ';' : ':';
+  const checkFile = opts.isFile ?? isFile;
+
   const venvCandidates = isWin
     ? [
-        path.join(cwd, '.venv', 'Scripts', 'python.exe'),
-        path.join(cwd, 'venv', 'Scripts', 'python.exe'),
+        pathLib.join(cwd, '.venv', 'Scripts', 'python.exe'),
+        pathLib.join(cwd, 'venv', 'Scripts', 'python.exe'),
       ]
     : [
-        path.join(cwd, '.venv', 'bin', 'python3'),
-        path.join(cwd, '.venv', 'bin', 'python'),
-        path.join(cwd, 'venv', 'bin', 'python3'),
-        path.join(cwd, 'venv', 'bin', 'python'),
+        pathLib.join(cwd, '.venv', 'bin', 'python3'),
+        pathLib.join(cwd, '.venv', 'bin', 'python'),
+        pathLib.join(cwd, 'venv', 'bin', 'python3'),
+        pathLib.join(cwd, 'venv', 'bin', 'python'),
       ];
 
   for (const candidate of venvCandidates) {
-    if (await isFile(candidate)) return candidate;
+    if (await checkFile(candidate)) return candidate;
   }
 
-  const env = buildShellEnv();
-  const pathDirs = (env.PATH || '').split(path.delimiter).filter(Boolean);
-  const names = isWin ? ['python.exe', 'python3.exe', 'py.exe'] : ['python3', 'python'];
-  for (const name of names) {
+  const env = opts.env ?? buildShellEnv();
+  const pathDirs = getEnvPath(env).split(delim).filter(Boolean);
+  if (isWin) {
+    const realDirs = pathDirs.filter((d) => !WIN_APPS_RE.test(d));
+    const stubDirs = pathDirs.filter((d) => WIN_APPS_RE.test(d));
+    for (const name of ['python.exe', 'py.exe', 'python3.exe']) {
+      for (const dir of realDirs) {
+        const candidate = pathLib.join(dir, name);
+        if (await checkFile(candidate)) return candidate;
+      }
+    }
+    // 仅在没有真实 python.exe / py.exe 时才回退到 WindowsApps（例如纯 Microsoft Store 安装）
+    for (const name of ['python.exe', 'python3.exe']) {
+      for (const dir of stubDirs) {
+        const candidate = pathLib.join(dir, name);
+        if (await checkFile(candidate)) return candidate;
+      }
+    }
+    throw new Error('找不到 Python 解释器（python.exe / py.exe）：请先安装 Python 或将其加入 Path');
+  }
+
+  for (const name of ['python3', 'python']) {
     for (const dir of pathDirs) {
-      const candidate = path.join(dir, name);
-      if (await isFile(candidate)) return candidate;
+      const candidate = pathLib.join(dir, name);
+      if (await checkFile(candidate)) return candidate;
     }
   }
 

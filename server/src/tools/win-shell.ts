@@ -33,6 +33,24 @@ export function encodePowerShellCommand(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
+/**
+ * 大小写不敏感地查找环境变量里的 PATH 键名。
+ * Windows 上 process.env 是大小写不敏感代理，但 `{ ...process.env }` 展开成普通对象后
+ * 通常只保留 `Path` 或 `path`；直接读 `env.PATH` 会得到 undefined。
+ */
+export function getEnvPathKey(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return Object.keys(env).find((k) => k.toLowerCase() === 'path') || (platform === 'win32' ? 'Path' : 'PATH');
+}
+
+/** 大小写不敏感地读取环境变量中的 PATH 值（兼容普通对象与 process.env）。 */
+export function getEnvPath(env: NodeJS.ProcessEnv): string {
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path');
+  return key ? (env[key] || '') : '';
+}
+
 /** 探测 Windows 上可用的 PowerShell（优先 PowerShell 7 pwsh.exe，其次系统自带 powershell.exe） */
 export function resolveWindowsPowerShell(opts: {
   env?: NodeJS.ProcessEnv;
@@ -40,8 +58,7 @@ export function resolveWindowsPowerShell(opts: {
 } = {}): PowerShellResolution {
   const env = opts.env ?? process.env;
   const check = opts.exists ?? existsSync;
-  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
-  const pathDirs = (env[pathKey] || '').split(';').filter(Boolean);
+  const pathDirs = getEnvPath(env).split(';').filter(Boolean);
 
   const pwshCandidates = [
     ...pathDirs.map((d) => path.win32.join(d, 'pwsh.exe')),

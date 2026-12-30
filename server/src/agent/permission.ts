@@ -61,7 +61,7 @@ const FORCE_ASK_TOOLS = new Set([
   'k8s_cp', 'k8s_context', 'k8s_scale', 'k8s_rollout', 'k8s_set_env',
 ]);
 /** 无法静态判定副作用的工具与 Git 推送/回滚不能进跨工作区全局白名单；按工作区放行请写入 workspace-permissions.json */
-const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'sql_query', 'browser_act', 'call_api', 'http_request', 'git_push', 'git_revert']);
+const GLOBAL_FORBIDDEN_TOOLS = new Set(['run_command', 'run_python', 'run_powershell', 'sql_query', 'browser_act', 'call_api', 'http_request', 'git_push', 'git_revert']);
 /** 这些工具不能通过 allow_session 整工具常驻放行，确认卡上提供按工作区细粒度规则放行或单次允许 */
 const NO_SESSION_ALLOW_TOOLS = new Set(['run_command', 'call_api', 'http_request', 'browser_act', ...FORCE_ASK_TOOLS]);
 
@@ -280,7 +280,7 @@ export function evaluateToolPermissionVerdict(
   }
 
   const injectedCreds = extractCredentialCodes(args);
-  const injectsCredIntoShell = (name === 'run_command' || name === 'run_python') && injectedCreds.length > 0;
+  const injectsCredIntoShell = (name === 'run_command' || name === 'run_python' || name === 'run_powershell') && injectedCreds.length > 0;
   const isInternalSafe = INTERNAL_SAFE_TOOLS.has(name);
   const isPluginReadOnly = pawPlugins.isReadOnly(name, args);
   const isMcpReadOnly = isMcpToolReadOnly(name);
@@ -368,6 +368,15 @@ export function formatApprovalPrompt(name: string, args: Record<string, unknown>
     return {
       title: `执行 Python 脚本${credTag}`,
       detail: preview || '(空代码)',
+    };
+  }
+  if (name === 'run_powershell') {
+    const script = String(args.script || '').trim();
+    const ver = args.version === '5.1' ? ' 5.1' : args.version === '7' ? ' 7' : '';
+    const preview = script.length > 500 ? script.slice(0, 500) + '\n…' : script;
+    return {
+      title: `执行 PowerShell${ver} 脚本${credTag}`,
+      detail: preview || '(空脚本)',
     };
   }
   if (name === 'sql_query') {

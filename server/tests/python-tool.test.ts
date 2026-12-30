@@ -100,4 +100,41 @@ await test('回归：高频 Python 报错（JSONDecodeError / zipfile / NameErro
   assert.match(pythonErrorHint('psycopg2.OperationalError: password authentication failed', 'psycopg2.connect()'), /sql_query/);
 });
 
+await test('回归：Windows 下环境变量为 Path/path 时仍能定位 python.exe 与 py.exe，且跳过 WindowsApps stub', async () => {
+  const realPy = 'C:\\Users\\demo\\AppData\\Local\\Programs\\Python\\Python312\\python.exe';
+  const stubPy = 'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe';
+  const stubPy3 = 'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe';
+  const launcher = 'C:\\Windows\\py.exe';
+
+  // 1. env 只有 Path（非大写 PATH），且 WindowsApps 排在真实 Python 前面 → 必须找到真实 python.exe
+  const foundReal = await findPythonBin('C:\\work', {
+    platform: 'win32',
+    env: {
+      Path: 'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Users\\demo\\AppData\\Local\\Programs\\Python\\Python312',
+    },
+    isFile: async (p) => [stubPy, stubPy3, realPy].includes(p),
+  });
+  assert.equal(foundReal, realPy);
+
+  // 2. env 只有小写 path，且只有 Windows 启动器 py.exe → 必须找到 py.exe
+  const foundLauncher = await findPythonBin('C:\\work', {
+    platform: 'win32',
+    env: {
+      path: 'C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Windows',
+    },
+    isFile: async (p) => [stubPy, stubPy3, launcher].includes(p),
+  });
+  assert.equal(foundLauncher, launcher);
+
+  // 3. 找不到时报错提示使用 Windows 命令名与 Path
+  await assert.rejects(
+    () => findPythonBin('C:\\work', {
+      platform: 'win32',
+      env: { Path: 'C:\\Windows' },
+      isFile: async () => false,
+    }),
+    /python\.exe \/ py\.exe.*Path/,
+  );
+});
+
 console.log(`\n${pass}/${total} 通过`);

@@ -158,6 +158,7 @@ const ALWAYS_EAGER_TOOLS = new Set([
   'search_content',
   'run_command',
   'run_python',
+  'run_powershell',
   'todo_write',
   'ask_user',
   'subagent',

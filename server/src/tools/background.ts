@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ToolProgress, ToolSchema } from '@paw/shared';
 import { DATA_DIR } from '../paths.js';
-import { buildWindowsPowerShellSpawn, decodeProcessOutput, withWindowsUtf8Env } from './win-shell.js';
+import { buildWindowsPowerShellSpawn, decodeProcessOutput, getEnvPath, getEnvPathKey, withWindowsUtf8Env } from './win-shell.js';
 
 const EXTRA_PATH_DIRS = [
   '/opt/homebrew/bin',
@@ -145,7 +145,7 @@ function findNvmNodeBin(): string | null {
 export function resolveBin(name: string): string {
   if (!name || path.isAbsolute(name) || name.includes('/') || name.includes('\\')) return name;
   const dirs = [
-    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean),
+    ...getEnvPath(process.env).split(path.delimiter).filter(Boolean),
     ...getDynamicExtraPathDirs(process.platform === 'win32'),
   ];
   for (const dir of dirs) {
@@ -161,7 +161,7 @@ export function buildShellEnv(): NodeJS.ProcessEnv {
   const base: NodeJS.ProcessEnv = { ...process.env };
   delete base.PORT;
   const isWin = process.platform === 'win32';
-  const pathKey = Object.keys(base).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  const pathKey = getEnvPathKey(base, process.platform);
   const raw = base[pathKey] || (isWin ? '' : '/usr/bin:/bin:/usr/sbin:/sbin');
   const parts = raw.split(path.delimiter).filter(Boolean);
   const seen = new Set(isWin ? parts.map((p) => p.toLowerCase()) : parts);

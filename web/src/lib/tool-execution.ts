@@ -52,7 +52,7 @@ export const PROBE_TOOLS = new Set([
 
 /** 命令执行类工具：连续成功多个时可与探查步骤一并归组为轻量时间线 */
 export const SHELL_TOOL_NAMES = ['run_command', 'bash', 'shell', 'execute_command', 'run_shell'] as const;
-export const EXEC_FOLD_TOOLS = new Set<string>([...SHELL_TOOL_NAMES, 'run_python']);
+export const EXEC_FOLD_TOOLS = new Set<string>([...SHELL_TOOL_NAMES, 'run_python', 'run_powershell']);
 
 /** 连续几个以上才折叠：两张卡片折起来反而多一次点击 */
 export const FOLD_MIN = 3;
@@ -141,6 +141,8 @@ export function foldGroupLabel(group: ToolCallBlock[]): string {
         return `已完成 ${group.length} 条命令`;
       case 'run_python':
         return `已完成 ${group.length} 段 Python`;
+      case 'run_powershell':
+        return `已完成 ${group.length} 段 PowerShell`;
       default:
         return `已完成 ${group.length} 项步骤`;
     }

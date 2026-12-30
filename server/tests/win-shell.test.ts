@@ -5,6 +5,8 @@ import {
   buildWindowsPowerShellSpawn,
   decodeProcessOutput,
   encodePowerShellCommand,
+  getEnvPath,
+  getEnvPathKey,
   PS_UTF8_PRELUDE,
   resolveWindowsPowerShell,
   withWindowsUtf8Env,
@@ -84,6 +86,18 @@ test('withWindowsUtf8Env 仅在 win32 补齐缺失的 UTF-8 环境变量，不�
   assert.equal(win.PYTHONUTF8, '1');
   assert.equal(win.PYTHONIOENCODING, 'gbk');
   assert.equal(win.LESSCHARSET, 'utf-8');
+});
+
+test('回归：getEnvPathKey / getEnvPath 兼容 Windows 下的 Path、path、PATH 大小写', () => {
+  assert.equal(getEnvPathKey({ Path: 'C:\\Tools' }, 'win32'), 'Path');
+  assert.equal(getEnvPathKey({ path: 'C:\\Tools' }, 'win32'), 'path');
+  assert.equal(getEnvPathKey({ PATH: 'C:\\Tools' }, 'win32'), 'PATH');
+  assert.equal(getEnvPathKey({}, 'win32'), 'Path');
+  assert.equal(getEnvPathKey({}, 'darwin'), 'PATH');
+  assert.equal(getEnvPath({ Path: 'C:\\Py' }), 'C:\\Py');
+  assert.equal(getEnvPath({ path: 'C:\\Py' }), 'C:\\Py');
+  assert.equal(getEnvPath({ PATH: '/usr/bin' }), '/usr/bin');
+  assert.equal(getEnvPath({}), '');
 });
 
 console.log(`\nwin-shell: ${pass}/${total} passed`);

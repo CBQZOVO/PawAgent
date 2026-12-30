@@ -6,6 +6,7 @@ import { redactSecrets, withShellCredentials } from '../credentials.js';
 import { BG_TOOL_SCHEMAS, buildShellEnv, executeBgTool, killProcessTree, startBackgroundJob } from '../tools/background.js';
 import { buildWindowsPowerShellSpawn, decodeProcessOutput } from '../tools/win-shell.js';
 import { RUN_PYTHON_SCHEMA, executeRunPython } from '../tools/python.js';
+import { RUN_POWERSHELL_SCHEMA, executeRunPowerShell } from '../tools/powershell.js';
 import { DB_SCHEMA_SCHEMA, SQL_QUERY_SCHEMA, executeDbSchema, executeSqlQuery } from '../tools/sql.js';
 import { spillLargeOutput } from '../tools/output-guard.js';
 import { getWorkspaceRoot } from '../workspace.js';
@@ -230,6 +231,19 @@ export const shellPlugin: PawPlugin<ServerToolExecCtx> = {
           runCli,
         });
         return spillLargeOutput(out, { toolName: 'run_python' });
+      },
+    },
+    {
+      schema: RUN_POWERSHELL_SCHEMA,
+      meta: { mutating: true, prunable: true },
+      execute: async (args, id, ctx) => {
+        const out = await executeRunPowerShell(args, {
+          workspace: ctx.workspace,
+          signal: ctx.signal,
+          onProgress: (progress) => ctx.emit({ type: 'tool_progress', id, name: 'run_powershell', progress }),
+          runCli,
+        });
+        return spillLargeOutput(out, { toolName: 'run_powershell' });
       },
     },
     {

@@ -192,6 +192,7 @@ export const TOOL_ICONS: Record<string, typeof FileText> = {
   delete_file: Trash2,
   run_command: Terminal,
   run_python: Code2,
+  run_powershell: Terminal,
   sql_query: Database,
   render_table: Table2,
   get_terminal_output: Terminal,

@@ -181,6 +181,12 @@ export function toolStepSummary(
         : '';
       return firstLine ? `运行 Python：${firstLine.slice(0, 40)}` : '执行 Python 脚本';
     }
+    case 'run_powershell': {
+      const firstLine = typeof a.script === 'string'
+        ? a.script.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'))
+        : '';
+      return firstLine ? `运行 PowerShell：${firstLine.slice(0, 40)}` : '执行 PowerShell 脚本';
+    }
     case 'generate_image': return '生成图片';
     case 'render_mermaid': return one(a.title) ? `绘制图表：${one(a.title)}` : '绘制 Mermaid 图表';
     case 'render_table': return one(a.title) ? `结果表格：${one(a.title)}` : '展示结果表格';
