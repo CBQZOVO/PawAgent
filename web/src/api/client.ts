@@ -460,6 +460,8 @@ export interface ModelInfo {
   vision?: boolean;
   /** 模型来源：缺省为 HTTP 网关，local-cli 表示本机 Agent CLI */
   source?: 'local-cli';
+  /** 渠道协议适配类型，来自网关 /v1/models 的 adapter */
+  adapter?: string;
   version?: string | null;
   /** CLI 内置支持的思考强度档位（网关模型不带） */
   efforts?: string[];
@@ -511,14 +513,28 @@ export async function updateLocalCli(patch: {
   return d;
 }
 
-export async function getModels(): Promise<{ models: ModelInfo[]; default?: string | null; error?: string }> {
+export async function getModels(): Promise<{
+  models: ModelInfo[];
+  default?: string | null;
+  error?: string;
+  /** 网关是否含 tencent 渠道（决定「Paw 搜索」是否显示）；未连网关时为 false */
+  gatewaySupportsSearch?: boolean;
+}> {
   const r = await fetch('/api/models');
   return r.json();
 }
 
-export type SearchProvider = 'deepseek' | 'kimi' | 'ddg' | 'deepseek_server';
+export type SearchProvider = 'deepseek' | 'kimi' | 'yuanbao' | 'zhipu' | 'aliyun' | 'ddg' | 'deepseek_server' | 'paw';
+export type SearchKeyType = 'deepseekKey' | 'kimiKey' | 'yuanbaoKey' | 'zhipuKey' | 'aliyunKey';
 
-export async function getSearchConfig(): Promise<{ provider: SearchProvider; hasDeepseekKey: boolean; hasKimiKey: boolean }> {
+export async function getSearchConfig(): Promise<{
+  provider: SearchProvider;
+  hasDeepseekKey: boolean;
+  hasKimiKey: boolean;
+  hasYuanbaoKey: boolean;
+  hasZhipuKey: boolean;
+  hasAliyunKey: boolean;
+}> {
   const r = await fetch('/api/search-config');
   return r.json();
 }
@@ -536,7 +552,16 @@ export async function setSearchConfig(provider: SearchProvider): Promise<void> {
 }
 
 /** 保存搜索渠道 key；传空串即清除。返回最新的 key 状态 */
-export async function saveSearchKey(keyType: 'deepseekKey' | 'kimiKey', key: string): Promise<{ hasDeepseekKey: boolean; hasKimiKey: boolean }> {
+export async function saveSearchKey(
+  keyType: SearchKeyType,
+  key: string,
+): Promise<{
+  hasDeepseekKey: boolean;
+  hasKimiKey: boolean;
+  hasYuanbaoKey: boolean;
+  hasZhipuKey: boolean;
+  hasAliyunKey: boolean;
+}> {
   const r = await fetch('/api/search-config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

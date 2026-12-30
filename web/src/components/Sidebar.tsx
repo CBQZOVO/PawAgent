@@ -91,10 +91,10 @@ const FINISH_STATUS_TIP: Record<SessionFinishStatus, string> = {
 
 /** 左侧栏：品牌 + 新会话 + 可定制菜单 + 任务/收件箱双视图 + 搜索引擎切换 */
 function Sidebar({
-  sessions, activeId, provider, hasKey, hasKimiKey, providerMenu,
+  sessions, activeId, provider, hasKey, hasKimiKey, hasYuanbaoKey, hasZhipuKey, hasAliyunKey, providerMenu,
   onNew, onSelect, onDelete, onStopSession, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onExportSessionPdf, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
-  onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewayBaseUrl, onLogout, onTasks, onMemory, onDatabase, onRemoveWorkspace, onNewInWorkspace, page, onPage,
+  onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewaySupportsSearch, gatewayBaseUrl, onLogout, onTasks, onMemory, onDatabase, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
   pluginPages = [], activePluginPageKey = null, onOpenPluginPage,
 }: {
@@ -107,6 +107,9 @@ function Sidebar({
   provider: SearchProvider;
   hasKey: boolean;
   hasKimiKey: boolean;
+  hasYuanbaoKey: boolean;
+  hasZhipuKey: boolean;
+  hasAliyunKey: boolean;
   providerMenu: boolean;
   onNew: () => void;
   onNewInWorkspace: (root: string) => void;
@@ -131,7 +134,9 @@ function Sidebar({
   onProviderToggle: () => void;
   onProviderClose: () => void;
   onProviderSwitch: (p: SearchProvider) => void;
-  onSaveSearchKey: (keyType: 'deepseekKey' | 'kimiKey', key: string) => Promise<void>;
+  onSaveSearchKey: (keyType: 'deepseekKey' | 'kimiKey' | 'yuanbaoKey' | 'zhipuKey' | 'aliyunKey', key: string) => Promise<void>;
+  /** 网关是否含 tencent 渠道（决定「Paw 搜索」是否显示） */
+  gatewaySupportsSearch: boolean;
   gatewayBaseUrl?: string;
   onLogout: () => void;
   onTasks: () => void;
@@ -1187,9 +1192,10 @@ function Sidebar({
         </div>
       )}
       <ProviderMenu
-        provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} open={providerMenu}
+        provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} hasYuanbaoKey={hasYuanbaoKey} hasZhipuKey={hasZhipuKey} hasAliyunKey={hasAliyunKey} open={providerMenu}
         onToggle={onProviderToggle} onClose={onProviderClose} onSwitch={onProviderSwitch}
         onSaveKey={onSaveSearchKey}
+        gatewaySupportsSearch={gatewaySupportsSearch}
       />
       <AccountStatus baseUrl={gatewayBaseUrl} onLogout={onLogout} />
       </div>
@@ -1203,7 +1209,7 @@ function Sidebar({
  */
 export default memo(Sidebar, (a, b) =>
   a.activeId === b.activeId && a.page === b.page && a.toolsTab === b.toolsTab
-  && a.provider === b.provider && a.hasKey === b.hasKey && a.hasKimiKey === b.hasKimiKey
+  && a.provider === b.provider && a.hasKey === b.hasKey && a.hasKimiKey === b.hasKimiKey && a.hasYuanbaoKey === b.hasYuanbaoKey && a.hasZhipuKey === b.hasZhipuKey && a.hasAliyunKey === b.hasAliyunKey
   && a.providerMenu === b.providerMenu && a.gatewayBaseUrl === b.gatewayBaseUrl
   && a.collapsed === b.collapsed && a.ideMode === b.ideMode
   && a.activePluginPageKey === b.activePluginPageKey

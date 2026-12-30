@@ -1548,7 +1548,7 @@ app.get('/api/models', async (c) => {
   const cliProbing = isLocalCliProbing();
   try {
     if (!cfg.apiKey) {
-      return c.json({ models: cliModels, default: cliModels[0]?.id ?? null, cliProbing });
+      return c.json({ models: cliModels, default: cliModels[0]?.id ?? null, cliProbing, gatewaySupportsSearch: false });
     }
     const r = await fetch(apiBase(cfg.baseUrl) + '/models', {
       headers: { Authorization: 'Bearer ' + cfg.apiKey, 'User-Agent': 'Paw/1.0' },
@@ -1561,38 +1561,70 @@ app.get('/api/models', async (c) => {
       group: m.owned_by || '其它',
       rate: m.rate_multiplier ?? null,
       vision: isVisionSupported(m.id, [m]),
+      // 渠道的协议适配类型：
+      // 前端据此判断网关能否提供「Paw 搜索」（需要网关含 tencent 渠道）。
+      adapter: m.adapter || '',
     }));
     const models = [...gatewayModels, ...cliModels];
     // default 只在网关真返回该模型时才给：本地配置的模型可能已没权限
     const def = gatewayModels.some((m) => m.id === cfg.model)
       ? cfg.model
       : (gatewayModels[0]?.id ?? cliModels[0]?.id ?? null);
-    return c.json({ models, default: def, cliProbing });
+    // 网关侧存在 tencent 渠道才支持「Paw 搜索」（网关把搜索转发到 tencent 上游）
+    const gatewaySupportsSearch = gatewayModels.some((m) => m.adapter === 'tencent');
+    return c.json({ models, default: def, cliProbing, gatewaySupportsSearch });
   } catch (e) {
     if (cliModels.length > 0) {
-      return c.json({ models: cliModels, default: cliModels[0].id, gatewayError: (e as Error).message, cliProbing });
+      return c.json({ models: cliModels, default: cliModels[0].id, gatewayError: (e as Error).message, cliProbing, gatewaySupportsSearch: false });
     }
-    return c.json({ error: (e as Error).message, models: [], default: cfg.model, cliProbing }, 502);
+    return c.json({ error: (e as Error).message, models: [], default: cfg.model, cliProbing, gatewaySupportsSearch: false }, 502);
   }
 });
 
 // 搜索引擎配置：GET 查当前 provider 与 key 状态；POST 可切 provider、可保存/清除 key（写盘持久化）
 app.get('/api/search-config', async (c) => {
   const sc = await loadSearchConfig();
-  return c.json({ provider: sc.provider, hasDeepseekKey: !!sc.deepseekKey, hasKimiKey: !!sc.kimiKey });
+  return c.json({
+    provider: sc.provider,
+    hasDeepseekKey: !!sc.deepseekKey,
+    hasKimiKey: !!sc.kimiKey,
+    hasYuanbaoKey: !!sc.yuanbaoKey,
+    hasZhipuKey: !!sc.zhipuKey,
+    hasAliyunKey: !!sc.aliyunKey,
+  });
 });
 app.post('/api/search-config', async (c) => {
-  const body = await c.req.json() as { provider?: string; deepseekKey?: string; kimiKey?: string };
-  const { deepseekKey, kimiKey, provider } = body;
-  const hasKeys = typeof deepseekKey === 'string' || typeof kimiKey === 'string';
+  const body = await c.req.json() as {
+    provider?: string;
+    deepseekKey?: string;
+    kimiKey?: string;
+    yuanbaoKey?: string;
+    zhipuKey?: string;
+    aliyunKey?: string;
+  };
+  const { deepseekKey, kimiKey, yuanbaoKey, zhipuKey, aliyunKey, provider } = body;
+  const hasKeys = typeof deepseekKey === 'string'
+    || typeof kimiKey === 'string'
+    || typeof yuanbaoKey === 'string'
+    || typeof zhipuKey === 'string'
+    || typeof aliyunKey === 'string';
   const hasProvider = provider !== undefined;
 
   if (!hasKeys && !hasProvider) {
     return c.json({ error: '缺少 provider 或 key 参数' }, 400);
   }
   if (hasProvider) {
-    if (provider !== 'deepseek' && provider !== 'kimi' && provider !== 'ddg' && provider !== 'deepseek_server') {
-      return c.json({ error: 'provider 必须是 deepseek、kimi、ddg 或 deepseek_server' }, 400);
+    if (
+      provider !== 'deepseek'
+      && provider !== 'kimi'
+      && provider !== 'yuanbao'
+      && provider !== 'zhipu'
+      && provider !== 'aliyun'
+      && provider !== 'ddg'
+      && provider !== 'deepseek_server'
+      && provider !== 'paw'
+    ) {
+      return c.json({ error: 'provider 必须是 deepseek、kimi、yuanbao、zhipu、aliyun、ddg、deepseek_server 或 paw' }, 400);
     }
     if (process.env.SEARCH_PROVIDER && process.env.SEARCH_PROVIDER !== provider) {
       return c.json({ error: `SEARCH_PROVIDER 环境变量已固定为 ${process.env.SEARCH_PROVIDER}，配置文件不会生效` }, 400);
@@ -1605,16 +1637,42 @@ app.post('/api/search-config', async (c) => {
     if (typeof kimiKey === 'string' && (process.env.KIMI_SEARCH_KEY || process.env.MOONSHOT_API_KEY)) {
       return c.json({ error: 'KIMI_SEARCH_KEY / MOONSHOT_API_KEY 环境变量已设置，页面填写的 key 不生效' }, 400);
     }
+    if (typeof yuanbaoKey === 'string' && process.env.YUANBAO_SEARCH_KEY) {
+      return c.json({ error: 'YUANBAO_SEARCH_KEY 环境变量已设置，页面填写的 key 不生效' }, 400);
+    }
+    if (typeof zhipuKey === 'string' && (process.env.ZHIPU_SEARCH_KEY || process.env.ZHIPU_API_KEY)) {
+      return c.json({ error: 'ZHIPU_SEARCH_KEY / ZHIPU_API_KEY 环境变量已设置，页面填写的 key 不生效' }, 400);
+    }
+    if (typeof aliyunKey === 'string' && (process.env.ALIYUN_SEARCH_KEY || process.env.IQS_API_KEY)) {
+      return c.json({ error: 'ALIYUN_SEARCH_KEY / IQS_API_KEY 环境变量已设置，页面填写的 key 不生效' }, 400);
+    }
   }
   if (hasProvider) await saveSearchProvider(provider as SearchProviderName);
   if (hasKeys) {
-    const patch: { deepseekKey?: string; kimiKey?: string } = {};
+    const patch: {
+      deepseekKey?: string;
+      kimiKey?: string;
+      yuanbaoKey?: string;
+      zhipuKey?: string;
+      aliyunKey?: string;
+    } = {};
     if (typeof deepseekKey === 'string') patch.deepseekKey = deepseekKey.trim();
     if (typeof kimiKey === 'string') patch.kimiKey = kimiKey.trim();
+    if (typeof yuanbaoKey === 'string') patch.yuanbaoKey = yuanbaoKey.trim();
+    if (typeof zhipuKey === 'string') patch.zhipuKey = zhipuKey.trim();
+    if (typeof aliyunKey === 'string') patch.aliyunKey = aliyunKey.trim();
     await saveSearchKeys(patch);
   }
   const sc = await loadSearchConfig();
-  return c.json({ ok: true, provider: sc.provider, hasDeepseekKey: !!sc.deepseekKey, hasKimiKey: !!sc.kimiKey });
+  return c.json({
+    ok: true,
+    provider: sc.provider,
+    hasDeepseekKey: !!sc.deepseekKey,
+    hasKimiKey: !!sc.kimiKey,
+    hasYuanbaoKey: !!sc.yuanbaoKey,
+    hasZhipuKey: !!sc.zhipuKey,
+    hasAliyunKey: !!sc.aliyunKey,
+  });
 });
 
 // 定时任务 API

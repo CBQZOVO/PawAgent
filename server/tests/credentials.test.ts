@@ -230,6 +230,46 @@ try {
     assert.ok(prompt.title.includes('注入凭证：aws_dev'));
   });
 
+  await run('回归：run_python 注入凭证按凭证粒度写入本会话放行规则后不再重复弹窗，其他凭证仍需确认', async () => {
+    const { credentialAllowRule } = await import('../src/agent/permission.js');
+    const ruleA = credentialAllowRule('run_python', 'cred_a');
+    assert.equal(ruleA, 'run_python(cred:cred_a)');
+
+    // 仅含裸 run_python（旧会话残留）不得绕过凭证注入确认
+    const bareAllow = { ...defaultPermission(), allow: ['run_python'] };
+    assert.equal(
+      evaluateToolPermissionVerdict('run_python', { code: 'print(1)', credentials: ['cred_a'] }, bareAllow).effect,
+      'ask',
+    );
+
+    // 显式授权 run_python(cred:cred_a) 后：同凭证放行，另一凭证 cred_b 仍需确认
+    const scopedAllow = { ...defaultPermission(), allow: [ruleA] };
+    const hitA = evaluateToolPermissionVerdict('run_python', { code: 'print(1)', credentials: ['cred_a'] }, scopedAllow);
+    assert.equal(hitA.effect, 'allow');
+    assert.equal(hitA.matchedRuleId, 'session-credential-allow');
+
+    const hitB = evaluateToolPermissionVerdict('run_python', { code: 'print(1)', credentials: ['cred_b'] }, scopedAllow);
+    assert.equal(hitB.effect, 'ask');
+    assert.equal(hitB.matchedRuleId, 'credential-injection-approval');
+
+    // 工作区级授权同样生效
+    const hitWs = evaluateToolPermissionVerdict(
+      'run_python',
+      { code: 'print(1)', credentials: ['cred_a'] },
+      defaultPermission(),
+      { allow: [ruleA], deny: [] },
+    );
+    assert.equal(hitWs.effect, 'allow');
+    assert.equal(hitWs.matchedRuleId, 'workspace-credential-allow');
+
+    // plan 模式仍严格拒绝/询问，不因会话放行自动通过
+    const planPerm = { mode: 'plan' as const, allow: [ruleA], deny: [] };
+    assert.equal(
+      evaluateToolPermissionVerdict('run_python', { code: 'print(1)', credentials: ['cred_a'] }, planPerm).effect,
+      'ask',
+    );
+  });
+
   await run('回归：docker_registry 凭证支持注入 shell/python（临时 DOCKER_CONFIG + 环境变量脱敏）并规范化带协议的仓库地址', async () => {
     upsertCredential({
       code: 'harbor_test',

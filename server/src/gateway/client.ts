@@ -50,6 +50,8 @@ export interface ModelInfoLite {
   owned_by?: string;
   rate_multiplier?: number | null;
   capabilities?: { vision?: boolean | null };
+  /** 渠道协议适配类型，PawHub 网关在 /v1/models 里下发 */
+  adapter?: string;
 }
 
 function extractVisionCapability(item: Record<string, unknown>): boolean | null | undefined {

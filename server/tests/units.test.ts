@@ -2159,6 +2159,57 @@ await atest('happy：buildRequestTools 开启 serverWebSearch 时旁路本地 we
   }
 });
 
+await atest('happy：parseYuanbaoPages 兼容对象与 JSON 字符串条目，并支持域名过滤', async () => {
+  const { parseYuanbaoPages } = await import('../src/tools/web-search.js');
+  const pages = [
+    JSON.stringify({ title: '腾讯文档', url: 'https://cloud.tencent.com/doc/1', passage: '元宝搜索介绍', date: '2026-12-01' }),
+    { title: '被屏蔽域名', url: 'https://spam.example.com/a', snippet: '忽略' },
+    { title: '普通对象', url: 'https://example.org/post', summary: '摘要内容' },
+    '{broken json',
+  ];
+  const hits = parseYuanbaoPages(pages, [], ['spam.example.com']);
+  assert.equal(hits.length, 2);
+  assert.deepEqual(hits[0], {
+    title: '腾讯文档',
+    url: 'https://cloud.tencent.com/doc/1',
+    snippet: '元宝搜索介绍',
+    date: '2026-12-01',
+  });
+  assert.equal(hits[1].title, '普通对象');
+  assert.equal(hits[1].snippet, '摘要内容');
+});
+
+await atest('happy：parseZhipuResults 与 parseAliyunPageItems 正确解析结果并执行域名过滤', async () => {
+  const { parseZhipuResults, parseAliyunPageItems } = await import('../src/tools/web-search.js');
+  const zhipuHits = parseZhipuResults({
+    search_result: [
+      { title: '智谱文档', link: 'https://open.bigmodel.cn/doc', content: 'Web Search API', publish_date: '2026-12-01' },
+      { title: '屏蔽页', link: 'https://blocked.example.com/x', content: 'ignore' },
+    ],
+  }, [], ['blocked.example.com']);
+  assert.equal(zhipuHits.length, 1);
+  assert.deepEqual(zhipuHits[0], {
+    title: '智谱文档',
+    url: 'https://open.bigmodel.cn/doc',
+    snippet: 'Web Search API',
+    date: '2026-12-01',
+  });
+
+  const aliyunHits = parseAliyunPageItems({
+    pageItems: [
+      { title: '阿里云 IQS', link: 'https://help.aliyun.com/iqs', snippet: '统一搜索接口', publishedTime: '2026-12-10' },
+      { title: '屏蔽页', link: 'https://blocked.example.com/y', snippet: 'ignore' },
+    ],
+  }, [], ['blocked.example.com']);
+  assert.equal(aliyunHits.length, 1);
+  assert.deepEqual(aliyunHits[0], {
+    title: '阿里云 IQS',
+    url: 'https://help.aliyun.com/iqs',
+    snippet: '统一搜索接口',
+    date: '2026-12-10',
+  });
+});
+
 await rm(tmp, { recursive: true, force: true });
 
 console.log(`\n${pass} 项通过`);

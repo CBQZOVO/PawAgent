@@ -263,6 +263,15 @@ function extractCredentialCodes(args: Record<string, unknown>): string[] {
  *   3. 未命中工作区放行的高风险写操作保持逐次确认（尊重会话显式 deny）
  *   4. 其余走 @paw/kernel 声明式规则表（plan 只读护栏 > 会话规则 > 模式兜底）
  */
+/** 生成按工具+凭证 code 精细授权的规则名，避免把某次凭证放行扩大到所有凭证 */
+export function credentialAllowRule(tool: string, credCode: string): string {
+  return `${tool}(cred:${credCode})`;
+}
+
+function hasScopedCredAllow(allowList: string[], tool: string, creds: string[]): boolean {
+  return creds.length > 0 && creds.every((c) => allowList.includes(credentialAllowRule(tool, c)));
+}
+
 export function evaluateToolPermissionVerdict(
   name: string,
   args: Record<string, unknown>,
@@ -300,10 +309,22 @@ export function evaluateToolPermissionVerdict(
         reason: EXPLICIT_DENY_REASON,
       };
     }
+    if (permission.mode !== 'plan' && hasScopedCredAllow(wsAllow, name, injectedCreds)) {
+      return {
+        effect: 'allow',
+        matchedRuleId: 'workspace-credential-allow',
+      };
+    }
+    if (permission.mode !== 'plan' && hasScopedCredAllow(permission.allow, name, injectedCreds)) {
+      return {
+        effect: 'allow',
+        matchedRuleId: 'session-credential-allow',
+      };
+    }
     return {
       effect: 'ask',
       matchedRuleId: 'credential-injection-approval',
-      reason: `向命令注入凭证（${injectedCreds.join(', ')}）需逐次人工确认`,
+      reason: `向命令注入凭证（${injectedCreds.join(', ')}）需确认；可按本会话或工作区仅对该凭证放行`,
     };
   }
   if (permission.mode !== 'plan' && !inSessionDeny && wsAllow.length > 0
@@ -579,7 +600,13 @@ export function createSessionAuthorizer(opts: {
     const sid = opts.sessionId || ctx.sessionId || 'ephemeral';
     const approvalId = `${sid}:${opts.turnId || 'turn'}:${toolCallId}:${randomUUID().slice(0, 6)}`;
     const { title, detail } = formatApprovalPrompt(name, args);
-    const suggestedRule = ws ? recommendPermissionRule(name, args) : undefined;
+    const injectedCreds = extractCredentialCodes(args);
+    const injectsCredIntoShell = (name === 'run_command' || name === 'run_python' || name === 'run_powershell') && injectedCreds.length > 0;
+    const suggestedRule = ws
+      ? (injectsCredIntoShell && injectedCreds.length === 1
+          ? credentialAllowRule(name, injectedCreds[0])
+          : recommendPermissionRule(name, args))
+      : undefined;
     const options: PermissionDecision[] = NO_SESSION_ALLOW_TOOLS.has(name)
       ? (suggestedRule ? ['allow_once', 'allow_workspace', 'deny', 'deny_session'] : ['allow_once', 'deny', 'deny_session'])
       : (suggestedRule
@@ -650,9 +677,12 @@ export function createSessionAuthorizer(opts: {
     }
 
     if (decision === 'allow_session' && name !== 'run_command') {
+      const additions = injectsCredIntoShell
+        ? injectedCreds.map((c) => credentialAllowRule(name, c))
+        : [name];
       const next: SessionPermission = {
         mode: current.mode,
-        allow: [...new Set([...current.allow, name])],
+        allow: [...new Set([...current.allow, ...additions])],
         deny: current.deny.filter((t) => t !== name),
       };
       current = next;

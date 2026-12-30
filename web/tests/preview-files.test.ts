@@ -10,6 +10,7 @@ import {
 } from '../src/lib/preview-files';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { extractMessageDeliverables } from '../src/lib/deliverables';
 import { buildHtmlPreviewUrl, fileIconSrc, resolveHtmlPreviewTarget } from '../src/lib/file-preview';
 
@@ -185,7 +186,9 @@ await test('fileIconSrc 映射常见文件类型图标且对应 PNG 资源均存
     const src = fileIconSrc(name);
     assert.equal(src, expected, `unexpected icon for ${name}`);
     if (src) {
-      const diskPath = path.join(process.cwd(), 'web', 'public', src.slice(1));
+      // 基于当前测试文件位置解析 web/public，避免从 web/ 目录运行 pnpm test 时拼出 web/web/public
+      const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+      const diskPath = path.join(webDir, 'public', src.slice(1));
       assert.ok(existsSync(diskPath), `missing icon asset: ${diskPath}`);
     }
   }

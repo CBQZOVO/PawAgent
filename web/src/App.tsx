@@ -252,8 +252,13 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     setActiveIdRaw(id);
   };
   const [provider, setProvider] = useState<SearchProvider>('deepseek');
+  /** 网关是否含 tencent 渠道（决定「Paw 搜索」是否显示）；未连网关时为 false */
+  const [gatewaySupportsSearch, setGatewaySupportsSearch] = useState(false);
   const [hasKey, setHasKey] = useState(true);
   const [hasKimiKey, setHasKimiKey] = useState(true);
+  const [hasYuanbaoKey, setHasYuanbaoKey] = useState(true);
+  const [hasZhipuKey, setHasZhipuKey] = useState(true);
+  const [hasAliyunKey, setHasAliyunKey] = useState(true);
   const [providerMenu, setProviderMenu] = useState(false);
   const [modelMenu, setModelMenu] = useState(false);
   const [localCliOpen, setLocalCliOpen] = useState(false);
@@ -686,13 +691,36 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     };
   }, [openBrowserUrl, syncBackgroundSessions]);
 
-  // 菜单被移除后补回 Cmd/Ctrl+W：IDE 页面让 IdePanel 关标签，其他页面关窗口
+  // Cmd/Ctrl+W 分层关闭：先关内置浏览器窗口 → 再关右侧面板（部件 / 文件预览 / 终端）→ 最后弹窗确认关 Paw 窗口
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.code !== 'KeyW') return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, [contenteditable="true"], .xterm, .monaco-editor')) return;
       if (document.querySelector('.ide-panel, .modal-backdrop')) return;
+      if (browserOpen) {
+        e.preventDefault();
+        setBrowserOpen(false);
+        setBrowserModal(false);
+        setBrowserFull(false);
+        return;
+      }
+      if (widgetPanel) {
+        e.preventDefault();
+        setWidgetPanel(null);
+        return;
+      }
+      if (mode !== 'ide' && filePanelOpen) {
+        e.preventDefault();
+        setFilePanelOpen(false);
+        setPreviewRequest(null);
+        return;
+      }
+      if (mode !== 'ide' && adeTermOpen) {
+        e.preventDefault();
+        setAdeTermOpen(false);
+        return;
+      }
       const bridge = (window as unknown as { pawDesktop?: { closeWindow?: () => Promise<void> } }).pawDesktop;
       if (!bridge?.closeWindow) return;
       e.preventDefault();
@@ -700,7 +728,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [browserOpen, widgetPanel, mode, filePanelOpen, adeTermOpen]);
 
   // 对话内查找（Cmd/Ctrl+F）状态
   const [chatFindOpen, setChatFindOpen] = useState(false);
@@ -818,6 +846,8 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
         modelsRef.current = [];
         setModels([]);
       }
+      // 网关是否含 tencent 渠道：决定「Paw 搜索」是否显示
+      setGatewaySupportsSearch(!!d.gatewaySupportsSearch);
     } catch {
       /* 保留旧列表 */
     } finally {
@@ -838,7 +868,14 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
       .then((d) => setGlobalAllow(d.allow))
       .catch(() => setGlobalAllow([]));
     getSearchConfig()
-      .then((c) => { setProvider(c.provider); setHasKey(c.hasDeepseekKey); setHasKimiKey(c.hasKimiKey); })
+      .then((c) => {
+        setProvider(c.provider);
+        setHasKey(c.hasDeepseekKey);
+        setHasKimiKey(c.hasKimiKey);
+        setHasYuanbaoKey(c.hasYuanbaoKey);
+        setHasZhipuKey(c.hasZhipuKey);
+        setHasAliyunKey(c.hasAliyunKey);
+      })
       .catch(() => { setHasKey(false); setHasKimiKey(false); });
   }, [refreshModels]);
   // 兜底：任何没挂 drop handler 的地方（侧栏、标题栏、留白）都把拖放的默认行为拦掉。
@@ -939,10 +976,13 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     catch (e) { setError((e as Error).message); }
   };
 
-  const saveSearchKeyValue = async (keyType: 'deepseekKey' | 'kimiKey', key: string) => {
+  const saveSearchKeyValue = async (keyType: 'deepseekKey' | 'kimiKey' | 'yuanbaoKey' | 'zhipuKey' | 'aliyunKey', key: string) => {
     const st = await saveSearchKey(keyType, key);
     setHasKey(st.hasDeepseekKey);
     setHasKimiKey(st.hasKimiKey);
+    setHasYuanbaoKey(st.hasYuanbaoKey);
+    setHasZhipuKey(st.hasZhipuKey);
+    setHasAliyunKey(st.hasAliyunKey);
   };
 
   /** 标记某会话本轮为已停止（立刻清掉“思考中”与未结束的子代理 running 态，并随消息落库）。msgId 定位那一轮，缺省取最后一条 */
@@ -2521,7 +2561,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   return (
     <div className="app">
       <Sidebar
-        sessions={sessions} activeId={activeId} runningIds={stoppableIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} providerMenu={providerMenu}
+        sessions={sessions} activeId={activeId} runningIds={stoppableIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} hasYuanbaoKey={hasYuanbaoKey} hasZhipuKey={hasZhipuKey} hasAliyunKey={hasAliyunKey} providerMenu={providerMenu}
         onNew={onNew}
         onSelect={selectSession}
         onNewInWorkspace={onNewInWorkspace}
@@ -2565,6 +2605,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
         onRegenerateTitle={(id) => void regenerateTitle(id)}
         onProviderToggle={() => setProviderMenu((v) => !v)} onProviderClose={() => setProviderMenu(false)} onProviderSwitch={(p) => void switchProvider(p)}
         onSaveSearchKey={(type, key) => saveSearchKeyValue(type, key)}
+        gatewaySupportsSearch={gatewaySupportsSearch}
         gatewayBaseUrl={gatewayBaseUrl} onLogout={onLogout}
         onTasks={() => { setTasksTab('tasks'); setPage('tasks'); }}
         onMemory={() => setPage('memory')}

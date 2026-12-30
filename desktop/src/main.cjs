@@ -306,8 +306,36 @@ async function createWindow() {
 
 // ===== 原生能力 IPC（后续本地工具都加在这里）=====
 // 选文件夹：返回选中绝对路径，取消返回 null
-// 渲染进程在非 IDE 页面收到 Cmd/Ctrl+W 时用它关窗；IDE 页面的 Cmd+W 仍由 IdePanel 关标签
-ipcMain.handle('paw:closeWindow', async () => { win?.close(); });
+let quitConfirmed = false;
+let quitConfirming = false;
+
+async function confirmDialog({ title, message, detail, confirmLabel }) {
+  const opts = {
+    type: 'question',
+    buttons: ['取消', confirmLabel],
+    defaultId: 0,
+    cancelId: 0,
+    title,
+    message,
+    ...(detail ? { detail } : {}),
+  };
+  const parentWin = win && !win.isDestroyed() ? win : undefined;
+  const r = parentWin
+    ? await dialog.showMessageBox(parentWin, opts)
+    : await dialog.showMessageBox(opts);
+  return r.response === 1;
+}
+
+// 渲染进程在无浏览器且无右侧面板时按 Cmd/Ctrl+W 触发：先弹窗确认再关窗，避免误关
+ipcMain.handle('paw:closeWindow', async () => {
+  if (!win || win.isDestroyed()) return;
+  const ok = await confirmDialog({
+    title: '关闭 Paw',
+    message: '确定要关闭 Paw 窗口吗？',
+    confirmLabel: '关闭窗口',
+  });
+  if (ok && win && !win.isDestroyed()) win.close();
+});
 
 ipcMain.handle('paw:pickFolder', async () => {
   const r = await dialog.showOpenDialog(win, {
@@ -668,5 +696,25 @@ const cleanupAll = () => {
   browserBridge?.stop();
   killServer();
 };
-app.on('before-quit', cleanupAll);
+app.on('before-quit', (e) => {
+  if (!quitConfirmed && win && !win.isDestroyed()) {
+    e.preventDefault();
+    if (quitConfirming) return;
+    quitConfirming = true;
+    void confirmDialog({
+      title: '退出 Paw',
+      message: '确定要退出 Paw 吗？',
+      detail: '运行中的任务将会中断。',
+      confirmLabel: '退出',
+    }).then((ok) => {
+      quitConfirming = false;
+      if (ok) {
+        quitConfirmed = true;
+        app.quit();
+      }
+    });
+    return;
+  }
+  cleanupAll();
+});
 process.on('exit', cleanupAll);
