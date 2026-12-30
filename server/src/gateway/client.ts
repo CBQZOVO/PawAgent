@@ -111,6 +111,8 @@ export interface GatewayConfig {
   /** 本地 Agent CLI 的思考强度档位（网关模型忽略） */
   effort?: string;
   workspace?: string | null;
+  /** 为 true 时旁路本地 web_search 函数工具，改传 DeepSeek 原厂服务端内置工具 { type: 'deepseek_web_search' } */
+  serverWebSearch?: boolean;
 }
 
 export function channelHeaders(channel?: string): Record<string, string> {
@@ -164,6 +166,26 @@ async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSign
     }
     await sleepAbortable(RETRY_DELAYS_MS[attempt], signal);
   }
+}
+
+/**
+ * 组装发送给 /chat/completions 的 tools 数组。
+ * 开启 serverWebSearch 时移除本地 web_search，注入 { type: 'deepseek_web_search' } 以走网关服务端免费搜索。
+ */
+export function buildRequestTools(
+  tools: ToolSchema[],
+  serverWebSearch?: boolean,
+): Array<Record<string, unknown>> | undefined {
+  const out: Array<Record<string, unknown>> = tools
+    .filter((t) => !(serverWebSearch && t.name === 'web_search'))
+    .map((t) => ({
+      type: 'function',
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    }));
+  if (serverWebSearch) {
+    out.push({ type: 'deepseek_web_search' });
+  }
+  return out.length ? out : undefined;
 }
 
 export async function* streamChat(
@@ -241,12 +263,7 @@ export async function* streamChat(
     messages: wireMessages,
     stream: true,
     stream_options: { include_usage: true }, // 末尾 chunk 带 usage（token 统计用）
-    tools: tools.length
-      ? tools.map((t) => ({
-          type: 'function',
-          function: { name: t.name, description: t.description, parameters: t.parameters },
-        }))
-      : undefined,
+    tools: buildRequestTools(tools, cfg.serverWebSearch),
   };
   // 超时护栏：上游收了请求但不吐数据（代理挂起、半死连接、或只发 : keepalive 空心跳）会让整轮永久卡住。
   // 连接/首包 180s（历史大时 prefill 实测可达 86s），此后仅在收到有效内容增量时重置 180s 空闲计时，

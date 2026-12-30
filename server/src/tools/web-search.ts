@@ -20,7 +20,7 @@ const TIMEOUT_MS = 20000;
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-export type SearchProviderName = 'deepseek' | 'kimi' | 'ddg';
+export type SearchProviderName = 'deepseek' | 'kimi' | 'ddg' | 'deepseek_server';
 
 interface SearchConfig {
   provider: SearchProviderName;
@@ -51,7 +51,11 @@ export async function loadSearchConfig(): Promise<SearchConfig> {
     /* 无配置文件用默认 */
   }
   const raw = process.env.SEARCH_PROVIDER || fileCfg.provider || 'deepseek';
-  const provider: SearchProviderName = raw === 'kimi' ? 'kimi' : raw === 'ddg' ? 'ddg' : 'deepseek';
+  const provider: SearchProviderName =
+    raw === 'kimi' ? 'kimi'
+      : raw === 'ddg' ? 'ddg'
+        : raw === 'deepseek_server' ? 'deepseek_server'
+          : 'deepseek';
   let key = process.env.DEEPSEEK_SEARCH_KEY || fileCfg.deepseekKey;
   if (!key) {
     try {
@@ -266,6 +270,9 @@ export async function webSearch(args: Record<string, unknown>, signal?: AbortSig
   const summary = typeof args.summary === 'string' ? args.summary : undefined;
 
   const cfg = await loadSearchConfig();
+  if (cfg.provider === 'deepseek_server') {
+    return '当前已启用网关服务端联网搜索（deepseek_web_search），由模型网关直接执行搜索，不消耗独立搜索 Key 额度。';
+  }
   let results: SearchHit[] = [];
   let error: string | undefined;
   try {

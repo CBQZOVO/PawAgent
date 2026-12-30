@@ -149,15 +149,15 @@ test('回归：同行 <details> <summary><b>...</b></summary> 包裹 Markdown �
 });
 
 test('回归：file:// 本地文件链接（含 #L80-L87 行号锚点）经 sanitize 后保留 href，javascript: 仍被剥离', () => {
-  const html = render('[ClipCardViews.swift](file:///Users/bollo/Workspaces/01-codespaces/experimental/paste/Sources/PasteApp/ClipCardViews.swift#L80-L87)');
-  assert.match(html, /href="file:\/\/\/Users\/bollo\/Workspaces\/01-codespaces\/experimental\/paste\/Sources\/PasteApp\/ClipCardViews\.swift#L80-L87"/);
+  const html = render('[ClipCardViews.swift](file:///Users/demo/projects/paste/Sources/PasteApp/ClipCardViews.swift#L80-L87)');
+  assert.match(html, /href="file:\/\/\/Users\/demo\/projects\/paste\/Sources\/PasteApp\/ClipCardViews\.swift#L80-L87"/);
   assert.match(html, />ClipCardViews\.swift<\/a>/);
   const bad = render('<a href="javascript:alert(1)">bad</a>');
   assert.ok(!bad.toLowerCase().includes('javascript:'), 'javascript: 协议仍必须清除');
 });
 
 test('回归：mdUrlTransform 放行 file:// 链接避免被 react-markdown 剥成空 href 刷新页面，同时拦截危险协议', () => {
-  const fileHref = 'file:///Users/bollo/Workspaces/01-codespaces/PawAgent/web/src/App.tsx#L620-L640';
+  const fileHref = 'file:///Users/demo/projects/PawAgent/web/src/App.tsx#L620-L640';
   assert.equal(mdUrlTransform(fileHref), fileHref);
   assert.equal(mdUrlTransform('https://example.com/a?b=1#c'), 'https://example.com/a?b=1#c');
   assert.equal(mdUrlTransform('docs/readme.md#intro'), 'docs/readme.md#intro');

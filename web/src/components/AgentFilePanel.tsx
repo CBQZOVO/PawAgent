@@ -5,7 +5,7 @@ import { type Attachment } from '@paw/shared';
 import { downloadOfficeEngine, getFsFile, getFsTree, getOfficeDownloadProgress, getOfficePreview, OfficeError, type FsEntry, type FsFile, type OfficeDownloadProgress } from '../api/client';
 import { inlineMediaSrc } from '../lib/attachments';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
-import { extOf, fileBadgeStyle, isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
+import { extOf, fileBadgeStyle, fileIconSrc, isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
 import {
   basenameOf,
   buildPreviewFileAttachment,
@@ -31,8 +31,13 @@ import CodeEditor from './CodeEditor';
  * 工作区文件从磁盘读全文（可编辑/保存），内联附件直接用 content 渲染。
  */
 
-/** CodeBuddy 同款文件类型徽章：彩色圆角方块 + 缩写（浅底配深字，size 传了按像素缩放） */
+/** 文件类型图标：优先使用 /icons/file-types/*.png，未命中回退彩色圆角方块 + 缩写 */
 function FileBadge({ name, size }: { name: string; size?: number }) {
+  const iconSrc = fileIconSrc(name);
+  if (iconSrc) {
+    const px = size ? Math.max(14, Math.round(size * 1.25)) : 16;
+    return <img className="file-type-icon" src={iconSrc} width={px} height={px} alt="" aria-hidden draggable={false} />;
+  }
   const b = fileBadgeStyle(extOf(name));
   const scaled = size ? { fontSize: Math.round(size * 0.58), minWidth: Math.round(size * 1.7), height: Math.round(size * 1.15) } : undefined;
   return <span className="afp-badge" style={{ backgroundColor: b.color, color: b.fg, ...scaled }}>{b.label}</span>;

@@ -516,7 +516,7 @@ export async function getModels(): Promise<{ models: ModelInfo[]; default?: stri
   return r.json();
 }
 
-export type SearchProvider = 'deepseek' | 'kimi' | 'ddg';
+export type SearchProvider = 'deepseek' | 'kimi' | 'ddg' | 'deepseek_server';
 
 export async function getSearchConfig(): Promise<{ provider: SearchProvider; hasDeepseekKey: boolean; hasKimiKey: boolean }> {
   const r = await fetch('/api/search-config');

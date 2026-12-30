@@ -2126,6 +2126,39 @@ await atest('happy：deleteSessionMessages 支持单条与批量删除会话消�
   deleteSession(sid);
 });
 
+await atest('happy：buildRequestTools 开启 serverWebSearch 时旁路本地 web_search 并注入 deepseek_web_search', async () => {
+  const { buildRequestTools } = await import('../src/gateway/client.js');
+  const { loadSearchConfig, webSearch } = await import('../src/tools/web-search.js');
+  const sampleTools = [
+    { name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } },
+    { name: 'web_search', description: 'search', parameters: { type: 'object', properties: {} } },
+  ];
+
+  const normal = buildRequestTools(sampleTools, false)!;
+  assert.equal(normal.length, 2);
+  assert.ok(normal.every((t) => t.type === 'function'));
+
+  const server = buildRequestTools(sampleTools, true)!;
+  assert.equal(server.length, 2);
+  assert.deepEqual(server[0], {
+    type: 'function',
+    function: { name: 'read_file', description: 'read', parameters: { type: 'object', properties: {} } },
+  });
+  assert.deepEqual(server[1], { type: 'deepseek_web_search' });
+
+  const prev = process.env.SEARCH_PROVIDER;
+  process.env.SEARCH_PROVIDER = 'deepseek_server';
+  try {
+    const cfg = await loadSearchConfig();
+    assert.equal(cfg.provider, 'deepseek_server');
+    const msg = await webSearch({ query: 'test' });
+    assert.match(msg, /deepseek_web_search/);
+  } finally {
+    if (prev === undefined) delete process.env.SEARCH_PROVIDER;
+    else process.env.SEARCH_PROVIDER = prev;
+  }
+});
+
 await rm(tmp, { recursive: true, force: true });
 
 console.log(`\n${pass} 项通过`);

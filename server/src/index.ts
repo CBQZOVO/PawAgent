@@ -1591,8 +1591,8 @@ app.post('/api/search-config', async (c) => {
     return c.json({ error: '缺少 provider 或 key 参数' }, 400);
   }
   if (hasProvider) {
-    if (provider !== 'deepseek' && provider !== 'kimi' && provider !== 'ddg') {
-      return c.json({ error: 'provider 必须是 deepseek、kimi 或 ddg' }, 400);
+    if (provider !== 'deepseek' && provider !== 'kimi' && provider !== 'ddg' && provider !== 'deepseek_server') {
+      return c.json({ error: 'provider 必须是 deepseek、kimi、ddg 或 deepseek_server' }, 400);
     }
     if (process.env.SEARCH_PROVIDER && process.env.SEARCH_PROVIDER !== provider) {
       return c.json({ error: `SEARCH_PROVIDER 环境变量已固定为 ${process.env.SEARCH_PROVIDER}，配置文件不会生效` }, 400);

@@ -16,6 +16,7 @@ import {
   type ToolRuntime,
 } from '@paw/kernel';
 import { streamChat, type GatewayConfig } from '../gateway/client.js';
+import { loadSearchConfig } from '../tools/web-search.js';
 import { isLocalCliModel, streamLocalCliEvents } from '../gateway/local-cli.js';
 import { loadPersonaPrompt, withPersona } from '../persona.js';
 import { loadWorkspaceBlock } from '../workspace.js';
@@ -264,7 +265,9 @@ export async function* runAgent(
       + (wsBlock ? '\n\n' + wsBlock : '')
       + (extraSystemNote ? '\n\n' + extraSystemNote : '');
   }
-  const provider: StreamChatFn = (s) => streamChat({ ...cfg, workspace }, s.messages, s.tools, s.images, s.signal);
+  const searchCfg = await loadSearchConfig();
+  const serverWebSearch = searchCfg.provider === 'deepseek_server';
+  const provider: StreamChatFn = (s) => streamChat({ ...cfg, workspace, serverWebSearch }, s.messages, s.tools, s.images, s.signal);
   const tools = createPawToolRuntime(cfg, {
     workspace, parentSessionId, referencedSessionIds, connectionCode, authorize,
     eagerToolNames: options.mcpServer ? mcpToolNamesForServer(options.mcpServer) : undefined,

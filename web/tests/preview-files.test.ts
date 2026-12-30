@@ -8,7 +8,10 @@ import {
   resolvePreviewAbsPath,
   type PreviewFile,
 } from '../src/lib/preview-files';
-import { buildHtmlPreviewUrl, resolveHtmlPreviewTarget } from '../src/lib/file-preview';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { extractMessageDeliverables } from '../src/lib/deliverables';
+import { buildHtmlPreviewUrl, fileIconSrc, resolveHtmlPreviewTarget } from '../src/lib/file-preview';
 
 let pass = 0;
 let total = 0;
@@ -134,20 +137,82 @@ await test('回归：点击产物卡片预览相对路径 HTML（如 site/404.ht
 });
 
 await test('回归：聊天里的工作区相对文件链接按本地文件打开，不再当作域名拼成 https 浏览器地址', () => {
-  const ws = '/Users/bollo/workspaces/gs-cloud/tax-otf';
-  const href = 'patch-comprehensive/output/Cloud60OTF20261216RE个税算税底稿与人员信息报送补丁.gs';
+  const ws = '/Users/demo/workspace/demo-app';
+  const href = 'dist/output/release-bundle-20261216.zip';
   assert.equal(resolveLocalFileLink(href, ws), href);
   // URL 编码的中文文件名要解码后交给预览面板
-  assert.equal(resolveLocalFileLink('patch-comprehensive/output/%E8%A1%A5%E4%B8%81.gs', ws), 'patch-comprehensive/output/补丁.gs');
+  assert.equal(resolveLocalFileLink('dist/output/%E6%8A%A5%E5%91%8A.zip', ws), 'dist/output/报告.zip');
   // 工作区内绝对路径和 file:// 同样按本地文件处理
-  assert.equal(resolveLocalFileLink(`${ws}/output/a.gs`, ws), `${ws}/output/a.gs`);
-  assert.equal(resolveLocalFileLink('file:///Users/bollo/out/a%20b.gs', ws), '/Users/bollo/out/a b.gs');
+  assert.equal(resolveLocalFileLink(`${ws}/output/a.zip`, ws), `${ws}/output/a.zip`);
+  assert.equal(resolveLocalFileLink('file:///Users/demo/out/a%20b.zip', ws), '/Users/demo/out/a b.zip');
   // 显式网页链接、裸域名、同源根相对地址仍走原逻辑
-  assert.equal(resolveLocalFileLink('https://example.com/a.gs', ws), null);
+  assert.equal(resolveLocalFileLink('https://example.com/a.zip', ws), null);
   assert.equal(resolveLocalFileLink('example.com/docs', ws), null);
   assert.equal(resolveLocalFileLink('/api/fs/file', ws), null);
   // 无路径的单文件相对链接（如 README.md）也是本地文件
   assert.equal(resolveLocalFileLink('README.md', ws), 'README.md');
+});
+
+await test('fileIconSrc 映射常见文件类型图标且对应 PNG 资源均存在于 web/public/icons/file-types', () => {
+  const cases: Array<[string, string | null]> = [
+    ['script.ps1', '/icons/file-types/powershell.png'],
+    ['app.py', '/icons/file-types/python.png'],
+    ['index.ts', '/icons/file-types/typescript.png'],
+    ['Comp.tsx', '/icons/file-types/react.png'],
+    ['bower.json', '/icons/file-types/bower.png'],
+    ['.env.local', '/icons/file-types/config.png'],
+    ['README.md', '/icons/file-types/markdown.png'],
+    ['query.sql', '/icons/file-types/sql.png'],
+    ['docker-compose.yml', '/icons/file-types/yaml.png'],
+    ['bundle.zip', '/icons/file-types/archive.png'],
+    ['mail.eml', '/icons/file-types/email.png'],
+    ['report.xlsx', '/icons/file-types/xlsx.png'],
+    ['legacy.xls', '/icons/file-types/xls.png'],
+    ['data.csv', '/icons/file-types/csv.png'],
+    ['invoice.ofd', '/icons/file-types/ofd.png'],
+    ['spec.pdf', '/icons/file-types/pdf.png'],
+    ['deck.pptx', '/icons/file-types/pptx.png'],
+    ['slides.ppt', '/icons/file-types/ppt.png'],
+    ['contract.docx', '/icons/file-types/docx.png'],
+    ['note.doc', '/icons/file-types/doc.png'],
+    ['map.xmind', '/icons/file-types/xmind.png'],
+    ['notes.txt', '/icons/file-types/text.png'],
+    ['voice.mp3', '/icons/file-types/audio.png'],
+    ['photo.png', '/icons/file-types/image.png'],
+    ['unknown.xyz', null],
+  ];
+  for (const [name, expected] of cases) {
+    const src = fileIconSrc(name);
+    assert.equal(src, expected, `unexpected icon for ${name}`);
+    if (src) {
+      const diskPath = path.join(process.cwd(), 'web', 'public', src.slice(1));
+      assert.ok(existsSync(diskPath), `missing icon asset: ${diskPath}`);
+    }
+  }
+});
+
+await test('回归：交付物卡片的相对路径（如 CHANGELOG.yaml）无 stat.absPath 时必须按工作区拼成绝对路径供 Finder 定位', () => {
+  assert.equal(resolvePreviewAbsPath('CHANGELOG.yaml', '/repo/demo'), '/repo/demo/CHANGELOG.yaml');
+  assert.equal(resolvePreviewAbsPath('CHANGELOG.yaml', 'C:\\repo\\demo'), 'C:\\repo\\demo\\CHANGELOG.yaml');
+  assert.equal(resolvePreviewAbsPath('/abs/CHANGELOG.yaml', '/repo/demo'), '/abs/CHANGELOG.yaml');
+  assert.equal(resolvePreviewAbsPath('CHANGELOG.yaml', ''), '');
+});
+
+await test('回归：交付物提取识别反引号内的相对产物路径（如 .zip），并优先排在工具修改的 YAML 之前', () => {
+  const msg: ViewMessage = {
+    id: 'a-bundle',
+    role: 'assistant',
+    ts: 1,
+    content: [
+      { type: 'tool-call', id: 't1', name: 'edit_file', args: { path: 'CHANGELOG.yaml' }, ok: true },
+      { type: 'text', text: '产物已生成。\n\n`dist/output/release-bundle.zip` (606,883 字节)' },
+    ],
+  };
+  const items = extractMessageDeliverables(msg);
+  assert.equal(items[0]?.path, 'dist/output/release-bundle.zip');
+  assert.equal(items[0]?.source, 'text');
+  assert.equal(items[1]?.path, 'CHANGELOG.yaml');
+  assert.equal(items[1]?.source, 'tool');
 });
 
 console.log(`\npreview-files: ${pass}/${total} passed`);

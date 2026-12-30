@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Schema, type Node } from 'prosemirror-model';
 import { splitAttachmentPlaceholders, type Attachment } from '@paw/shared';
 import { attachmentKey, chipLabel, DB_CONTEXT_MIME, PASTE_TEXT_MIME } from '../../lib/attachments';
-import { extOf, fileBadgeStyle } from '../../lib/file-preview';
+import { extOf, fileBadgeStyle, fileIconSrc } from '../../lib/file-preview';
 
 const icons = {
   folder: renderToStaticMarkup(<Folder size={14} aria-hidden />),
@@ -33,14 +33,27 @@ export const schema = new Schema({ nodes: {
           : isDb ? icons.database
             : isPasted ? icons.pasted : '';
       if (node.attrs.kind !== 'image' && node.attrs.mime !== 'inode/directory' && !isPasted && !isDb) {
-        // 文件：类型徽章（Seti/Material 配色），与消息气泡、队列 chip 同款
-        const b = fileBadgeStyle(extOf(node.attrs.name));
-        const badge = document.createElement('span');
-        badge.className = 'file-badge';
-        badge.style.backgroundColor = b.color;
-        badge.style.color = b.fg;
-        badge.textContent = b.label;
-        chip.append(badge);
+        // 文件：优先用 /icons/file-types/*.png 图标，未命中时回退彩色缩写徽章
+        const iconSrc = fileIconSrc(node.attrs.name);
+        if (iconSrc) {
+          const img = document.createElement('img');
+          img.className = 'file-type-icon';
+          img.src = iconSrc;
+          img.width = 15;
+          img.height = 15;
+          img.alt = '';
+          img.setAttribute('aria-hidden', 'true');
+          img.draggable = false;
+          chip.append(img);
+        } else {
+          const b = fileBadgeStyle(extOf(node.attrs.name));
+          const badge = document.createElement('span');
+          badge.className = 'file-badge';
+          badge.style.backgroundColor = b.color;
+          badge.style.color = b.fg;
+          badge.textContent = b.label;
+          chip.append(badge);
+        }
       }
       const label = document.createElement('span');
       // 只显示文件名，完整路径留在 title 里（name 仍是身份键，不能改）

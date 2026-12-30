@@ -57,7 +57,7 @@ test('happy：单轮问答导出 PDF 默认嵌入图片原图、渲染 Markdown 
   const html = buildSessionsPdfHtml([{
     id: 's1',
     title: '英语翻译练习',
-    workspace: '/Users/bollo/Workspaces/04-学习',
+    workspace: '/Users/demo/projects/study',
     updatedAt: sampleMessages[1].ts,
     messages: sampleMessages,
   }], { baseUrl: 'http://127.0.0.1:8787', extraCss: '' });

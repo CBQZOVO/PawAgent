@@ -5,6 +5,7 @@ import { statFiles, type FileStatInfo } from '../api/client';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 import { extractMessageDeliverables, formatFileSize } from '../lib/deliverables';
 import { extOf } from '../lib/file-preview';
+import { resolvePreviewAbsPath } from '../lib/preview-files';
 import FileBadge from './FileBadge';
 
 /**
@@ -45,14 +46,16 @@ export default function DeliverableCards({
       if (c.source === 'text' && !(st?.exists === true && !st.isDir)) continue;
       // 工具写入的文件若已确认不存在/是目录则隐藏，stat 未返回前先展示
       if (c.source === 'tool' && st && (!st.exists || st.isDir)) continue;
-      const absPath = st?.absPath || c.path;
+      // /api/fs/stat 出于安全不回显 absPath；相对路径必须用会话工作区拼成绝对路径，
+      // 否则 Electron shell.showItemInFolder('CHANGELOG.yaml') 在 macOS 上会静默失败。
+      const absPath = st?.absPath || resolvePreviewAbsPath(c.path, workspace || '') || c.path;
       const norm = absPath.replace(/\\/g, '/');
       if (seenAbs.has(norm)) continue;
       seenAbs.add(norm);
       out.push({ ...c, size: st?.size, absPath });
     }
     return out;
-  }, [candidates, stats]);
+  }, [candidates, stats, workspace]);
 
   if (!items.length) return null;
 
@@ -84,7 +87,7 @@ export default function DeliverableCards({
                 <div className="deliverable-name">{item.name}</div>
                 <div className="deliverable-meta">{sizeText || ext || '文件'}</div>
               </div>
-              {canReveal() && (
+              {canReveal() && !!resolvePreviewAbsPath(item.absPath, workspace || '') && (
                 <button
                   type="button"
                   className="deliverable-reveal"
@@ -92,7 +95,7 @@ export default function DeliverableCards({
                   aria-label={revealItemLabel()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    revealPath(item.absPath);
+                    revealPath(resolvePreviewAbsPath(item.absPath, workspace || ''));
                   }}
                 >
                   <FolderOpen size={14} />

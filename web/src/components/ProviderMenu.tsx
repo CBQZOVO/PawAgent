@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Globe2 } from 'lucide-react';
 import type { SearchProvider } from '../api/client';
 
-const LABELS: Record<SearchProvider, string> = { deepseek: 'DeepSeek', kimi: 'Kimi', ddg: 'DuckDuckGo' };
+const LABELS: Record<SearchProvider, string> = {
+  deepseek: 'DeepSeek',
+  kimi: 'Kimi',
+  ddg: 'DuckDuckGo',
+  deepseek_server: 'DeepSeek 服务端',
+};
 
 /** 侧栏底部的搜索引擎切换（受控组件） */
 export default function ProviderMenu({
@@ -62,16 +67,29 @@ export default function ProviderMenu({
         </button>
         {open && (
           <div className="popup popup-up search-popup">
-            {(['deepseek', 'kimi', 'ddg'] as SearchProvider[]).map((p) => (
+            {(['deepseek', 'deepseek_server', 'kimi', 'ddg'] as SearchProvider[]).map((p) => (
               <button
                 key={p}
                 className={'popup-item' + (p === provider ? ' selected' : '')}
                 onClick={() => { onSwitch(p); closeEditor(); }}
               >
-                <span>{p === 'ddg' ? 'DuckDuckGo（免费）' : LABELS[p]}</span>
+                <span>
+                  {p === 'ddg'
+                    ? 'DuckDuckGo（免费）'
+                    : p === 'deepseek_server'
+                      ? 'DeepSeek 服务端（免 Key）'
+                      : LABELS[p]}
+                </span>
                 {p === provider && <Check size={13} />}
               </button>
             ))}
+            {provider === 'deepseek_server' && (
+              <div className="search-key-setup">
+                <div className="search-key-hint">
+                  透传 deepseek_web_search 给网关（仅计 Token 费；Qoder 渠道不支持）
+                </div>
+              </div>
+            )}
             {keyType && (editing || !hasCurrentKey) && (
               <div className="search-key-setup">
                 {!editing ? (

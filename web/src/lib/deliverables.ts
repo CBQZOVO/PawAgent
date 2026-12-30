@@ -13,11 +13,13 @@ export interface DeliverableCandidate {
 /** 临时脚本/系统目录，不作为面向用户的最终产物展示 */
 const EPHEMERAL_PATH_RE = /^(?:\/(?:tmp|private\/tmp|var|dev|etc|usr|System|bin|sbin|proc|sys)\/|[A-Za-z]:\\(?:Windows|Temp)\\)/i;
 
-/** 正文路径提取：只认常见可交付文档/压缩包/图片/数据/代码扩展名，避免误抓路由或版本号 */
-const DELIVERABLE_EXT_RE = /\.(?:docx?|xlsx?|pptx?|pdf|csv|tsv|zip|tar\.gz|tgz|rar|7z|png|jpe?g|webp|gif|svg|bmp|md|markdown|txt|json|html?|xml|yaml|yml|xmind|mp3|mp4|wav|py|ts|tsx|js|jsx|java|go|rs|swift|sh|sql)$/i;
+/** 正文路径提取：只认常见可交付文档/压缩包/图片/数据/代码/补丁扩展名，避免误抓路由或版本号 */
+const DELIVERABLE_EXT_RE = /\.(?:docx?|xlsx?|pptx?|pdf|ofd|csv|tsv|zip|tar\.gz|tgz|rar|7z|jar|war|apk|dmg|exe|msi|png|jpe?g|webp|gif|svg|bmp|md|markdown|txt|json|html?|xml|yaml|yml|xmind|mp3|mp4|wav|py|ts|tsx|js|jsx|java|go|rs|swift|sh|ps1|bat|sql)$/i;
 
 /** 匹配反引号内的绝对路径（允许文件名含空格） */
 const BACKTICK_ABS_PATH_RE = /`((?:\/(?:Users|home|Volumes|mnt|opt|srv|data)\/[^`\r\n]+?|[A-Za-z]:\\[^`\r\n]+?))`/g;
+/** 匹配反引号内带目录分隔符的相对路径（如 `dist/output/report.zip`；前端会经 /api/fs/stat 校验真实存在，防误报） */
+const BACKTICK_REL_PATH_RE = /`((?:\.[\\/])?[^`\r\n:/\\][^`\r\n:]*[\\/][^`\r\n]+?)`/g;
 /** 匹配正文里裸露的绝对路径（不含空白与常见标点） */
 const BARE_ABS_PATH_RE = /(?:^|[\s(>「【：:])((?:\/(?:Users|home|Volumes|mnt|opt|srv|data)\/[^\s`"'<>|*?()（）\[\]【】,，。;；:：]+?|[A-Za-z]:\\[^\s`"'<>|*?()（）\[\]【】,，。;；:：]+?))(?=$|[\s)<」】,，。;；])/g;
 
@@ -56,6 +58,9 @@ export function extractMessageDeliverables(m: ViewMessage): DeliverableCandidate
   if (finalText) {
     for (const m1 of finalText.matchAll(BACKTICK_ABS_PATH_RE)) {
       if (m1[1]) add(m1[1], 'text');
+    }
+    for (const mRel of finalText.matchAll(BACKTICK_REL_PATH_RE)) {
+      if (mRel[1]) add(mRel[1], 'text');
     }
     for (const m2 of finalText.matchAll(BARE_ABS_PATH_RE)) {
       if (m2[1]) add(m2[1], 'text');

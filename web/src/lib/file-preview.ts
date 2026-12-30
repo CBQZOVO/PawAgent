@@ -60,6 +60,58 @@ export function buildHtmlPreviewUrl(root: string, file: string, tick = 0): strin
   return tick > 0 ? `${url}${url.includes('?') ? '&' : '?'}_paw=${tick}` : url;
 }
 
+/** 文件名/扩展名 → /icons/file-types/*.png 静态图标路径（未命中的扩展名返回 null，由调用方回退到彩色缩写徽章） */
+const FILE_TYPE_ICON_MAP: Record<string, string> = {
+  bat: 'bat', cmd: 'bat',
+  bower: 'bower',
+  c: 'c', h: 'c',
+  conf: 'config', cfg: 'config', ini: 'config', toml: 'config', env: 'config', properties: 'config',
+  cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp', hxx: 'cpp',
+  cs: 'csharp', csharp: 'csharp',
+  css: 'css',
+  go: 'go',
+  html: 'html', htm: 'html',
+  jade: 'jade', pug: 'jade',
+  java: 'java',
+  js: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  json: 'json', jsonc: 'json', json5: 'json',
+  less: 'less',
+  md: 'markdown', markdown: 'markdown', mdx: 'markdown',
+  php: 'php',
+  ps1: 'powershell', psm1: 'powershell', psd1: 'powershell',
+  py: 'python', pyw: 'python', pyi: 'python',
+  jsx: 'react', tsx: 'react',
+  rb: 'ruby',
+  sass: 'sass', scss: 'sass',
+  sh: 'shell', bash: 'shell', zsh: 'shell', fish: 'shell',
+  sql: 'sql',
+  ts: 'typescript', mts: 'typescript', cts: 'typescript',
+  vue: 'vue',
+  xml: 'xml', svg: 'xml', xsd: 'xml', xsl: 'xml',
+  yaml: 'yaml', yml: 'yaml',
+  zip: 'archive', rar: 'archive', '7z': 'archive', tar: 'archive', gz: 'archive', tgz: 'archive', bz2: 'archive', xz: 'archive', jar: 'archive', war: 'archive',
+  eml: 'email', msg: 'email',
+  xls: 'xls', xlsx: 'xlsx', xlsm: 'xlsx', csv: 'csv', et: 'et', ett: 'et',
+  ofd: 'ofd',
+  pdf: 'pdf',
+  ppt: 'ppt', pptx: 'pptx', pps: 'pptx', ppsx: 'pptx', dps: 'wpp', dpt: 'wpp',
+  doc: 'doc', docx: 'docx', rtf: 'wps', wps: 'wps', wpt: 'wps',
+  txt: 'text', log: 'text',
+  xmind: 'xmind',
+  mp3: 'audio', wav: 'audio', m4a: 'audio', flac: 'audio', aac: 'audio', ogg: 'audio', opus: 'audio', wma: 'audio',
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image', ico: 'image', avif: 'image', tif: 'image', tiff: 'image',
+};
+
+export function fileIconSrc(nameOrExt: string): string | null {
+  const lower = nameOrExt.toLowerCase();
+  const base = lower.split(/[\\/]/).pop() || lower;
+  if (base === 'bower.json' || base === '.bowerrc') return '/icons/file-types/bower.png';
+  if (base === '.env' || base.startsWith('.env.')) return '/icons/file-types/config.png';
+  const ext = base.includes('.') ? base.split('.').pop() || '' : base;
+  const hit = FILE_TYPE_ICON_MAP[ext];
+  return hit ? `/icons/file-types/${hit}.png` : null;
+}
+
 /**
  * 文件类型徽章：CodeBuddy 那种彩色小方块 + 类型缩写，用在 tab / 文件列表。
  * 配色取 Material Icon Theme 的经典色，一眼能认出语言。

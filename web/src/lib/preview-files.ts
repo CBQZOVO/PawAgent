@@ -31,7 +31,7 @@ export function basenameOf(p: string): string {
   return p.split(/[\\/]/).pop() || p;
 }
 
-/** 常见顶级域名：用来区分 `example.com/docs` 这类裸网址和 `dir/file.gs` 这类本地相对路径 */
+/** 常见顶级域名：用来区分 `example.com/docs` 这类裸网址和 `dir/file.md` 这类本地相对路径 */
 const COMMON_TLDS = new Set([
   'com', 'cn', 'net', 'org', 'io', 'dev', 'app', 'me', 'co', 'cc', 'tv', 'ai',
   'info', 'biz', 'xyz', 'top', 'site', 'online', 'tech', 'store', 'shop', 'pro', 'club', 'vip',
@@ -56,7 +56,7 @@ function isDomainLike(segment: string): boolean {
 /**
  * 把聊天正文里指向本机文件的链接解析成预览面板可用的路径；返回 null 表示按普通网址处理。
  *
- * Agent 常把产物写成工作区相对路径链接（如 `[补丁](patch-comprehensive/output/xxx.gs)`），
+ * Agent 常把产物写成工作区相对路径链接（如 `[产物](dist/output/report.zip)`），
  * 这类 href 没有协议头。之前交给 normalizeBrowserUrl 会补成 `https://patch-comprehensive/...`
  * 打开空白浏览器页（2026-12-16 用户报的）。这里负责识别 `file://`、本机绝对路径、
  * 相对路径文件链接，交给右侧文件预览面板打开，而不是当域名补全。
