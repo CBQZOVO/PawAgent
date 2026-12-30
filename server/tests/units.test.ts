@@ -916,6 +916,27 @@ await atest('web_fetch：正文里的 < 和属性值里的 > 不再吞掉后续�
   assert.ok(!text.includes('rel="stylesheet"'));
 });
 
+await atest('回归：web_fetch 按 Content-Type 字符集解码，中文站 GBK 页面不再乱码', async () => {
+  const { charsetOf } = await import('../src/tools/web-fetch.js');
+  // 显式声明的字符集优先
+  assert.equal(charsetOf('text/html; charset=utf-8'), 'utf-8');
+  assert.equal(charsetOf('text/html; charset=GBK'), 'gbk');
+  assert.equal(charsetOf('text/html; charset="gb2312"'), 'gb2312');
+  // 声明 charset 但内容其实是 UTF-8：仍按声明解（服务器说了算）
+  assert.equal(charsetOf('application/json; charset=utf-8'), 'utf-8');
+  // 无 charset 时按内容嗅探：UTF-8 中文严格解码通过
+  const utf8 = new TextEncoder().encode('<html><body><p>上证指数</p></body></html>');
+  assert.equal(charsetOf('text/html', utf8), 'utf-8');
+  // 无 charset 且不是合法 UTF-8（GBK 字节）→ 判为 gb18030
+  const gbk = new Uint8Array([0x3c, 0x70, 0x3e, 0xd6, 0xd0, 0xcc, 0xe5, 0xb9, 0xb6, 0x3c, 0x2f, 0x70, 0x3e]);
+  assert.equal(charsetOf('text/html', gbk), 'gb18030');
+  // GBK 字节用 gb18030 解出正确中文（新浪财经个股页就是这种）
+  const decoded = new TextDecoder('gb18030').decode(gbk);
+  assert.match(decoded, /中/);
+  // 无字节时兜底 utf-8
+  assert.equal(charsetOf('text/html'), 'utf-8');
+});
+
 await atest('memory：save → search → 更新 → delete 全链路', async () => {
   const saved = await executeTool('memory_save', { title: '测试记忆-工具集', content: 'Paw 工具集测试专用条目', tags: '测试' }, 'm1', {});
   assert.equal(saved.isError, false);

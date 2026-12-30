@@ -33,6 +33,43 @@ function decodeEntities(s: string): string {
     .replace(/&([a-z]+);/gi, (m, name) => ENTITIES[name.toLowerCase()] ?? m);
 }
 
+/** 拼接下载的分片字节 */
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  if (chunks.length === 1) return chunks[0];
+  const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+/**
+ * 从 Content-Type 头取字符集；取不到就按内容嗅探 GBK/UTF-8。
+ *
+ * 为什么需要：中文站（新浪财经、腾讯财经等）大量返回 `Content-Type: text/html`
+ * ——不带 charset，而正文是 GBK/GB2312。用默认 UTF-8 解会得到整页乱码，
+ * 模型看到乱码就会判定"抓取失败"并改走别的路径（2026-12-30 实测：
+ * 抓新浪财经个股页整页乱码，模型被迫改用 http_request 走东财 API 才拿到行情）。
+ *
+ * 嗅探：GBK 汉字区字节多落在 0x81-0xFE 且成对出现，UTF-8 中文是 3 字节 E4-E9 开头。
+ * 判据用「非法 UTF-8 序列占比」：能按 UTF-8 严格解码就不动，解不了就当 GBK。
+ */
+export function charsetOf(contentType: string, bytes?: Uint8Array): string {
+  const m = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType || '');
+  const declared = m?.[1]?.toLowerCase();
+  if (declared && declared !== 'iso-8859-1') return declared;
+  if (bytes && bytes.length) {
+    // 严格 UTF-8 解码：失败说明不是 UTF-8，按 GBK 处理
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      return 'utf-8';
+    } catch {
+      return 'gb18030';
+    }
+  }
+  return 'utf-8';
+}
+
 /** HTML → 可读文本：块级标签转换行，列表项加 bullet，其余标签剥掉 */
 export function htmlToText(html: string): { title: string; text: string } {
   const title = decodeEntities(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() || '');
@@ -114,22 +151,25 @@ export async function webFetch(args: Record<string, unknown>, signal?: AbortSign
   }
   if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
   const ctype = resp.headers.get('content-type') || '';
-  // 限量下载
+  // 限量下载：先收字节再定编码——判定是否 UTF-8 需要完整字节流（严格解码会失败）
   const reader = resp.body?.getReader();
-  let raw = '';
+  let chunks: Uint8Array[] = [];
+  let total = 0;
   if (reader) {
-    const dec = new TextDecoder();
-    let bytes = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      bytes += value.byteLength;
-      raw += dec.decode(value, { stream: true });
-      if (bytes > MAX_BYTES) { await reader.cancel(); break; }
+      chunks.push(value);
+      total += value.byteLength;
+      if (total > MAX_BYTES) { await reader.cancel(); break; }
     }
   } else {
-    raw = await resp.text();
+    chunks = [new Uint8Array(await resp.arrayBuffer())];
   }
+  const bytes = concatBytes(chunks);
+  // 按响应声明的字符集解码：中文站（新浪财经等）常返回 GBK/GB2312 且
+  // Content-Type 不带 charset，用默认 UTF-8 解会得到整页乱码。
+  const raw = new TextDecoder(charsetOf(ctype, bytes)).decode(bytes);
   // JSON / 纯文本直接给
   if (ctype.includes('json') || ctype.includes('text/plain')) {
     const body = raw.length > MAX_CHARS ? raw.slice(0, MAX_CHARS) + '\n…[截断]' : raw;
