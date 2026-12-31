@@ -7,6 +7,7 @@ import { ANALYZE_CODE_IMPACT_SCHEMA, executeAnalyzeCodeImpact } from '../tools/d
 import { JAVA_DECOMPILE_SCHEMA, executeJavaDecompile } from '../tools/java-decompile.js';
 import { READ_LOG_SCHEMA, executeReadLog } from '../tools/log.js';
 import { ARCHIVE_TOOL_SCHEMAS, executeArchiveTool } from '../tools/archive.js';
+import { PSD_TOOL_SCHEMAS, executePsdTool } from '../tools/psd.js';
 import { spillLargeOutput } from '../tools/output-guard.js';
 import { resolveToolPath } from '../workspace.js';
 import { recordFileChange } from '../snapshots.js';
@@ -64,7 +65,7 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
         } else {
           full = rawBuf.toString('utf-8');
           if (full.includes('\u0000')) {
-            throw new Error(`该文件包含二进制数据（${abs}），read_file 只用于纯文本代码/配置；图片请改用 read_image，Office/PDF 文档请改用 document_text，zip/jar/.skill 请改用 archive_list / archive_read / archive_extract`);
+            throw new Error(`该文件包含二进制数据（${abs}），read_file 只用于纯文本代码/配置；图片请改用 read_image，PSD/PSB 请改用 psd_inspect / psd_metadata / psd_preview / psd_extract_layer，Office/PDF 文档请改用 document_text，zip/jar/.skill 请改用 archive_list / archive_read / archive_extract`);
           }
         }
         const lines = full.split('\n');
@@ -113,6 +114,12 @@ export const workspaceFsPlugin: PawPlugin<ServerToolExecCtx> = {
       meta: { readOnly: schema.name !== 'archive_extract', mutating: schema.name === 'archive_extract', prunable: true, deferred: true },
       execute: (args: Record<string, unknown>, _id: string, ctx: ServerToolExecCtx) =>
         executeArchiveTool(schema.name, args, ctx.workspace),
+    })),
+    ...PSD_TOOL_SCHEMAS.map((schema) => ({
+      schema,
+      meta: { readOnly: schema.name !== 'psd_extract_layer', mutating: schema.name === 'psd_extract_layer', prunable: true, deferred: true },
+      execute: (args: Record<string, unknown>, id: string, ctx: ServerToolExecCtx) =>
+        executePsdTool(schema.name, args, id, ctx),
     })),
     ...EDIT_TOOL_SCHEMAS.map((schema) => ({
       schema,

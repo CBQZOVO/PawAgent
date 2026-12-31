@@ -45,6 +45,7 @@ export const PROBE_TOOLS = new Set([
   'git_status', 'git_diff', 'git_log',
   'memory_search', 'search_parent_session',
   'archive_list', 'archive_read', 'archive_search',
+  'psd_inspect', 'psd_metadata', 'psd_preview',
   'java_decompile', 'jar_explore', 'read_log', 'db_schema',
   'json_query', 'diff_files', 'text_codec', 'timestamp_convert',
   'browser_snapshot', 'browser_network', 'browser_console',

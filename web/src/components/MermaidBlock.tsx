@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { Components } from 'react-markdown';
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { buildMermaidExportFilename, detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, parseSvgExportSize, textFromChildren } from '../lib/markdown-mermaid';
+import { resolveMarkdownImageSrc } from '../lib/markdown-schema';
 
 /** mermaid 渲染时会往 body 挂临时节点，固定 id 在并发/双跑时会撞车，所以每次渲染递增 */
 let renderSeq = 0;
@@ -587,7 +588,7 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   );
 });
 
-/** 两处 Markdown 渲染共用：在 pre 层拦截 language-mermaid，普通代码块附带右上角复制按钮 */
+/** 两处 Markdown 渲染共用：在 pre 层拦截 language-mermaid，普通代码块附带右上角复制按钮，本地 file:// / 绝对路径图片走 /api/fs/raw */
 export const mermaidComponents: Components = {
   pre: ({ children, ...props }) => {
     const first = Array.isArray(children) ? children[0] : children;
@@ -597,4 +598,7 @@ export const mermaidComponents: Components = {
     }
     return <MarkdownCodeBlock {...props}>{children}</MarkdownCodeBlock>;
   },
+  img: ({ src, alt, loading, ...props }) => (
+    <img {...props} src={resolveMarkdownImageSrc(typeof src === 'string' ? src : undefined)} alt={alt ?? ''} loading={loading ?? 'lazy'} />
+  ),
 };

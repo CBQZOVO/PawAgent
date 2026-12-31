@@ -127,7 +127,9 @@ function fileAttachmentBlock(a: Attachment): string {
     ? '用户要读原文且没有特殊格式要求时，直接调用 document_text 解析后阅读，不需要使用文档 SKILL；需要 JSON 结果用 document_parse output=json，需要按页/标题组织时调用 document_outline。'
     : /\.(png|jpe?g|bmp|gif|webp)$/i.test(a.name)
       ? '需要看图片内容时调用 read_image 按路径读取。'
-      : /\.(zip|jar|skill)$/i.test(a.name)
+      : /\.(psd|psb)$/i.test(a.name)
+        ? '这是 Photoshop PSD/PSB 分层设计文件：用 psd_inspect 看图层树与尺寸，psd_metadata 取元数据与文字汇总，psd_preview 生成合成图/单层/分层拼版预览，psd_extract_layer 导出透明 PNG 图层。不要用 read_file 硬读。'
+        : /\.(zip|jar|skill)$/i.test(a.name)
         ? '这是归档文件（.skill 本质是 zip）：先用 archive_list 看条目、archive_read 读单个文本条目；需要落盘解压时调用 archive_extract，jar 里的 class 要看结构或源码优先用 jar_explore（没有该工具时用 java_decompile）。不要用 read_file 硬读。'
         : '需要内容时调用 read_file。';
   return `<file name="${a.name}" mime="${a.mime}" size="${a.size}"${path}>已附加，正文未注入对话。${tool}</file>`;

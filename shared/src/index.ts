@@ -123,6 +123,14 @@ export function toolStepSummary(
     case 'archive_read': return one(a.entry) ? `读取归档条目 ${fileLabel(a.entry)}` : '读取归档条目';
     case 'archive_search': return one(a.pattern) ? `归档内搜索 ${one(a.pattern)}` : '搜索归档内容';
     case 'archive_extract': return path ? `解压归档 ${fileLabel(path) || path}` : '解压归档';
+    case 'psd_inspect': return path ? `查看 PSD 结构 ${fileLabel(path) || path}` : '查看 PSD 图层结构';
+    case 'psd_metadata': return path ? `读取 PSD 元数据 ${fileLabel(path) || path}` : '读取 PSD 元数据';
+    case 'psd_preview': {
+      const mode = one(a.mode);
+      const base = path ? `预览 PSD ${fileLabel(path) || path}` : '预览 PSD';
+      return mode === 'sheet' ? `${base}（分层拼版）` : mode === 'layer' ? `${base}（单层）` : base;
+    }
+    case 'psd_extract_layer': return path ? `导出 PSD 图层 ${fileLabel(path) || path}` : '导出 PSD 图层';
     case 'list_dir': return path ? `列出 ${path}` : '列出目录';
     case 'search_file': return one(a.pattern) ? `查找 ${one(a.pattern)}` : '搜索文件';
     case 'search_content': return one(a.pattern) ? `搜索 ${one(a.pattern)}` : '搜索内容';

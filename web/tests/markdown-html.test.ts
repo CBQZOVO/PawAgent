@@ -12,7 +12,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
 import rehypeStringify from 'rehype-stringify';
-import { mdSchema, mdUrlTransform, resolveWorkspaceSrc } from '../src/lib/markdown-schema.js';
+import { mdSchema, mdUrlTransform, resolveMarkdownImageSrc, resolveWorkspaceSrc } from '../src/lib/markdown-schema.js';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../src/lib/markdown-math.js';
 
 let pass = 0;
@@ -165,6 +165,29 @@ test('回归：mdUrlTransform 放行 file:// 链接避免被 react-markdown 剥�
   assert.equal(mdUrlTransform('javascript:alert(1)'), '');
   assert.equal(mdUrlTransform('data:text/html,<script>alert(1)</script>'), '');
   assert.equal(mdUrlTransform('vbscript:msgbox(1)'), '');
+});
+
+test('回归：Markdown 本地 file:// 图片经过 sanitize 后保留 src 并转换为 /api/fs/raw（含中文与 URL 编码路径）', () => {
+  const fileImg = 'file:///Users/demo/09-Live2D/立绘22_正面全身_gpt-image-2.5-flare_1.png';
+  const html = render(`![2.5版正面全身立绘](${fileImg})`);
+  assert.match(html, /<img[^>]+src="file:\/\/\/Users\/demo\/09-Live2D\//);
+  assert.equal(
+    resolveMarkdownImageSrc(fileImg),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/demo/09-Live2D')}&path=${encodeURIComponent('立绘22_正面全身_gpt-image-2.5-flare_1.png')}`,
+  );
+  // URL 编码后的中文路径
+  assert.equal(
+    resolveMarkdownImageSrc('file:///Users/demo/09-Live2D/%E7%AB%8B%E7%BB%98.png'),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/demo/09-Live2D')}&path=${encodeURIComponent('立绘.png')}`,
+  );
+  // 裸绝对路径
+  assert.equal(
+    resolveMarkdownImageSrc('/Users/demo/09-Live2D/a.png'),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/demo/09-Live2D')}&path=a.png`,
+  );
+  // 远程 / data / 已转换的 /api/ 地址保持不变
+  assert.equal(resolveMarkdownImageSrc('https://example.com/a.png'), 'https://example.com/a.png');
+  assert.equal(resolveMarkdownImageSrc('/api/fs/raw?root=a&path=b.png'), '/api/fs/raw?root=a&path=b.png');
 });
 
 console.log(`\n${pass}/${total} 通过`);
