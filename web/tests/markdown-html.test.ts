@@ -3,6 +3,8 @@
 // 与组件里 react-markdown 的配置一致，不依赖浏览器。
 // 运行：pnpm --filter @paw/web test
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -188,6 +190,83 @@ test('回归：Markdown 本地 file:// 图片经过 sanitize 后保留 src 并�
   // 远程 / data / 已转换的 /api/ 地址保持不变
   assert.equal(resolveMarkdownImageSrc('https://example.com/a.png'), 'https://example.com/a.png');
   assert.equal(resolveMarkdownImageSrc('/api/fs/raw?root=a&path=b.png'), '/api/fs/raw?root=a&path=b.png');
+});
+
+test('回归：聊天正文 Markdown 图片必须限制最大宽高并支持可折叠卡片与点击放大，不能原图撑爆对话区', () => {
+  const mermaidSrc = readFileSync(resolve(import.meta.dirname, '../src/components/MermaidBlock.tsx'), 'utf8');
+  const css = readFileSync(resolve(import.meta.dirname, '../src/styles.css'), 'utf8');
+  assert.match(mermaidSrc, /md-img-card/, 'mermaidComponents.img 应使用可折叠图片卡片 .md-img-card');
+  assert.match(mermaidSrc, /aria-expanded=\{expanded\}/, '图片卡片头部应支持展开/收起切换');
+  assert.match(mermaidSrc, /md-inline-img/, 'mermaidComponents.img 应挂载 .md-inline-img 类名');
+  assert.match(mermaidSrc, /md-img-lightbox/, '应支持点击放大查看原图');
+  assert.match(css, /\.answer img,\s*\.md-inline-img\s*\{[^}]*max-width:\s*min\(100%,\s*640px\)/);
+  assert.match(css, /\.answer img,\s*\.md-inline-img\s*\{[^}]*max-height:\s*480px/);
+});
+
+test('回归：聊天正文 Markdown 使用工作区相对路径图片时必须按当前 workspace 改写为 /api/fs/raw，不能裂图', () => {
+  const ws = '/Users/demo/Workspaces/09-Live2D';
+  const rel = 'Avatars/Avatar01/Reference/Bedroom/Avatar01_Base_Bedroom_StreamDeskBackground.png';
+  assert.equal(
+    resolveMarkdownImageSrc(rel, ws),
+    `/api/fs/raw?root=${encodeURIComponent(ws)}&path=${encodeURIComponent(rel)}`,
+  );
+  // 带 ./ 前缀、URL 编码中文与查询/锚点后缀
+  assert.equal(
+    resolveMarkdownImageSrc('./Avatars/%E5%8D%A7%E5%AE%A4/bg%201.png?v=2#top', ws),
+    `/api/fs/raw?root=${encodeURIComponent(ws)}&path=${encodeURIComponent('Avatars/卧室/bg 1.png')}`,
+  );
+  // 协议相对 URL 不得被误判为本地绝对路径
+  assert.equal(resolveMarkdownImageSrc('//cdn.example.com/a.png', ws), '//cdn.example.com/a.png');
+  // 未传 workspace 时保持原样回退
+  assert.equal(resolveMarkdownImageSrc(rel), rel);
+  // 确认组件链路已把 workspace 传给 MarkdownImage
+  const appSrc = readFileSync(resolve(import.meta.dirname, '../src/App.tsx'), 'utf8');
+  const mermaidSrc = readFileSync(resolve(import.meta.dirname, '../src/components/MermaidBlock.tsx'), 'utf8');
+  assert.match(appSrc, /MarkdownWorkspaceContext\.Provider/, 'App 应通过 MarkdownWorkspaceContext 向聊天 Markdown 提供当前工作区');
+  assert.match(mermaidSrc, /useContext\(MarkdownWorkspaceContext\)/, 'MarkdownImage 应读取 MarkdownWorkspaceContext 解析相对路径图片');
+});
+
+test('回归：右侧面板 MarkdownPreview（resolveWorkspaceSrc）正确处理 file://、URL 编码中文、仓库根相对路径及跨工作区图片', () => {
+  // file:// 本地图片（含 URL 编码中文与查询串）
+  assert.equal(
+    resolveWorkspaceSrc('file:///Users/demo/09-Live2D/%E5%8D%A7%E5%AE%A4.png?v=1', '/ws/proj', '/ws/proj/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/demo/09-Live2D')}&path=${encodeURIComponent('卧室.png')}`,
+  );
+  // 相对路径含 URL 编码中文、空格与 ?/# 后缀，避免双重编码导致 400
+  assert.equal(
+    resolveWorkspaceSrc('./img/%E5%8D%A7%E5%AE%A4%20bg.png?v=2#top', '/ws/proj', '/ws/proj/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('/ws/proj')}&path=${encodeURIComponent('/ws/proj/docs/./img/卧室 bg.png')}`,
+  );
+  // 仓库根相对路径 /assets/logo.png 去掉前导斜杠，避免服务端 path.resolve 越界
+  assert.equal(
+    resolveWorkspaceSrc('/assets/logo.png', '/ws/proj', '/ws/proj/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('/ws/proj')}&path=${encodeURIComponent('assets/logo.png')}`,
+  );
+  // 跨工作区绝对路径（POSIX 与 Windows）走所在目录作为 root
+  assert.equal(
+    resolveWorkspaceSrc('/Users/other/shots/a.png', '/ws/proj', '/ws/proj/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/other/shots')}&path=a.png`,
+  );
+  assert.equal(
+    resolveWorkspaceSrc('C:\\Users\\demo\\a.png', '/ws/proj', '/ws/proj/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('C:\\Users\\demo')}&path=a.png`,
+  );
+  // Markdown 文件位于工作区外（或无工作区）时，相对图片按文件所在目录解析而非报错路径越界
+  assert.equal(
+    resolveWorkspaceSrc('../img/a.png', '/ws/proj', '/Users/other/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/other/img')}&path=a.png`,
+  );
+  assert.equal(
+    resolveWorkspaceSrc('./a.png', '', '/Users/other/docs/readme.md'),
+    `/api/fs/raw?root=${encodeURIComponent('/Users/other/docs')}&path=a.png`,
+  );
+  // 协议相对、blob、已转换的 /api/ 保持原样
+  assert.equal(resolveWorkspaceSrc('//cdn.example.com/a.png', '/ws/proj', '/ws/proj/a.md'), '//cdn.example.com/a.png');
+  assert.equal(resolveWorkspaceSrc('blob:http://127.0.0.1/123', '/ws/proj', '/ws/proj/a.md'), 'blob:http://127.0.0.1/123');
+  assert.equal(resolveWorkspaceSrc('/api/fs/raw?root=a&path=b.png', '/ws/proj', '/ws/proj/a.md'), '/api/fs/raw?root=a&path=b.png');
+  // AgentFilePanel 无工作区时应回退到 fsRoot
+  const afpSrc = readFileSync(resolve(import.meta.dirname, '../src/components/AgentFilePanel.tsx'), 'utf8');
+  assert.match(afpSrc, /<MarkdownPreview[^>]*root=\{root \|\| fsRoot\}/, 'AgentFilePanel 渲染 Markdown 时无工作区应回退到 fsRoot');
 });
 
 console.log(`\n${pass}/${total} 通过`);

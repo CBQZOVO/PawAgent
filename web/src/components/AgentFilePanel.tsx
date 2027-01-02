@@ -630,7 +630,7 @@ function FilePreview({ file, root, editorTheme, cache, loadTick, onReload, onCac
   if (isFolder) return <>{toolbar}<FolderPreview file={file} onOpenPath={onOpenPath} /></>;
   // PDF 与其它 Office 文件统一走腾讯文档引擎；没有本机路径时明确提示不存在。
   if (isOffice) return <>{toolbar}<OfficePreview file={file} /></>;
-  if (isMd) return <>{toolbar}<div className="afp-md"><MarkdownPreview content={content} root={root} filePath={file.path || file.name} defaultOutlineOpen={false} /></div></>;
+  if (isMd) return <>{toolbar}<div className="afp-md"><MarkdownPreview content={content} root={root || fsRoot} filePath={file.path || file.name} defaultOutlineOpen={false} /></div></>;
 
   // 文本文件一律走 Monaco 只读预览：语法高亮 + 行号 + 选区，跟 VSCode 同款观感。
   // path 用文件名（内联附件没有真实路径），CodeEditor 的 readOnly 模式会加 preview: 前缀避免跟 IDE model 串。

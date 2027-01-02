@@ -366,6 +366,19 @@ export async function archiveSessionApi(
   return r.json() as Promise<{ ok: boolean; archived?: boolean; error?: string }>;
 }
 
+/** 置顶 / 取消置顶会话（只改 meta.pinned，不碰消息正文） */
+export async function pinSessionApi(
+  sessionId: string,
+  pinned: boolean,
+): Promise<{ ok: boolean; pinned?: boolean; error?: string }> {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/pin`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pinned }),
+  });
+  return r.json() as Promise<{ ok: boolean; pinned?: boolean; error?: string }>;
+}
+
 /** 更新单个会话的异步收件箱阅读水位 / 后台收尾状态（只改 meta，不碰消息正文） */
 export async function updateSessionReadApi(
   sessionId: string,

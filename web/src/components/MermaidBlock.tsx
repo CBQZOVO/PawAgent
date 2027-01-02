@@ -1,7 +1,7 @@
-import { isValidElement, memo, useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { createContext, isValidElement, memo, useContext, useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Components } from 'react-markdown';
-import { Check, Code2, Copy, Download, Eye, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { Check, ChevronDown, Code2, Copy, Download, Eye, Image as ImageIcon, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { buildMermaidExportFilename, detectMermaidLabel, extractCodeBlockText, isMermaidLanguage, isSafeMermaidSvg, parseSvgExportSize, textFromChildren } from '../lib/markdown-mermaid';
 import { resolveMarkdownImageSrc } from '../lib/markdown-schema';
 
@@ -588,6 +588,126 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   );
 });
 
+/** 从图片地址提取简洁文件名作为卡片默认标题 */
+function deriveImageLabel(alt: string | undefined, resolved: string): string {
+  const trimmedAlt = (alt || '').trim();
+  if (trimmedAlt) return trimmedAlt;
+  try {
+    const parsed = new URL(resolved, 'http://localhost');
+    const pathParam = parsed.searchParams.get('path');
+    const raw = pathParam || parsed.pathname;
+    const base = raw.split(/[\\/]/).filter(Boolean).pop();
+    if (base) return decodeURIComponent(base);
+  } catch { /* 忽略非法 URL */ }
+  return '图片';
+}
+
+/** 为聊天正文与工具卡片里的 Markdown 图片提供当前会话工作区根目录，用于解析相对路径图片 */
+export const MarkdownWorkspaceContext = createContext<string | undefined>(undefined);
+
+/** 聊天正文图片：可折叠卡片包裹 + 默认限制最大宽高，点击图片或放大按钮可查看原图 */
+const MarkdownImage = memo(function MarkdownImage({
+  src,
+  alt,
+  loading,
+  className,
+  ...props
+}: ComponentPropsWithoutRef<'img'>) {
+  const workspace = useContext(MarkdownWorkspaceContext);
+  const [expanded, setExpanded] = useState(true);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const resolved = resolveMarkdownImageSrc(typeof src === 'string' ? src : undefined, workspace);
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxOpen]);
+
+  if (!resolved) return null;
+  const label = deriveImageLabel(alt, resolved);
+  return (
+    <>
+      <figure className={'md-img-card' + (expanded ? ' open' : ' collapsed')}>
+        <figcaption className="md-img-card-head">
+          <button
+            type="button"
+            className="md-img-card-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            title={expanded ? '收起图片' : '展开图片'}
+          >
+            <ChevronDown size={14} className={'md-img-card-chevron' + (expanded ? '' : ' collapsed')} />
+            <ImageIcon size={14} className="md-img-card-icon" />
+            <span className="md-img-card-title" title={label}>{label}</span>
+            {naturalSize && (
+              <span className="md-img-card-size">{naturalSize.w} × {naturalSize.h}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="md-img-card-zoom"
+            aria-label="查看大图"
+            title="查看大图"
+            onClick={() => setLightboxOpen(true)}
+          >
+            <Maximize2 size={13} />
+          </button>
+        </figcaption>
+        {expanded && (
+          <div className="md-img-card-body">
+            <img
+              {...props}
+              src={resolved}
+              alt={alt ?? ''}
+              loading={loading ?? 'lazy'}
+              className={className ? `md-inline-img ${className}` : 'md-inline-img'}
+              title={props.title || (alt ? `${alt}（点击查看大图）` : '点击查看大图')}
+              onLoad={(e) => {
+                props.onLoad?.(e);
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                }
+              }}
+              onClick={() => setLightboxOpen(true)}
+            />
+          </div>
+        )}
+      </figure>
+      {lightboxOpen && createPortal(
+        <div
+          className="md-img-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={label}
+          onClick={() => setLightboxOpen(false)}
+        >
+          <button
+            type="button"
+            className="md-img-lightbox-close"
+            aria-label="关闭预览"
+            onClick={(e) => { e.stopPropagation(); setLightboxOpen(false); }}
+          >
+            <X size={18} />
+          </button>
+          <img
+            src={resolved}
+            alt={alt ?? ''}
+            className="md-img-lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+          {alt && <div className="md-img-lightbox-caption">{alt}</div>}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+});
+
 /** 两处 Markdown 渲染共用：在 pre 层拦截 language-mermaid，普通代码块附带右上角复制按钮，本地 file:// / 绝对路径图片走 /api/fs/raw */
 export const mermaidComponents: Components = {
   pre: ({ children, ...props }) => {
@@ -598,7 +718,5 @@ export const mermaidComponents: Components = {
     }
     return <MarkdownCodeBlock {...props}>{children}</MarkdownCodeBlock>;
   },
-  img: ({ src, alt, loading, ...props }) => (
-    <img {...props} src={resolveMarkdownImageSrc(typeof src === 'string' ? src : undefined)} alt={alt ?? ''} loading={loading ?? 'lazy'} />
-  ),
+  img: (props) => <MarkdownImage {...props} />,
 };

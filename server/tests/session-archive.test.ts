@@ -11,6 +11,7 @@ const {
   getSession,
   listSessionSummaries,
   updateSessionArchived,
+  updateSessionPinned,
   upsertSession,
 } = await import('../src/db.js');
 
@@ -51,6 +52,32 @@ test('归档与取消归档仅更新 meta.archived，不破坏历史消息与其
   const summary2 = listSessionSummaries().find((s) => s.id === 'arch-s1');
   assert.equal(summary2?.archived, undefined);
   assert.equal(getSession('arch-s1')?.messages.length, 1);
+});
+
+test('置顶与取消置顶仅更新 meta.pinned，不破坏历史消息与其他元数据', () => {
+  upsertSession({
+    id: 'pin-s1',
+    title: '常用会话',
+    workspace: '/repo/demo',
+    updatedAt: 2000,
+    messages: [
+      { id: 'm1', role: 'user', ts: 2000, content: [{ type: 'text', text: 'pinned hello' }] },
+    ],
+  });
+
+  assert.equal(updateSessionPinned('not-exists', true), false);
+  assert.equal(updateSessionPinned('pin-s1', true), true);
+  const summary1 = listSessionSummaries().find((s) => s.id === 'pin-s1');
+  assert.equal(summary1?.pinned, true);
+  assert.equal(summary1?.workspace, '/repo/demo');
+
+  const full1 = getSession('pin-s1');
+  assert.equal(full1?.pinned, true);
+  assert.equal(full1?.messages.length, 1);
+
+  assert.equal(updateSessionPinned('pin-s1', false), true);
+  assert.equal(listSessionSummaries().find((s) => s.id === 'pin-s1')?.pinned, undefined);
+  assert.equal(getSession('pin-s1')?.messages.length, 1);
 });
 
 console.log(`\nsession-archive: ${pass}/${total} passed`);

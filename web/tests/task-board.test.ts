@@ -5,6 +5,7 @@ import type { Session } from '@paw/shared';
 import {
   groupTasksByWorkspace,
   inferWorktreeRepoName,
+  partitionPinnedTasks,
   resolveSessionTaskStatus,
   summarizeTaskCounts,
 } from '../src/lib/task-board.js';
@@ -171,6 +172,28 @@ test('回归：派生并行任务与合回主分支弹窗使用 .modal 容器类
   assert.match(spawnSrc, /className="modal wt-modal"/);
   assert.match(mergeSrc, /className="modal wt-modal"/);
   assert.match(css, /\.modal\.wt-modal\s*\{[^}]*overflow:\s*hidden/, 'styles.css 应通过 .modal.wt-modal 压过通用 .modal 的尺寸设置');
+});
+
+test('置顶会话拆分到「置顶」分组且不重复出现在原工作区分组，已归档会话自动排除', () => {
+  const repo = '/repo/PawAgent';
+  const sessions: Session[] = [
+    mkSession({ id: 'p-done', workspace: repo, pinned: true, updatedAt: 5000 }),
+    mkSession({ id: 'p-run', workspace: repo, pinned: true, updatedAt: 2000 }),
+    mkSession({ id: 'p-arch', workspace: repo, pinned: true, archived: true, updatedAt: 9000 }),
+    mkSession({ id: 'normal', workspace: repo, updatedAt: 3000 }),
+  ];
+  const input = { runningIds: new Set(['p-run']) };
+  const { pinned, unpinned } = partitionPinnedTasks(sessions, input, 'all');
+  // 置顶组内运行中排在已完成前面，且已归档会话不出现
+  assert.deepEqual(pinned.map((x) => x.session.id), ['p-run', 'p-done']);
+  assert.deepEqual(unpinned.map((s) => s.id), ['normal']);
+  // 状态筛选同时作用于置顶组
+  const onlyRunning = partitionPinnedTasks(sessions, input, 'running');
+  assert.deepEqual(onlyRunning.pinned.map((x) => x.session.id), ['p-run']);
+  // 置顶会话仍计入顶部状态总数汇总
+  const counts = summarizeTaskCounts(sessions, input);
+  assert.equal(counts.total, 3);
+  assert.equal(counts.running, 1);
 });
 
 console.log(`\n${pass}/${total} 通过`);

@@ -146,6 +146,36 @@ export function summarizeTaskCounts(
 }
 
 /**
+ * 从活跃会话中拆出「置顶」分组条目（已按状态优先级 + 最近更新时间排序），
+ * 置顶会话只展示在顶部的「置顶」分组里，不再重复出现在原工作区分组。
+ */
+export function partitionPinnedTasks(
+  sessions: Session[],
+  input: TaskStatusInput,
+  filter: SessionTaskStatus | 'all' = 'all',
+): { pinned: Array<{ session: Session; status: SessionTaskStatus }>; unpinned: Session[] } {
+  const pinned: Array<{ session: Session; status: SessionTaskStatus }> = [];
+  const unpinned: Session[] = [];
+  for (const session of sessions) {
+    if (session.archived) continue;
+    if (session.pinned) {
+      const status = resolveSessionTaskStatus(session, input);
+      if (filter === 'all' || status === filter) {
+        pinned.push({ session, status });
+      }
+    } else {
+      unpinned.push(session);
+    }
+  }
+  pinned.sort((a, b) => {
+    const pDiff = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
+    if (pDiff !== 0) return pDiff;
+    return b.session.updatedAt - a.session.updatedAt;
+  });
+  return { pinned, unpinned };
+}
+
+/**
  * 按工作区聚合任务，组内按「等待输入 > 运行中 > 出错 > 已完成」+ 最近更新时间排序，
  * 分组间把有活跃任务（waiting/running）的工作区排在最前。已归档会话不计入主任务看板。
  */

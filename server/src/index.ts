@@ -20,7 +20,7 @@ import { reflectTurn } from './reflection.js';
 import {
   addContextSample, clearSessions, deleteSession, deleteSessionMessages, getContextReading, getContextSamples,
   getSession, getSessionUsage, listSessionSummaries, listTurnTraces, parseSessionPermission,
-  markSessionsRead, searchSessions, updateSessionArchived, updateSessionPermission, updateSessionReadState, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
+  markSessionsRead, searchSessions, updateSessionArchived, updateSessionPermission, updateSessionPinned, updateSessionReadState, updateSessionWorkspace, upsertSession, upsertSessions, upsertTurnTrace,
 } from './db.js';
 import { isConversationHistory, prepareSessionContext } from './agent/session-context.js';
 import { generateHandoffBrief } from './agent/handoff.js';
@@ -1159,6 +1159,16 @@ app.patch('/api/sessions/:id/archive', async (c) => {
   }
   if (!updateSessionArchived(id, body.archived)) return c.json({ ok: false, error: '会话不存在' }, 404);
   return c.json({ ok: true, archived: body.archived });
+});
+// 置顶 / 取消置顶会话：只改 meta.pinned，不碰消息正文。
+app.patch('/api/sessions/:id/pin', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ pinned?: unknown }>().catch(() => null);
+  if (typeof body?.pinned !== 'boolean') {
+    return c.json({ ok: false, error: 'pinned 必须是布尔值' }, 400);
+  }
+  if (!updateSessionPinned(id, body.pinned)) return c.json({ ok: false, error: '会话不存在' }, 404);
+  return c.json({ ok: true, pinned: body.pinned });
 });
 // 异步收件箱：更新单会话阅读水位（lastReadAt）或后台收尾状态，不碰消息正文。
 app.patch('/api/sessions/:id/read', async (c) => {

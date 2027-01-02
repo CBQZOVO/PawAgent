@@ -119,7 +119,7 @@ function migrateLegacyError(m: ViewMessage): ViewMessage {
 }
 
 /** 会话归属元数据（workspace/source/taskId/runId/handoffFrom/handoffTo/forkFrom/permission），单独存 JSON 方便扩展 */
-type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'worktreeSource' | 'worktreeBaseBranch' | 'worktreeBaseCommit' | 'spawnedFrom' | 'archived' | 'lastReadAt' | 'lastFinishStatus'>;
+type SessionMeta = Pick<Session, 'workspace' | 'source' | 'taskId' | 'runId' | 'parentId' | 'handoffFrom' | 'handoffTo' | 'forkFrom' | 'permission' | 'worktreeBranch' | 'worktreeSource' | 'worktreeBaseBranch' | 'worktreeBaseCommit' | 'spawnedFrom' | 'archived' | 'pinned' | 'lastReadAt' | 'lastFinishStatus'>;
 interface SessionRow {
   id: string;
   title: string;
@@ -181,6 +181,7 @@ function parseSessionMeta(raw: string | null): SessionMeta {
       ...(typeof m.worktreeBaseBranch === 'string' && m.worktreeBaseBranch ? { worktreeBaseBranch: m.worktreeBaseBranch } : {}),
       ...(typeof m.worktreeBaseCommit === 'string' && m.worktreeBaseCommit ? { worktreeBaseCommit: m.worktreeBaseCommit } : {}),
       ...(m.archived === true ? { archived: true } : {}),
+      ...(m.pinned === true ? { pinned: true } : {}),
       ...(typeof m.lastReadAt === 'number' && Number.isFinite(m.lastReadAt) ? { lastReadAt: m.lastReadAt } : {}),
       ...(m.lastFinishStatus === 'done' || m.lastFinishStatus === 'ask' || m.lastFinishStatus === 'error'
         ? { lastFinishStatus: m.lastFinishStatus } : {}),
@@ -486,6 +487,7 @@ function serializeSessionMeta(s: SessionMeta): string {
     worktreeBaseBranch: s.worktreeBaseBranch,
     worktreeBaseCommit: s.worktreeBaseCommit,
     ...(s.archived ? { archived: true } : {}),
+    ...(s.pinned ? { pinned: true } : {}),
     ...(typeof s.lastReadAt === 'number' && Number.isFinite(s.lastReadAt) ? { lastReadAt: s.lastReadAt } : {}),
     ...(s.lastFinishStatus ? { lastFinishStatus: s.lastFinishStatus } : {}),
   });
@@ -522,6 +524,17 @@ export function updateSessionArchived(id: string, archived: boolean): boolean {
   const meta = parseSessionMeta(row.meta);
   if (archived) meta.archived = true;
   else delete meta.archived;
+  db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
+  return true;
+}
+
+/** 仅更新单个会话的 pinned 置顶标记，绝不碰 messages。返回 false = 会话不存在。 */
+export function updateSessionPinned(id: string, pinned: boolean): boolean {
+  const row = db.prepare('SELECT meta FROM sessions WHERE id=?').get(id) as { meta: string | null } | undefined;
+  if (!row) return false;
+  const meta = parseSessionMeta(row.meta);
+  if (pinned) meta.pinned = true;
+  else delete meta.pinned;
   db.prepare('UPDATE sessions SET meta=? WHERE id=?').run(serializeSessionMeta(meta), id);
   return true;
 }

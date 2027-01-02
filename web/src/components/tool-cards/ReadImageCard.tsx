@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import { Check, ChevronDown, Copy, ExternalLink, Eye, Image as ImageIcon } from 'lucide-react';
 import { toolStepSummary } from '@paw/shared';
 import { parseReadImageResult } from '../../lib/read-image';
+import { MarkdownWorkspaceContext } from '../MermaidBlock';
 import type { CardProps, ToolCardMeta } from './types';
 import { ToolOutputText, ToolStatusDot } from './shared';
 
@@ -20,9 +21,10 @@ export default function ReadImageCard({ tool, busy, stopped, onPreviewFile }: Ca
   const running = !done && !stopped && busy !== false;
   const interrupted = !done && !running;
 
+  const workspace = useContext(MarkdownWorkspaceContext);
   const parsed = useMemo(
-    () => parseReadImageResult(tool.args, tool.output),
-    [tool.args, tool.output],
+    () => parseReadImageResult(tool.args, tool.output, workspace),
+    [tool.args, tool.output, workspace],
   );
 
   const badgeText = parsed.dimensions

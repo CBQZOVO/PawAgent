@@ -932,6 +932,7 @@ export interface Session {
   worktreeBaseCommit?: string; // 并行会话：切出时的基准 commit hash
   spawnedFrom?: HandoffLink; // 由父会话异步派生而来（侧栏可见的一等公民会话）
   archived?: boolean;      // 已归档会话：从主列表与任务面板收起，可在侧栏「已归档」分组里查看/恢复
+  pinned?: boolean;        // 已置顶会话：固定在侧栏顶部「置顶」分组中，不再重复出现在原工作区分组
   /** 用户最后一次阅读/标为已读的时间戳；0=后台产出尚未阅读，undefined=历史老会话默认已读 */
   lastReadAt?: number;
   /** 最近一次后台/定时任务收尾状态，用于跨刷新/重启后在异步收件箱中准确区分状态 */
@@ -958,6 +959,7 @@ export interface SessionSummary {
   worktreeBaseCommit?: string;
   spawnedFrom?: HandoffLink;
   archived?: boolean;
+  pinned?: boolean;
   lastReadAt?: number;
   lastFinishStatus?: 'done' | 'ask' | 'error';
 }

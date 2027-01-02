@@ -59,44 +59,118 @@ export function mdUrlTransform(url: string): string {
   return '';
 }
 
-/** 工作区内的相对资源路径 → 服务端只读接口（越界校验在服务端） */
+const OS_ABS_PREFIX_RE = /^\/(?:Users|home|tmp|var|private|Volumes|opt|mnt|root)\//;
+
+function normalizeAbsPath(raw: string): string {
+  const norm = raw.replace(/\\/g, '/');
+  const drive = /^[a-zA-Z]:/.exec(norm)?.[0] || '';
+  const rest = drive ? norm.slice(drive.length) : norm;
+  const leadingSlash = rest.startsWith('/');
+  const stack: string[] = [];
+  for (const seg of rest.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return `${drive}${leadingSlash ? '/' : ''}${stack.join('/')}`;
+}
+
+function safeDecodeUriPath(raw: string): string {
+  const withoutQueryOrHash = raw.replace(/[?#].*$/, '');
+  try {
+    return decodeURIComponent(withoutQueryOrHash);
+  } catch {
+    return withoutQueryOrHash;
+  }
+}
+
+/**
+ * 右侧面板 MarkdownPreview 的图片资源路径解析：
+ * - 远程 URL / data / blob / 协议相对 URL / 已指向 /api/ 的地址原样透传；
+ * - file:// 与本机绝对路径（含跨工作区与 Windows 盘符）走 buildLocalImageUrl；
+ * - 仓库根相对路径（如 /assets/logo.png）去掉前导斜杠交给当前 root，避免服务端 path.resolve 判定越界；
+ * - 相对当前 Markdown 文件的路径先解码 %XX 与去掉 ?/#，再按文件所在目录拼接（跨工作区或无工作区时自动回退到图片真实目录）。
+ */
 export function resolveWorkspaceSrc(src: string | undefined, root: string, filePath: string): string | undefined {
   if (!src) return undefined;
-  if (/^(https?:|data:)/i.test(src)) return src;
-  const baseDir = filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '';
-  const joined = src.startsWith('/') ? src : [baseDir, src].filter(Boolean).join('/');
+  const trimmed = src.trim();
+  if (!trimmed) return undefined;
+  if (/^(https?:|data:|blob:|\/\/)/i.test(trimmed) || trimmed.startsWith('/api/')) return trimmed;
+
+  if (/^file:\/\//i.test(trimmed)) {
+    const raw = trimmed.replace(/^file:\/\/(?:localhost)?/i, '');
+    const decoded = safeDecodeUriPath(raw);
+    const localPath = /^\/[a-zA-Z]:[\\/]/.test(decoded) ? decoded.slice(1) : decoded;
+    return buildLocalImageUrl(localPath) || undefined;
+  }
+
+  // Windows 盘符绝对路径（C:\... 或 C:/...）
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    return buildLocalImageUrl(safeDecodeUriPath(trimmed)) || undefined;
+  }
+
+  const normRoot = root.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+
+  // 以 / 开头：区分本机绝对路径（如 /Users/...）与仓库根相对路径（如 /assets/logo.png）
+  if (trimmed.startsWith('/')) {
+    const decoded = safeDecodeUriPath(trimmed);
+    if (!normRoot || decoded.startsWith(`${normRoot}/`) || OS_ABS_PREFIX_RE.test(decoded)) {
+      return buildLocalImageUrl(normalizeAbsPath(decoded)) || undefined;
+    }
+    const repoRel = decoded.replace(/^\/+/, '');
+    if (!repoRel) return undefined;
+    return `/api/fs/raw?root=${encodeURIComponent(root)}&path=${encodeURIComponent(repoRel)}`;
+  }
+
+  const decodedRel = safeDecodeUriPath(trimmed).replace(/\\/g, '/');
+  const normFile = filePath.replace(/\\/g, '/');
+  const baseDir = normFile.includes('/') ? normFile.slice(0, normFile.lastIndexOf('/')) : '';
+  const joined = [baseDir, decodedRel].filter(Boolean).join('/');
+  const joinedIsAbs = joined.startsWith('/') || /^[a-zA-Z]:\//.test(joined);
+
+  // 当前 Markdown 文件本身位于工作区外，或会话未绑定工作区时，按解析后的真实绝对路径构造 /api/fs/raw
+  if (joinedIsAbs && (!normRoot || (!joined.startsWith(`${normRoot}/`) && joined !== normRoot))) {
+    return buildLocalImageUrl(normalizeAbsPath(joined)) || undefined;
+  }
+
+  if (!normRoot) return trimmed;
   return `/api/fs/raw?root=${encodeURIComponent(root)}&path=${encodeURIComponent(joined)}`;
 }
 
 /**
- * 聊天 Markdown 中的本地图片地址（file:///...、file://localhost/... 或绝对路径）
+ * 聊天 Markdown 中的本地图片地址（file:///...、file://localhost/...、绝对路径或工作区相对路径）
  * → 服务端只读图片接口 /api/fs/raw?root=<dir>&path=<name>。
  * 为什么必须改写：Paw Web/Electron 运行在 http://127.0.0.1 下，浏览器会拦截直接加载 file:// 图片，
- * 且裸绝对路径（如 /Users/.../a.png）会被当成相对站点根路径导致 404。
+ * 裸绝对路径（/Users/.../a.png）与工作区相对路径（Avatars/.../a.png）都会被当成站点根路径导致 404 裂图。
  */
-export function resolveMarkdownImageSrc(src: string | undefined): string | undefined {
+export function resolveMarkdownImageSrc(src: string | undefined, workspace?: string | null): string | undefined {
   if (!src) return undefined;
   const trimmed = src.trim();
   if (!trimmed) return undefined;
-  if (/^(https?:|data:|blob:)/i.test(trimmed) || trimmed.startsWith('/api/')) return trimmed;
+  // 远程 URL、data/blob、协议相对 URL（//cdn...）及已指向 /api/ 的接口原样透传
+  if (/^(https?:|data:|blob:|\/\/)/i.test(trimmed) || trimmed.startsWith('/api/')) return trimmed;
 
   let localPath = '';
   if (/^file:\/\//i.test(trimmed)) {
     const raw = trimmed.replace(/^file:\/\/(?:localhost)?/i, '');
-    let decoded = raw;
-    try {
-      decoded = decodeURIComponent(raw);
-    } catch {
-      decoded = raw;
-    }
+    const decoded = safeDecodeUriPath(raw);
     // 兼容 Windows file:///C:/path/to/img.png
     localPath = /^\/[a-zA-Z]:[\\/]/.test(decoded) ? decoded.slice(1) : decoded;
   } else if (trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
-    localPath = trimmed;
+    localPath = safeDecodeUriPath(trimmed);
   }
 
   if (localPath) {
     return buildLocalImageUrl(localPath) || undefined;
+  }
+
+  // 工作区相对路径（排除其他 URI scheme）：在提供 workspace 时交给 /api/fs/raw（服务端校验不越界）
+  if (workspace?.trim() && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    const rel = safeDecodeUriPath(trimmed);
+    return buildLocalImageUrl(rel, workspace) || trimmed;
   }
   return trimmed;
 }

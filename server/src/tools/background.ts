@@ -323,28 +323,32 @@ export function startBackgroundJob(
   };
   proc.stdout?.on('data', (d: Buffer) => pushChunk(job, decodeProcessOutput(d)));
   proc.stderr?.on('data', (d: Buffer) => pushChunk(job, '[stderr] ' + decodeProcessOutput(d)));
-  proc.on('exit', (code) => {
-    job.status = job.status === 'killed' ? 'killed' : 'exited';
-    job.exitCode = code;
-    job.endedAt = Date.now();
+  const finishJob = (status: 'exited' | 'killed', code: number | null) => {
+    if (job.status !== 'killed') job.status = status;
+    if (job.exitCode === null && code !== null) job.exitCode = code;
+    if (!job.endedAt) job.endedAt = Date.now();
     job.logStream?.end();
     job.logStream = undefined;
+  };
+  proc.on('exit', (code, sig) => {
+    finishJob('exited', code ?? (sig ? -1 : 0));
+  });
+  // 个别平台/子进程异常退出时 exit 可能早于 stdio 关闭或漏掉信号码，close 作为兜底收敛终态
+  proc.on('close', (code, sig) => {
+    if (job.status === 'running' || !job.endedAt) {
+      finishJob('exited', code ?? (sig ? -1 : 0));
+    }
   });
   proc.on('error', (e) => {
     pushChunk(job, `[spawn error] ${e.message}`);
-    job.status = 'exited'; job.exitCode = -1; job.endedAt = Date.now();
-    job.logStream?.end();
-    job.logStream = undefined;
+    finishJob('exited', -1);
   });
   jobs.set(id, job);
   // 普通批处理后台任务：用户在对话里点停止 → 本轮 signal abort 时跟着终止。
   // 常驻服务（daemon=true）：跨轮提供服务，不随单轮停止被误杀，由 kill_job 或应用退出清理。
   if (signal && !daemon) {
     const onAbort = () => {
-      if (job.status !== 'running') return;
-      job.status = 'killed';
-      killTree(proc, 'SIGTERM');
-      setTimeout(() => { if (job.exitCode === null) killTree(proc, 'SIGKILL'); }, 3000).unref();
+      markJobKilled(job);
     };
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
@@ -442,19 +446,44 @@ async function getOutput(
   return `${jobHeader(j)}\n${idleHint}`;
 }
 
+/** 兜底核对子进程真实退出态，避免进程已结束但事件未回写导致前端一直显示运行中 */
+function reconcileJobStatus(j: Job): void {
+  if (j.status !== 'running') return;
+  if (j.proc.exitCode !== null || j.proc.signalCode !== null) {
+    j.status = 'exited';
+    j.exitCode = j.proc.exitCode ?? (j.proc.signalCode ? -1 : 0);
+    if (!j.endedAt) j.endedAt = Date.now();
+    j.logStream?.end();
+    j.logStream = undefined;
+  }
+}
+
+/** 统一标记任务已终止并立即写入 endedAt，避免进程已死或 exit 未及时到达时永远卡在无终态时间 */
+function markJobKilled(j: Job): boolean {
+  reconcileJobStatus(j);
+  if (j.status !== 'running') return false;
+  j.status = 'killed';
+  if (!j.endedAt) j.endedAt = Date.now();
+  j.logStream?.end();
+  j.logStream = undefined;
+  killTree(j.proc, 'SIGTERM');
+  setTimeout(() => { if (j.exitCode === null) killTree(j.proc, 'SIGKILL'); }, 3000).unref();
+  return true;
+}
+
 async function killJob(args: Record<string, unknown>): Promise<string> {
   const j = jobs.get(String(args.job_id));
   if (!j) return `没有这个 job: ${args.job_id}`;
-  if (j.status !== 'running') return `${jobHeader(j)}\n任务已结束，无需终止。`;
-  j.status = 'killed';
-  killTree(j.proc, 'SIGTERM');
-  setTimeout(() => { if (j.exitCode === null) killTree(j.proc, 'SIGKILL'); }, 3000).unref();
+  if (!markJobKilled(j)) return `${jobHeader(j)}\n任务已结束，无需终止。`;
   return `已发送终止信号: ${jobHeader(j)}`;
 }
 
 function listJobs(): string {
   if (!jobs.size) return '（没有后台任务）';
-  return [...jobs.values()].map(jobHeader).join('\n');
+  return [...jobs.values()].map((j) => {
+    reconcileJobStatus(j);
+    return jobHeader(j);
+  }).join('\n');
 }
 
 /** 返回当前仍在运行的常驻服务摘要（供会话交接单确定性提取，避免新会话重复起服务撞端口） */
@@ -479,7 +508,14 @@ export async function executeBgTool(
 /** server 退出时清理所有还在跑的后台任务，不留孤儿 */
 export function killAllJobs(): void {
   for (const j of jobs.values()) {
-    if (j.status === 'running') { j.status = 'killed'; killTree(j.proc, 'SIGKILL'); }
+    reconcileJobStatus(j);
+    if (j.status === 'running') {
+      j.status = 'killed';
+      if (!j.endedAt) j.endedAt = Date.now();
+      j.logStream?.end();
+      j.logStream = undefined;
+      killTree(j.proc, 'SIGKILL');
+    }
   }
 }
 
@@ -497,18 +533,18 @@ export interface BgJobView {
 
 /** 顶栏「后台任务」徽标的数据源 */
 export function jobViews(): BgJobView[] {
-  return [...jobs.values()].map((j) => ({
-    id: j.id, cmd: j.cmd, cwd: j.cwd, daemon: !!j.daemon,
-    status: j.status, exitCode: j.exitCode, startedAt: j.startedAt, endedAt: j.endedAt ?? null,
-  }));
+  return [...jobs.values()].map((j) => {
+    reconcileJobStatus(j);
+    return {
+      id: j.id, cmd: j.cmd, cwd: j.cwd, daemon: !!j.daemon,
+      status: j.status, exitCode: j.exitCode, startedAt: j.startedAt, endedAt: j.endedAt ?? null,
+    };
+  });
 }
 
 /** 前端面板的「终止」按钮：和 kill_job 工具同一套逻辑 */
 export function killJobById(id: string): boolean {
   const j = jobs.get(id);
-  if (!j || j.status !== 'running') return false;
-  j.status = 'killed';
-  killTree(j.proc, 'SIGTERM');
-  setTimeout(() => { if (j.exitCode === null) killTree(j.proc, 'SIGKILL'); }, 3000).unref();
-  return true;
+  if (!j) return false;
+  return markJobKilled(j);
 }

@@ -114,9 +114,9 @@ export async function collectPdfExtraCss(): Promise<string> {
   return inlineKatexFonts(collectKatexStyles());
 }
 
-function renderMarkdownHtml(md: string): string {
+function renderMarkdownHtml(md: string, workspace?: string): string {
   if (!md.trim()) return '';
-  return renderToStaticMarkup(createElement(Markdown, null, md));
+  return renderToStaticMarkup(createElement(Markdown, { workspace, children: md }));
 }
 
 function renderAttachmentHtml(att: Attachment, includeImages: boolean): string {
@@ -169,7 +169,10 @@ function renderToolSummaryHtml(tools: ToolCallBlock[]): string {
   return `<div class="pdf-tools"><div class="pdf-sub-label">工具调用（${tools.length}）</div><ul class="pdf-tool-list">${rows}</ul></div>`;
 }
 
-function renderAssistantMessageHtml(m: ViewMessage, opts: Required<Pick<SessionPdfOptions, 'includeTools' | 'includeThinking'>>): string {
+function renderAssistantMessageHtml(
+  m: ViewMessage,
+  opts: Required<Pick<SessionPdfOptions, 'includeTools' | 'includeThinking'>> & { workspace?: string },
+): string {
   const parts: string[] = [];
   const reasonings: string[] = [];
   const tools: ToolCallBlock[] = [];
@@ -195,7 +198,7 @@ function renderAssistantMessageHtml(m: ViewMessage, opts: Required<Pick<SessionP
     parts.push(renderToolSummaryHtml(tools));
   }
   if (texts.length > 0) {
-    parts.push(`<div class="pdf-answer">${renderMarkdownHtml(texts.join('\n\n'))}</div>`);
+    parts.push(`<div class="pdf-answer">${renderMarkdownHtml(texts.join('\n\n'), opts.workspace)}</div>`);
   } else if (m.error) {
     parts.push(`<div class="pdf-error">${escapeHtml(m.error)}</div>`);
   }
@@ -394,7 +397,7 @@ export function buildSessionsPdfHtml(
     const body = slice.messages.map((m) => (
       m.role === 'user'
         ? renderUserMessageHtml(m, includeImages)
-        : renderAssistantMessageHtml(m, { includeTools, includeThinking })
+        : renderAssistantMessageHtml(m, { includeTools, includeThinking, workspace: slice.workspace })
     )).join('');
     return `<article class="pdf-session">`
       + `<header class="pdf-session-head">`

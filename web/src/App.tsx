@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, CheckSquare, ChevronUp, Eye, FileDown, FileText, FolderTree, GitBranch, GitMerge, Globe, HelpCircle, Maximize2, Minimize2, PanelLeftOpen, PawPrint, Search, SquareTerminal, Sparkles, Trash2, X } from 'lucide-react';
 import { messageText, type Attachment, type ContextReading, type HandoffContext, type PermissionDecision, type SessionPermission, type SessionRef, type TurnTrace, type ViewMessage, type WidgetBlock } from '@paw/shared';
 import {
-  approvePermissionApi, compactContext, createHandoff, createWorktree, deleteSessionMessagesApi, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
+  approvePermissionApi, compactContext, createHandoff, createWorktree, deleteSessionMessagesApi, exportSessionUrl, forkSessionApi, generateTitleApi, getGlobalPermissions, getModels, getPlugins, getSearchConfig, getSession, getSessionsSnapshot, getTurnTracesApi, getWorkspace, importSessionsApi, moveSessionApi, archiveSessionApi, pinSessionApi, updateSessionReadApi, markAllSessionsReadApi, notifyTurnEnd, putGlobalPermissions, removeWorkspace as removeWorkspaceApi, resolveBusinessPage, rewindFiles, saveSearchKey, setSearchConfig, setWorkspace, steerChat, stopSessionApi, streamBtw, streamChat, updateSessionPermissionApi,
   PLUGINS_CHANGED, WORKSPACE_CHANGED, WORKSPACE_PERMISSIONS_CHANGED, type ModelInfo, type ScheduledTask, type PluginPageInfo, type SearchProvider, type WidgetInfo,
 } from './api/client';
 import { createEventBuffer, isSubagentSessionRunning, stopRunningSubagents, widgetBlockFromEvent } from './lib/session-sync';
@@ -18,6 +18,7 @@ import { isChatFindShortcut } from './lib/chat-find';
 import ExportPdfModal, { type ExportPdfConfirmOptions, type ExportPdfRequest } from './components/ExportPdfModal';
 import { buildSessionsPdfHtml, collectPdfExtraCss, exportPdfDocument, exportPdfDocumentsBatch, type PdfSessionSlice } from './lib/session-pdf';
 import MessageRow from './components/MessageRow';
+import { MarkdownWorkspaceContext } from './components/MermaidBlock';
 import AgentHud from './components/AgentHud';
 import type { PermissionAskItem } from './components/PermissionCard';
 import TracePanel from './components/TracePanel';
@@ -444,7 +445,8 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
             const metaChanged = cur.updatedAt < incoming.updatedAt
               || cur.lastReadAt !== incoming.lastReadAt
               || cur.lastFinishStatus !== incoming.lastFinishStatus
-              || Boolean(cur.archived) !== Boolean(incoming.archived);
+              || Boolean(cur.archived) !== Boolean(incoming.archived)
+              || Boolean(cur.pinned) !== Boolean(incoming.pinned);
             if (metaChanged) {
               merged.push({
                 ...cur,
@@ -453,6 +455,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
                 lastReadAt: incoming.lastReadAt,
                 lastFinishStatus: incoming.lastFinishStatus,
                 archived: incoming.archived,
+                pinned: incoming.pinned,
               });
               changed = true;
             } else {
@@ -2005,6 +2008,22 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
     }
   };
 
+  /** 置顶 / 取消置顶会话：乐观更新，失败回滚 */
+  const handlePinSession = async (sid: string, pinned: boolean) => {
+    const s = sessions.find((x) => x.id === sid);
+    if (!s || Boolean(s.pinned) === pinned) return;
+    const prevPinned = s.pinned;
+    setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, pinned: pinned || undefined } : x));
+    try {
+      const r = await pinSessionApi(sid, pinned);
+      if (r.ok || r.error === '会话不存在') return;
+      throw new Error(r.error || (pinned ? '置顶会话失败' : '取消置顶失败'));
+    } catch (e) {
+      setSessions((prev) => prev.map((x) => x.id === sid ? { ...x, pinned: prevPinned } : x));
+      setError((e as Error).message || (pinned ? '置顶会话失败' : '取消置顶失败'));
+    }
+  };
+
   /** 归档 / 取消归档会话：乐观更新，失败回滚；归档当前会话时平滑切回新对话界面 */
   const handleArchiveSession = async (sid: string, archived: boolean) => {
     const s = sessions.find((x) => x.id === sid);
@@ -2559,6 +2578,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
   };
 
   return (
+    <MarkdownWorkspaceContext.Provider value={active?.workspace || ideRoot || undefined}>
     <div className="app">
       <Sidebar
         sessions={sessions} activeId={activeId} runningIds={stoppableIds} waitingPermIds={waitingPermIds} unreadFinished={unreadFinished} provider={provider} hasKey={hasKey} hasKimiKey={hasKimiKey} hasYuanbaoKey={hasYuanbaoKey} hasZhipuKey={hasZhipuKey} hasAliyunKey={hasAliyunKey} providerMenu={providerMenu}
@@ -2600,6 +2620,7 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
         onSetPermissionMode={(id, mode) => void handleSetPermissionMode(id, mode)}
         onMoveSession={handleMoveSession}
         onArchiveSession={(id, archived) => void handleArchiveSession(id, archived)}
+        onPinSession={(id, pinned) => void handlePinSession(id, pinned)}
         onMarkSessionRead={clearSessionUnread}
         onMarkAllInboxRead={handleMarkAllInboxRead}
         onRegenerateTitle={(id) => void regenerateTitle(id)}
@@ -3364,5 +3385,6 @@ export default function App({ gatewayBaseUrl, onLogout, onOpenModelConfig }: {
         onChanged={() => void refreshModels()}
       />
     </div>
+    </MarkdownWorkspaceContext.Provider>
   );
 }

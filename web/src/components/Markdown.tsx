@@ -9,7 +9,7 @@ import rehypeKatex from 'rehype-katex';
 import { mdSchema, mdUrlTransform } from '../lib/markdown-schema';
 import { normalizeLatexDelimiters, remarkMathGuard } from '../lib/markdown-math';
 import { splitSystemNotices } from '../lib/markdown-notices';
-import { mermaidComponents } from './MermaidBlock';
+import { MarkdownWorkspaceContext, mermaidComponents } from './MermaidBlock';
 import 'katex/dist/katex.min.css';
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkMathGuard];
@@ -26,16 +26,13 @@ const REHYPE_PLUGINS: any[] = [rehypeRaw, [rehypeSanitize, mdSchema], [rehypeKat
  * KaTeX 的样式和字体随 katex.min.css 一起打包（Vite 自动处理字体文件）。
  * 三处消息渲染（正文 / 历史回放 / 交接摘要）共用这一份配置，别再各自写一遍。
  */
-const Markdown = memo(function Markdown({ children }: { children: string }) {
+const Markdown = memo(function Markdown({ children, workspace }: { children: string; workspace?: string | null }) {
   const segments = splitSystemNotices(children);
-  if (segments.length === 1 && segments[0].kind === 'markdown') {
-    return (
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={mdUrlTransform} components={mermaidComponents}>
-        {normalizeLatexDelimiters(children)}
-      </ReactMarkdown>
-    );
-  }
-  return (
+  const content = segments.length === 1 && segments[0].kind === 'markdown' ? (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={mdUrlTransform} components={mermaidComponents}>
+      {normalizeLatexDelimiters(children)}
+    </ReactMarkdown>
+  ) : (
     <>
       {segments.map((seg, i) => (
         seg.kind === 'system-correction' ? (
@@ -60,6 +57,10 @@ const Markdown = memo(function Markdown({ children }: { children: string }) {
       ))}
     </>
   );
+  if (workspace) {
+    return <MarkdownWorkspaceContext.Provider value={workspace}>{content}</MarkdownWorkspaceContext.Provider>;
+  }
+  return content;
 });
 
 export default Markdown;

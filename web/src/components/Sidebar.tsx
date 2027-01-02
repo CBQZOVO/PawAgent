@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Archive, ArchiveRestore, ArrowRightLeft, BarChart3, Box, Brain, Briefcase, Check, CheckCheck, CheckSquare, ChevronDown, Clock, Compass,
   Database, Download, Eye, FileDown, FileText, Folder, FolderOpen, GitBranch, Globe, GripVertical, Import, Inbox, LayoutGrid, Link2, ListTodo, MessageSquare,
-  MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PawPrint, Plug,
+  MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PawPrint, Pin, PinOff, Plug,
   Search, Shield, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react';
 import type { Session, SessionPermission, SessionSearchResult } from '@paw/shared';
@@ -14,7 +14,7 @@ import WorkspacePicker from './WorkspacePicker';
 import Tips from './Tips';
 import type { ToolsTab } from './ToolsPage';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
-import { groupTasksByWorkspace, summarizeTaskCounts, type SessionTaskStatus } from '../lib/task-board';
+import { groupTasksByWorkspace, partitionPinnedTasks, summarizeTaskCounts, type SessionTaskStatus } from '../lib/task-board';
 import { buildInboxItems, type InboxItemKind } from '../lib/inbox';
 import { canReveal, revealItemLabel, revealPath } from '../lib/desktop';
 import { computeFloatingMenuPosition, type FloatingAnchor } from '../lib/floating-menu';
@@ -92,7 +92,7 @@ const FINISH_STATUS_TIP: Record<SessionFinishStatus, string> = {
 /** 左侧栏：品牌 + 新会话 + 可定制菜单 + 任务/收件箱双视图 + 搜索引擎切换 */
 function Sidebar({
   sessions, activeId, provider, hasKey, hasKimiKey, hasYuanbaoKey, hasZhipuKey, hasAliyunKey, providerMenu,
-  onNew, onSelect, onDelete, onStopSession, onArchiveSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onExportSessionPdf, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
+  onNew, onSelect, onDelete, onStopSession, onArchiveSession, onPinSession, onMarkSessionRead, onMarkAllInboxRead, onHandoffSession, onExportSession, onExportSessionPdf, onImportSessions, onSetPermissionMode, onRegenerateTitle, onMoveSession,
   onNewWorktreeSession,
   onProviderToggle, onProviderClose, onProviderSwitch, onSaveSearchKey, gatewaySupportsSearch, gatewayBaseUrl, onLogout, onTasks, onMemory, onDatabase, onRemoveWorkspace, onNewInWorkspace, page, onPage,
   collapsed, onToggleCollapse, ideMode, runningIds, waitingPermIds, unreadFinished, toolsTab,
@@ -120,6 +120,7 @@ function Sidebar({
   /** 停止正在运行的前台或后台派生会话 */
   onStopSession?: (id: string) => void;
   onArchiveSession?: (id: string, archived: boolean) => void;
+  onPinSession?: (id: string, pinned: boolean) => void;
   onMarkSessionRead?: (id: string) => void;
   onMarkAllInboxRead?: (ids: string[]) => void;
   onHandoffSession?: (id: string) => void;
@@ -171,6 +172,7 @@ function Sidebar({
   const [sessionDragOver, setSessionDragOver] = useState<string | null>(null);
   // 任务视图默认展开工作区，这里只记录用户手动收起的分组 key
   const [wsCollapsed, setWsCollapsed] = useState<Record<string, boolean>>({});
+  const [pinnedOpen, setPinnedOpen] = useState(true);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -450,9 +452,13 @@ function Sidebar({
     () => summarizeTaskCounts(activeChatSessions, taskInput),
     [activeChatSessions, taskInput],
   );
+  const { pinned: pinnedTasks, unpinned: unpinnedActiveSessions } = useMemo(
+    () => (sideView === 'tasks' ? partitionPinnedTasks(activeChatSessions, taskInput, taskFilter) : { pinned: [], unpinned: activeChatSessions }),
+    [sideView, activeChatSessions, taskInput, taskFilter],
+  );
   const taskGroups = useMemo(
-    () => (sideView === 'tasks' ? groupTasksByWorkspace(activeChatSessions, workspaceRoots, taskInput, taskFilter) : []),
-    [sideView, activeChatSessions, workspaceRoots, taskInput, taskFilter],
+    () => (sideView === 'tasks' ? groupTasksByWorkspace(unpinnedActiveSessions, workspaceRoots, taskInput, taskFilter) : []),
+    [sideView, unpinnedActiveSessions, workspaceRoots, taskInput, taskFilter],
   );
   const activeTaskCount = taskCounts.waiting + taskCounts.running;
   const inboxItems = useMemo(
@@ -535,6 +541,11 @@ function Sidebar({
       >
         {!nested && <MessageSquare size={14} className="session-icon" />}
         <span className="session-title">{s.title}</span>
+        {s.pinned && !s.archived && (
+          <span className="session-strict-badge session-pinned-badge" title="已置顶会话">
+            <Pin size={11} />
+          </span>
+        )}
         {s.archived && trimmedQuery && (
           <span className="session-archived-tag">已归档</span>
         )}
@@ -580,6 +591,11 @@ function Sidebar({
           {onExportSessionPdf && menuItem('导出为 PDF', <FileDown size={15} />, () => onExportSessionPdf([s.id]))}
           {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
           {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
+          {onPinSession && !s.archived && menuItem(
+            s.pinned ? '取消置顶' : '置顶会话',
+            s.pinned ? <PinOff size={15} /> : <Pin size={15} />,
+            () => onPinSession(s.id, !s.pinned),
+          )}
           {onArchiveSession && menuItem(
             s.archived ? '取消归档' : '归档会话',
             s.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />,
@@ -957,12 +973,166 @@ function Sidebar({
                 <WorkspacePicker variant="plus" />
               </div>
             </div>
-            {taskGroups.length === 0 ? (
+            {pinnedTasks.length === 0 && taskGroups.length === 0 ? (
               <div className="side-empty">
                 {taskFilter === 'all' ? '点右上角 + 选一个工作区，或直接发起新会话' : `当前没有「${TASK_STATUS_LABEL[taskFilter]}」的任务`}
               </div>
             ) : (
               <div className="task-board-groups">
+                {pinnedTasks.length > 0 && (
+                  <div className="task-ws-group task-pinned-group">
+                    <div className="task-ws-head">
+                      {selectMode && (
+                        <input
+                          type="checkbox"
+                          className="side-select-chk"
+                          aria-label="全选置顶会话"
+                          checked={pinnedTasks.every(({ session: s }) => selectedIds.has(s.id))}
+                          onChange={() => toggleSelectGroup(pinnedTasks.map(({ session: s }) => s.id))}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="task-ws-title task-pinned-title"
+                        aria-expanded={pinnedOpen}
+                        onClick={() => setPinnedOpen((v) => !v)}
+                        title="置顶会话（在会话菜单中可取消置顶）"
+                      >
+                        <ChevronDown size={13} className={'task-ws-chevron' + (pinnedOpen ? '' : ' collapsed')} />
+                        <Pin size={14} className="task-pinned-icon" />
+                        <span className="ws-folder-name">置顶</span>
+                        <span className="side-archive-count">{pinnedTasks.length}</span>
+                      </button>
+                    </div>
+                    {pinnedOpen && (
+                      <div className="task-ws-list">
+                        {pinnedTasks.map(({ session: s, status }) => {
+                          const busy = runningIds.has(s.id);
+                          const mode: SessionPermission['mode'] = s.permission?.mode ?? 'default';
+                          const sMenuKey = `session:${s.id}`;
+                          const showIndicator = status !== 'done';
+                          const showMeta = status !== 'done' || Boolean(s.worktreeBranch);
+                          return (
+                            <div
+                              key={s.id}
+                              role="button"
+                              tabIndex={0}
+                              {...sessionDragProps(s.id)}
+                              className={
+                                'task-row is-pinned'
+                                + (s.id === activeId ? ' active' : '')
+                                + ` st-${status}`
+                                + (showMeta ? ' has-meta' : ' compact')
+                                + (selectMode && selectedIds.has(s.id) ? ' is-picked' : '')
+                                + (sessionDragId === s.id ? ' dragging' : '')
+                              }
+                              onClick={() => (selectMode ? toggleSelectSession(s.id) : onSelect(s.id))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  if (selectMode) toggleSelectSession(s.id);
+                                  else onSelect(s.id);
+                                }
+                              }}
+                            >
+                              {selectMode && (
+                                <input
+                                  type="checkbox"
+                                  className="side-select-chk"
+                                  aria-label={`选择会话 ${s.title}`}
+                                  checked={selectedIds.has(s.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleSelectSession(s.id)}
+                                />
+                              )}
+                              {showIndicator && (
+                                <span className="task-row-indicator" aria-label={TASK_STATUS_LABEL[status]}>
+                                  {status === 'running'
+                                    ? <span className="session-spin" />
+                                    : <span className={`task-status-dot st-${status}`} />}
+                                </span>
+                              )}
+                              <div className="task-row-body">
+                                <div className="task-row-title-row">
+                                  <span className="task-row-title">{s.title}</span>
+                                  {mode !== 'default' && (
+                                    <span className="session-strict-badge" title={mode === 'plan' ? '只读计划模式：禁止修改操作' : '严格确认模式：工具调用逐次确认'}>
+                                      {mode === 'plan' ? <Eye size={11} /> : <Shield size={11} />}
+                                    </span>
+                                  )}
+                                  {!showMeta && (
+                                    <span className="task-time task-time-inline">{formatRelTime(s.updatedAt)}</span>
+                                  )}
+                                </div>
+                                {showMeta && (
+                                  <div className="task-row-meta">
+                                    {status !== 'done' && (
+                                      <span className={`task-status-tag st-${status}`}>{TASK_STATUS_LABEL[status]}</span>
+                                    )}
+                                    {s.worktreeBranch && (
+                                      <span className="task-branch-tag" title={`worktree 隔离分支：${s.worktreeBranch}`}>
+                                        <GitBranch size={10} /> {s.worktreeBranch}
+                                      </span>
+                                    )}
+                                    <span className="task-time">{formatRelTime(s.updatedAt)}</span>
+                                  </div>
+                                )}
+                              </div>
+                              {busy ? (
+                                onStopSession && (
+                                  <span className="task-row-actions always-show" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      type="button"
+                                      className="task-stop-btn"
+                                      aria-label="停止运行"
+                                      title="停止运行"
+                                      onClick={() => onStopSession(s.id)}
+                                    >
+                                      <span className="task-stop-glyph" aria-hidden="true" />
+                                    </button>
+                                  </span>
+                                )
+                              ) : (
+                                <span className="task-row-actions" onClick={(e) => e.stopPropagation()}>
+                                  {onPinSession && (
+                                    <button
+                                      type="button"
+                                      className="row-icon-btn task-unpin-btn"
+                                      aria-label="取消置顶"
+                                      title="取消置顶"
+                                      onClick={() => onPinSession(s.id, false)}
+                                    >
+                                      <PinOff size={13} strokeWidth={2} />
+                                    </button>
+                                  )}
+                                  <button className="row-icon-btn" aria-label="更多操作" onClick={openMenu(sMenuKey)}>
+                                    <MoreHorizontal size={15} strokeWidth={2.2} />
+                                  </button>
+                                </span>
+                              )}
+                              {renderMenu(sMenuKey, <>
+                                {onPinSession && menuItem('取消置顶', <PinOff size={15} />, () => onPinSession(s.id, false))}
+                                {onSetPermissionMode && (
+                                  <>
+                                    {menuItem('默认模式', <Shield size={15} />, () => onSetPermissionMode(s.id, 'default'), false, mode === 'default')}
+                                    {menuItem('严格确认', <Shield size={15} />, () => onSetPermissionMode(s.id, 'strict'), false, mode === 'strict')}
+                                    {menuItem('只读计划', <Eye size={15} />, () => onSetPermissionMode(s.id, 'plan'), false, mode === 'plan')}
+                                  </>
+                                )}
+                                {onRegenerateTitle && menuItem('重新生成标题', <Sparkles size={15} />, () => onRegenerateTitle(s.id))}
+                                {onExportSessionPdf && menuItem('导出为 PDF', <FileDown size={15} />, () => onExportSessionPdf([s.id]))}
+                                {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
+                                {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
+                                {onArchiveSession && menuItem('归档会话', <Archive size={15} />, () => onArchiveSession(s.id, true))}
+                                {menuItem('删除会话', <Trash2 size={15} />, () => onDelete(s.id), true)}
+                              </>)}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {taskGroups.map((group) => {
                   const isCollapsed = !!wsCollapsed[group.key];
                   const isCurrent = !!group.workspaceRoot && wsInfo?.root === group.workspaceRoot;
@@ -1134,6 +1304,11 @@ function Sidebar({
                                   {onExportSessionPdf && menuItem('导出为 PDF', <FileDown size={15} />, () => onExportSessionPdf([s.id]))}
           {onExportSession && menuItem('导出会话 JSON', <Download size={15} />, () => onExportSession(s.id))}
                                   {onHandoffSession && menuItem('交接到新会话', <ArrowRightLeft size={15} />, () => onHandoffSession(s.id))}
+                                  {onPinSession && menuItem(
+                                    s.pinned ? '取消置顶' : '置顶会话',
+                                    s.pinned ? <PinOff size={15} /> : <Pin size={15} />,
+                                    () => onPinSession(s.id, !s.pinned),
+                                  )}
                                   {onArchiveSession && menuItem('归档会话', <Archive size={15} />, () => onArchiveSession(s.id, true))}
                                   {menuItem('删除会话', <Trash2 size={15} />, () => onDelete(s.id), true)}
                                 </>)}
@@ -1225,6 +1400,7 @@ export default memo(Sidebar, (a, b) =>
       && s.permission?.mode === t.permission?.mode
       && s.worktreeBranch === t.worktreeBranch
       && Boolean(s.archived) === Boolean(t.archived)
+      && Boolean(s.pinned) === Boolean(t.pinned)
       && s.lastReadAt === t.lastReadAt
       && s.lastFinishStatus === t.lastFinishStatus
       && sLast?.error === tLast?.error

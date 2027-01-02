@@ -744,6 +744,20 @@ await atest('回归：后台任务结束后支持 tail_lines 回读历史输出�
   assert.match(readFileSync(logPath, 'utf-8'), /missing method getFoo/);
 });
 
+await atest('回归：后台任务终止或结束后 jobViews 立即反映终态与 endedAt，不残留运行中状态', async () => {
+  const { startBackgroundJob, jobViews, killJobById } = await import('../src/tools/background.js');
+  const launched = startBackgroundJob('sleep 30', tmp);
+  const jobId = launched.match(/job-[\w-]+/)?.[0];
+  assert.ok(jobId, '应返回 job_id');
+
+  assert.equal(jobViews().find((j) => j.id === jobId)?.status, 'running');
+  assert.equal(killJobById(jobId), true);
+  const afterKill = jobViews().find((j) => j.id === jobId);
+  assert.ok(afterKill, '终止后的任务仍应在快照里可查');
+  assert.equal(afterKill.status, 'killed', 'kill 后应立即转为 killed 而非继续显示 running');
+  assert.ok(typeof afterKill.endedAt === 'number' && afterKill.endedAt > 0, 'kill 后应立即写入 endedAt 避免长期无终态时间');
+});
+
 await atest('回归：run_command 拦截无界 find / 全盘扫描，但放行指定目录或带 -maxdepth 的 find', async () => {
   const { checkUnsafeRootScan } = await import('../src/plugins/shell.js');
   assert.ok(checkUnsafeRootScan("find / -path '*com/inspur/*' 2>/dev/null"), '必须拦截全盘 find /');

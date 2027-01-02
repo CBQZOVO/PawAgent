@@ -27,26 +27,35 @@ export function stripAttachmentHash(fileName: string): string {
 }
 
 /**
- * 为绝对路径构造 `/api/fs/raw` 缩略图地址（把文件所在目录作为 root，文件名作为 path，
- * 兼容工作区内图片与 `~/.paw/attachments/<session>/...` 历史附件图片）。
+ * 为本地图片路径构造 `/api/fs/raw` 预览地址：
+ * - 绝对路径：把文件所在目录作为 root、文件名作为 path（兼容工作区内图片与 `~/.paw/attachments/<session>/...`）；
+ * - 工作区相对路径：以当前 workspace 作为 root、规范化后的相对路径作为 path（越界校验在服务端）。
  */
-export function buildLocalImageUrl(rawPath?: string): string {
+export function buildLocalImageUrl(rawPath?: string, workspace?: string | null): string {
   if (!rawPath) return '';
   const trimmed = rawPath.trim();
+  if (!trimmed) return '';
   const isAbs = trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed);
-  if (!isAbs) return '';
-  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  if (lastSep < 0) return '';
-  const dir = trimmed.slice(0, lastSep || 1);
-  const name = trimmed.slice(lastSep + 1);
-  if (!name) return '';
-  return `/api/fs/raw?root=${encodeURIComponent(dir)}&path=${encodeURIComponent(name)}`;
+  if (isAbs) {
+    const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    if (lastSep < 0) return '';
+    const dir = trimmed.slice(0, lastSep || 1);
+    const name = trimmed.slice(lastSep + 1);
+    if (!name) return '';
+    return `/api/fs/raw?root=${encodeURIComponent(dir)}&path=${encodeURIComponent(name)}`;
+  }
+  const ws = workspace?.trim();
+  if (!ws) return '';
+  const rel = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!rel) return '';
+  return `/api/fs/raw?root=${encodeURIComponent(ws)}&path=${encodeURIComponent(rel)}`;
 }
 
 /** 解析 read_image 的入参与输出，过滤给模型看的内部回执提示，提取可展示的结构化信息 */
 export function parseReadImageResult(
   args?: Record<string, unknown>,
   output?: string,
+  workspace?: string | null,
 ): ParsedReadImage {
   const rawPath = typeof args?.path === 'string' ? args.path.trim() : '';
   const normPath = rawPath.replace(/\\/g, '/');
@@ -96,7 +105,7 @@ export function parseReadImageResult(
     rawFileName,
     displayName: stripAttachmentHash(rawFileName),
     dirDisplay,
-    previewUrl: buildLocalImageUrl(rawPath),
+    previewUrl: buildLocalImageUrl(rawPath, workspace),
     mode,
     dimensions,
     format,
