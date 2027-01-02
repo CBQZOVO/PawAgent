@@ -3,7 +3,7 @@
 // 这里只测模块里还在被生产代码使用的那部分（extOf / fileHue）。
 import assert from 'node:assert/strict';
 import { extOf, fileHue } from '../src/lib/highlight.js';
-import { isRawPreviewable, isHtmlPreviewable, buildHtmlPreviewUrl } from '../src/lib/file-preview.js';
+import { isRawPreviewable, isVideoPreviewable, isHtmlPreviewable, buildHtmlPreviewUrl } from '../src/lib/file-preview.js';
 
 let pass = 0;
 let total = 0;
@@ -36,6 +36,15 @@ test('HTML 与图片/PDF 各走各的预览分支', () => {
   assert.equal(isHtmlPreviewable('pdf'), false);
   assert.equal(isRawPreviewable('pdf'), true);
   assert.equal(isRawPreviewable('html'), false);
+});
+
+test('视频扩展名走原生预览并用 <video> 播放', () => {
+  for (const ext of ['mp4', 'm4v', 'webm', 'mov']) {
+    assert.equal(isRawPreviewable(ext), true, `${ext} 应命中原生预览白名单`);
+    assert.equal(isVideoPreviewable(ext.toUpperCase()), true, '大小写不敏感');
+  }
+  assert.equal(isVideoPreviewable('mp3'), false, '音频暂不进视频播放分支');
+  assert.equal(isRawPreviewable('mkv'), false, 'Chromium 不保证能解 mkv，不进白名单');
 });
 
 test('HTML 预览走本地 HTTP URL，相对资源才有解析基准', () => {

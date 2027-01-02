@@ -8,7 +8,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import {
   canSeeImages, messageText, normalizeMessage,
   type BtwRequest, type ChatRequest, type PermissionDecision, type ScheduledTask,
@@ -97,7 +98,7 @@ import {
 } from './plugins/index.js';
 import { configureTools, executeTool, getAllToolSchemas } from './tools/index.js';
 import { killAllJobs, jobViews, killJobById } from './tools/background.js';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal, readGitDiffSummary } from './fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal, readGitDiffSummary, isVideoFile, openWorkspaceVideo, parseByteRange } from './fs-api.js';
 import { startStaticHtmlServer, getStaticHtmlServer } from './static-html-server.js';
 import { attachTerminal, terminalInfo } from './terminal.js';
 import { isImageModel } from './tools/image-gen.js';
@@ -421,6 +422,28 @@ app.get('/api/fs/raw', async (c) => {
   const root = c.req.query('root');
   const file = c.req.query('path');
   if (!root || !file) return c.json({ error: '缺少 root/path' }, 400);
+  // 视频：必须流式 + Range（浏览器要 206 才能边下边播、拖进度条），几百 MB 也绝不能整读进内存
+  if (isVideoFile(file)) {
+    const v = await openWorkspaceVideo(root, file);
+    if ('error' in v) return c.json(v, 400);
+    const baseHeaders = {
+      'Content-Type': v.mime,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    const range = parseByteRange(c.req.header('range') || '', v.size);
+    if (!range) {
+      const stream = createReadStream(v.abs);
+      return c.body(Readable.toWeb(stream) as ReadableStream, 200, baseHeaders);
+    }
+    const stream = createReadStream(v.abs, { start: range.start, end: range.end });
+    return c.body(Readable.toWeb(stream) as ReadableStream, 206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${range.start}-${range.end}/${v.size}`,
+      'Content-Length': String(range.end - range.start + 1),
+    });
+  }
   const r = await readWorkspaceImage(root, file);
   if ('error' in r) return c.json(r, 400);
   return c.body(new Uint8Array(r.data), 200, {

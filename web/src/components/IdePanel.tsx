@@ -6,7 +6,7 @@ import { buildEntryPathFormats } from '../lib/copy-paths';
 import { buildGitMarks, EMPTY_GIT_MARKS, type GitMark, type GitMarks } from '../lib/git-marks';
 import { displayReviewPath, extractCodeSnippet, formatLineRange, formatReviewFeedback, type DiffReviewComment } from '../lib/diff-review';
 import { extOf, fileHue } from '../lib/highlight';
-import { isHtmlPreviewable, isRawPreviewable, MONACO_LANG } from '../lib/file-preview';
+import { isHtmlPreviewable, isRawPreviewable, isVideoPreviewable, MONACO_LANG } from '../lib/file-preview';
 import { useColumnResize, storedWidth } from '../hooks/useColumnResize';
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react';
 import './../monaco-setup'; // 本地 worker + loader（必须在 DiffEditor 前加载）
@@ -1261,7 +1261,9 @@ export default function IdePanel({ root, changedPaths, reloadTick, chatHidden, o
       {!fileLoading && file?.error && <div className="ide-code-empty">{file.error}</div>}
       {rawPreview && (ext === 'pdf'
         ? <iframe className="ide-raw-frame" src={rawUrl} title={activePath || ''} />
-        : <div className="ide-raw-image-wrap"><img className="ide-raw-image" src={rawUrl} alt={activePath || ''} /></div>
+        : isVideoPreviewable(ext)
+          ? <div className="ide-raw-image-wrap ide-raw-video-wrap"><video className="ide-raw-video" src={rawUrl} controls preload="metadata" title={activePath || ''} /></div>
+          : <div className="ide-raw-image-wrap"><img className="ide-raw-image" src={rawUrl} alt={activePath || ''} /></div>
       )}
       {hasFile && !rawPreview && (
         <CodeEditor

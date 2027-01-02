@@ -4693,6 +4693,9 @@ body.paw-resizing-v webview, body.paw-resizing-v iframe { pointer-events: none !
 /* 图片/PDF：浏览器原生预览铺满代码区（raw 接口返回真实字节 + MIME） */
 .ide-raw-image-wrap { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 18px; background: var(--gh-canvas-inset); }
 .ide-raw-image { max-width: 100%; height: auto; object-fit: contain; box-shadow: 0 4px 20px rgb(0 0 0 / 12%); }
+/* 视频居中 + 限高，避免竖屏渲染产物把面板撑得过长 */
+.ide-raw-video-wrap { align-items: center; justify-content: center; }
+.ide-raw-video { max-width: 100%; max-height: 100%; box-shadow: 0 4px 20px rgb(0 0 0 / 12%); background: #000; }
 .ide-raw-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--gh-bg); }
 .ide-code-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--gh-bg); }
 /* Cmd+A 只选代码、不选整个 UI：全局禁止选中，只有真正要复制的文本放开。

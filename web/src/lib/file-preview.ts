@@ -4,10 +4,16 @@
  */
 export { extOf, fileHue } from './highlight';
 
-/** 图片/PDF：浏览器原生预览（跟后端 RAW_MIME 对齐） */
-const RAW_PREVIEW_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'pdf']);
+/** 图片/PDF/视频：浏览器原生预览（跟后端 RAW_MIME 对齐） */
+const RAW_PREVIEW_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'pdf', 'mp4', 'm4v', 'webm', 'mov']);
 export function isRawPreviewable(ext: string): boolean {
   return RAW_PREVIEW_EXT.has(ext.toLowerCase());
+}
+
+/** 视频：IDE 里用 <video> 播放（配合后端 /api/fs/raw 的流式 Range 支持，可拖进度条） */
+const VIDEO_PREVIEW_EXT = new Set(['mp4', 'm4v', 'webm', 'mov']);
+export function isVideoPreviewable(ext: string): boolean {
+  return VIDEO_PREVIEW_EXT.has(ext.toLowerCase());
 }
 
 /** HTML：在内置浏览器里预览（不是浏览器原生的图片/PDF 预览） */

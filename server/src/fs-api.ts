@@ -182,11 +182,14 @@ export async function readWorkspaceFile(root: string, file: string): Promise<
   return { path: abs, content, lines: shown, truncated, size: s.size, notice };
 }
 
-/** 能交给浏览器原生预览的 MIME（图片 + PDF） */
+/** 能交给浏览器原生预览的 MIME（图片 + PDF + 视频） */
 const RAW_MIME: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
   webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
   pdf: 'application/pdf',
+  // 视频：动辄几百 MB 且浏览器要求 HTTP Range（206）才能拖进度条，
+  // 路由层对视频走 openWorkspaceVideo + createReadStream 流式响应，绝不整读进内存
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
 };
 /** raw 接口一次性把整个文件吐给浏览器，给足上限（PDF 常超 8MB）但不能无界 */
 const MAX_RAW_BYTES = 64 * 1024 * 1024;
@@ -378,7 +381,52 @@ export async function readWorkspaceImage(root: string, file: string): Promise<
   try { return { mime, data: await readFile(real) }; } catch { return { error: '读取失败' }; }
 }
 
-// ---------------------------------------------------------------- Git 状态（只读）
+/** 是否视频类二进制（路由据此走流式 Range 响应，而不是整读内存） */
+export function isVideoFile(file: string): boolean {
+  const mime = RAW_MIME[path.extname(file).slice(1).toLowerCase()];
+  return !!mime && mime.startsWith('video/');
+}
+
+/**
+ * 视频预览只做路径/类型/大小校验并返回元信息，字节由路由用 createReadStream 按 Range 切片读出。
+ * 视频（录屏/渲染产物）动辄几百 MB，且浏览器（尤其 Safari）要求 206 分段响应才能边下边播、
+ * 拖进度条——所以不能像图片那样 readFile 整读。流式读取不占进程内存，上限放宽到 2GB。
+ */
+const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+export async function openWorkspaceVideo(root: string, file: string): Promise<
+  { mime: string; size: number; abs: string } | { error: string }> {
+  const abs = insideRoot(root, file);
+  if (!abs) return { error: '路径越界' };
+  const mime = RAW_MIME[path.extname(abs).slice(1).toLowerCase()];
+  if (!mime || !mime.startsWith('video/')) return { error: '不是支持预览的格式' };
+  const real = await insideRootReal(root, file);
+  if (!real) return { error: '路径越界' };
+  let s;
+  try { s = await stat(real); } catch { return { error: '文件不存在' }; }
+  if (!s.isFile()) return { error: '不是文件' };
+  if (s.size > MAX_VIDEO_BYTES) return { error: '文件超过 2GB，浏览器无法预览' };
+  return { mime, size: s.size, abs: real };
+}
+
+/** 解析 HTTP Range 头（bytes=a-b / bytes=a- / bytes=-n）。不合法或起点越界返回 null（含 0 字节文件，调用方回退整文件响应） */
+export function parseByteRange(header: string, size: number): { start: number; end: number } | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  let start: number;
+  let end: number;
+  if (!m[1]) {
+    // 尾部 N 字节（bytes=-n）：Safari 探测视频元数据常用
+    const n = Number(m[2]);
+    if (n <= 0) return null;
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    if (start >= size) return null;
+    end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  }
+  return { start, end: Math.max(start, end) };
+}
 // 给 IDE 文件树标 M/U/A 用。只跑 `git status`，不带任何写操作；
 // 提交/推送仍只走 Agent 的 git_commit / git_push（后者强制授权），不在 IDE 里做一键按钮。
 export interface GitStatusFile { path: string; status: string; staged: boolean; unstaged: boolean }

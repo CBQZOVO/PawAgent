@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, stat, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal, parseGitStatusPorcelain } from '../src/fs-api.js';
+import { listTree, readWorkspaceFile, readWorkspaceImage, readPreviewAsset, writeWorkspaceFile, deleteWorkspaceFile, deleteWorkspaceDir, createWorkspaceEntry, renameWorkspaceEntry, searchWorkspace, searchWorkspaceNames, readGitStatus, readGitOriginal, parseGitStatusPorcelain, isVideoFile, openWorkspaceVideo, parseByteRange } from '../src/fs-api.js';
 import { templateForFile } from '../src/tools/file-templates.js';
 
 let pass = 0;
@@ -150,6 +150,26 @@ try {
     assert.ok(!('error' in ok));
     if ('error' in ok) return;
     assert.equal(ok.mime, 'image/png');
+  });
+
+  // 验收：IDE 右侧面板点开 mp4 能播放的主路径——后端给出流式元信息（mime/size/真实路径），
+  // Range 头能解析成正确的字节切片（Safari 播放/拖进度条必须 206），非视频与越界路径拒绝。
+  await test('视频预览：mp4 元信息 + Range 解析，非视频/越界拒绝', async () => {
+    await writeFile(path.join(root, 'clip.mp4'), Buffer.alloc(1024, 7));
+    assert.equal(isVideoFile('./render/webm/clip.webm'), true, 'webm/mov 同属视频');
+    assert.equal(isVideoFile('./pic.png'), false);
+    const v = await openWorkspaceVideo(root, './clip.mp4');
+    assert.ok(!('error' in v), JSON.stringify(v));
+    if ('error' in v) return;
+    assert.equal(v.mime, 'video/mp4');
+    assert.equal(v.size, 1024);
+    assert.deepEqual(parseByteRange('bytes=0-', v.size), { start: 0, end: 1023 }, 'Safari 首个探测请求');
+    assert.deepEqual(parseByteRange('bytes=100-199', v.size), { start: 100, end: 199 });
+    assert.deepEqual(parseByteRange('bytes=-10', v.size), { start: 1014, end: 1023 }, '尾部 N 字节');
+    assert.equal(parseByteRange('bytes=999999-', v.size), null, '起点超界不能给出切片');
+    assert.equal(parseByteRange('not-a-range', v.size), null);
+    assert.ok('error' in await openWorkspaceVideo(root, './small.txt'), '非视频扩展名拒绝');
+    assert.ok('error' in await openWorkspaceVideo(root, '../../../etc/passwd'), '越界拒绝');
   });
 
   await test('HTML 预览资源：CSS/JS 能读，越界与非资源类型拒绝', async () => {
